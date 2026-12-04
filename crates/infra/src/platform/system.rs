@@ -178,7 +178,11 @@ pub struct ProcessUsage {
     pub memory_bytes: u64,
 }
 
-/// 采集指定进程的瞬时资源使用。
+/// 采集指定进程及其后代进程的瞬时资源使用（进程树求和）。
+///
+/// 服务器的自定义命令、`bat`/`sh`/`ps1` 启动方式都会先拉起一个外壳进程
+/// （`cmd`、`sh`、`powershell`）再启动 Java，真正吃内存的是它的子进程；只统计
+/// 根进程会得到外壳的几 MB 内存。这里对整个进程树求和，内存取各进程 RSS 之和。
 ///
 /// `cpu_usage` 是「上次刷新到本次刷新」的增量值，单独一次采样意义有限；
 /// 调用方应间隔一段时间连续调用两次并取后一次结果（与
@@ -186,20 +190,43 @@ pub struct ProcessUsage {
 ///
 /// 进程不存在或无权访问时返回 `None`。
 pub fn collect_process_usage(pid: u32) -> Option<ProcessUsage> {
-    let process_pid = Pid::from_u32(pid);
+    let root = Pid::from_u32(pid);
     let mut system = lock_system();
     system.refresh_memory();
+    // 找子进程需要完整进程表；本函数只服务于服务器资源面板（按秒级轮询），
+    // 单次全量刷新在毫秒级，可以接受。
     system.refresh_processes_specifics(
-        ProcessesToUpdate::Some(&[process_pid]),
+        ProcessesToUpdate::All,
         true,
         ProcessRefreshKind::new().with_cpu().with_memory(),
     );
+    system.process(root)?;
 
-    system.process(process_pid).map(|process| ProcessUsage {
-        pid,
-        cpu_usage: process.cpu_usage(),
-        memory_bytes: process.memory(),
-    })
+    let mut children: std::collections::HashMap<Pid, Vec<Pid>> = std::collections::HashMap::new();
+    for (child, process) in system.processes() {
+        if let Some(parent) = process.parent() {
+            children.entry(parent).or_default().push(*child);
+        }
+    }
+
+    let mut memory_bytes = 0u64;
+    let mut cpu_usage = 0f32;
+    let mut visited = std::collections::HashSet::new();
+    let mut pending = vec![root];
+    while let Some(current) = pending.pop() {
+        if !visited.insert(current) {
+            continue;
+        }
+        if let Some(process) = system.process(current) {
+            memory_bytes = memory_bytes.saturating_add(process.memory());
+            cpu_usage += process.cpu_usage();
+        }
+        if let Some(descendants) = children.get(&current) {
+            pending.extend(descendants.iter().copied());
+        }
+    }
+
+    Some(ProcessUsage { pid, cpu_usage, memory_bytes })
 }
 
 /// 计算目录（含子目录）占用的总字节数。
