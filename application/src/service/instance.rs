@@ -23,6 +23,7 @@ use sealantern_contract::InstanceServiceError;
 use sealantern_contract::instance::{
     ClassifiedProblemEntry, DiscoveryProblemEntry, DiscoveryProblemKind, PendingInstance,
 };
+use sealantern_contract::settings::InstanceRegistrySection;
 use sealantern_core::instance::{Instance, InstanceId, InstanceSpec};
 use sealantern_core::provisioning::{
     ImportExistingServerRequest, ImportModpackError as CoreModpackError, ImportModpackRequest,
@@ -32,8 +33,8 @@ use sealantern_core::provisioning::{
 use sealantern_feature::config::instance::{
     ClassifiedInstance, DiscoveryOrigin, DiscoveryProblem, DocumentError, DocumentStore,
     InstanceDocument, TrustReport, TrustState, classify, discover, ignore_dir, orphan_trusted_ids,
-    probe_dir, register_extra_dir, trust_and_unignore, trust_instance, unignore_dir,
-    unregister_extra_dir, untrust_instance,
+    probe_dir, register_extra_dir, trust_and_unignore, unignore_dir, unregister_extra_dir,
+    untrust_instance,
 };
 use sealantern_infra::archive::{
     ArchiveFormat, detect_archive_format, extract_tar_gz, extract_zip,
@@ -58,6 +59,8 @@ struct InstanceScan {
     layout: AppLayout,
     /// 发现结果与名单合成后的分类报告（含 Unmarked/Ignored 条目）。
     classified: TrustReport,
+    /// 本次扫描使用的名单快照（信任/忽略/附加目录）。
+    registry: InstanceRegistrySection,
     /// 登记为受信任、但本次扫描中不存在对应实例的 id。
     orphan_trusted_ids: Vec<String>,
 }
@@ -98,6 +101,7 @@ impl CoreInstanceService {
         Ok(InstanceScan {
             layout,
             classified,
+            registry,
             orphan_trusted_ids: orphans,
         })
     }
@@ -152,70 +156,134 @@ impl CoreInstanceService {
 
     /// 内部创建实例：校验 → 冲突检查 → 写 `sl.json` → 名单登记，返回应用层主错误。
     ///
-    /// 冲突检查针对「同 id」与「同目录」：同目录已有实例、或该目录存在不可用
-    /// 文档的问题条目时拒绝；`MissingDocument` 不在此列——裸目录允许通过创建
-    /// 接管（与 `import_existing_server` 的语义一致）。
+    /// 同目录冲突按信任状态区分：受信任实例占用、目录存在不可用文档或重复 id 组
+    /// 时拒绝；裸目录与未标记/已忽略条目允许接管。接管沿用原文档的 id、别名、
+    /// 时间戳、定时任务与元数据，避免备份/日志等按 id 归属的资产变成孤儿。
     async fn create_inner(&self, spec: InstanceSpec) -> Result<Instance, InstanceError> {
+        // 全局互斥：接管分支用 update 覆盖既有文档，没有 create 的存在性检查兜底。
+        let _ops = self.instance_ops.lock().await;
+
         let instance = Instance::new(spec)?;
         let scan = self.scan().await?;
 
-        if scan
+        // 同目录处置：受信任实例（即使目录被忽略）是真冲突；其余成为接管对象。
+        let occupant = scan
             .classified
             .instances
             .iter()
-            .any(|item| item.instance.document.id.as_str() == instance.id.as_str())
-        {
+            .find(|item| source_directories_equal(&item.instance.dir, &instance.directory));
+        if occupant.is_some_and(|item| {
+            item.state == TrustState::Trusted
+                || scan
+                    .registry
+                    .trusted_instances
+                    .iter()
+                    .any(|id| id == item.instance.document.id.as_str())
+        }) {
             return Err(InstanceError::AlreadyExists);
         }
-        if scan
-            .classified
-            .instances
-            .iter()
-            .any(|item| source_directories_equal(&item.instance.dir, &instance.directory))
-        {
+        let occupied_dir = occupant.map(|item| item.instance.dir.clone());
+        let previous = occupant.map(|item| item.instance.document.clone());
+
+        // 同 id 冲突：接管对象自身除外。
+        if scan.classified.instances.iter().any(|item| {
+            item.instance.document.id.as_str() == instance.id.as_str()
+                && !source_directories_equal(&item.instance.dir, &instance.directory)
+        }) {
             return Err(InstanceError::AlreadyExists);
         }
-        for classified_problem in &scan.classified.problems {
-            if matches!(classified_problem.problem, DiscoveryProblem::MissingDocument { .. }) {
-                continue;
-            }
-            if problem_dirs(&classified_problem.problem)
-                .iter()
-                .any(|dir| source_directories_equal(dir, &instance.directory))
-            {
-                return Err(InstanceError::AlreadyExists);
+        // 损坏/超前文档与重复 id 组仍需先按问题清单处置，不能静默覆盖。
+        if previous.is_none() {
+            for classified_problem in &scan.classified.problems {
+                if matches!(classified_problem.problem, DiscoveryProblem::MissingDocument { .. }) {
+                    continue;
+                }
+                if problem_dirs(&classified_problem.problem)
+                    .iter()
+                    .any(|dir| source_directories_equal(dir, &instance.directory))
+                {
+                    return Err(InstanceError::AlreadyExists);
+                }
             }
         }
+
+        // 接管：身份与历史取自原文档，其余字段取本次规格，再按新字段重新校验。
+        let instance = match (&previous, &occupied_dir) {
+            (Some(previous), Some(dir)) => {
+                let mut spec = instance.spec();
+                // 请求路径可能是符号链接/junction 别名：统一落到发现层给出的真实
+                // 目录，否则忽略名单与附加目录登记会落在别名上。启动目标随之改写，
+                // 避免文档层按新目录换算相对路径时被判为「在目录之外」。
+                let remapped = spec.launch.startup_target.clone().and_then(|target| {
+                    target
+                        .strip_prefix(&spec.directory)
+                        .ok()
+                        .map(|relative| dir.join(relative))
+                });
+                if remapped.is_some() {
+                    spec.launch.startup_target = remapped;
+                }
+                spec.directory = dir.clone();
+                spec.id = previous.id.clone();
+                spec.aliases = previous.aliases.clone();
+                spec.created_at_unix_secs = previous
+                    .created_at_unix_secs
+                    .unwrap_or(spec.created_at_unix_secs);
+                spec.last_started_at_unix_secs = previous.last_started_at_unix_secs;
+                spec.server_metadata = previous.server_metadata.clone();
+                Instance::new(spec)?
+            }
+            _ => instance,
+        };
 
         // 写 sl.json（目录位置即实例身份；启动目标在文档层换算为相对路径）。
-        let document = InstanceDocument::try_from_instance(&instance).map_err(doc_error)?;
+        let mut document = InstanceDocument::try_from_instance(&instance).map_err(doc_error)?;
         let document_path = DocumentStore::path_for(&instance.directory);
-        DocumentStore::create(document_path.clone(), document)
-            .await
-            .map_err(doc_error)?;
+        match &previous {
+            Some(_) => {
+                // 接管：文件已存在，create 会拒绝；运行期字段以锁内最新值为准。
+                let mut store = DocumentStore::load(document_path.clone())
+                    .await
+                    .map_err(doc_error)?;
+                store
+                    .update(|current| {
+                        keep_runtime_fields(&mut document, current);
+                        *current = document;
+                        Ok(true)
+                    })
+                    .await
+                    .map_err(doc_error)?;
+            }
+            None => {
+                DocumentStore::create(document_path.clone(), document)
+                    .await
+                    .map_err(doc_error)?;
+            }
+        }
 
-        // 名单登记（设置文件锁内）：信任 id；非 `instances/` 下的目录登记为
-        // 附加服务器目录；目录曾被忽略时先解除忽略（显式创建即用户处置）。
-        // 登记失败时回滚已写文档，避免留下未被信任、目录也未登记的孤儿实例。
+        // 名单登记（设置文件锁内）：非 `instances/` 下的目录登记为附加服务器目录，
+        // 再一次性「解除忽略 + 登记信任」——分两步写会在失败时留下已解除忽略但
+        // 仍未信任的中间态。登记失败时回滚已写文档。
         let registration = async {
             let mut manager = self.settings.lock_manager().await.map_err(internal_error)?;
-            let register_extra = !is_managed_dir(&instance.directory, &manager.layout());
-            if register_extra {
+            if !is_managed_dir(&instance.directory, &manager.layout()) {
                 register_extra_dir(&mut manager, &instance.directory)
                     .await
                     .map_err(internal_error)?;
             }
-            unignore_dir(&mut manager, &instance.directory)
-                .await
-                .map_err(internal_error)?;
-            trust_instance(&mut manager, instance.id.as_str())
+            trust_and_unignore(&mut manager, instance.id.as_str(), &instance.directory)
                 .await
                 .map_err(internal_error)?;
             Ok::<(), InstanceError>(())
         }
         .await;
         if let Err(error) = registration {
-            if let Err(rollback) = DocumentStore::remove(document_path).await {
+            // 接管场景不能删文档（会连同旧身份一起删掉），写回原文档。
+            let rollback = match &previous {
+                Some(previous) => restore_document(&document_path, previous).await,
+                None => DocumentStore::remove(document_path).await,
+            };
+            if let Err(rollback) = rollback {
                 tracing::warn!(
                     target: "sealantern.application.instance",
                     error = %rollback,
@@ -225,6 +293,14 @@ impl CoreInstanceService {
             return Err(error);
         }
 
+        if previous.is_some() {
+            tracing::info!(
+                target: "sealantern.application.instance",
+                id = %instance.id.as_str(),
+                dir = %instance.directory.display(),
+                "instance adopted an existing directory"
+            );
+        }
         tracing::info!(
             target: "sealantern.application.instance",
             id = %instance.id.as_str(),
@@ -236,6 +312,10 @@ impl CoreInstanceService {
 
     /// 内部删除实例：撤销信任登记并把目录加入忽略名单（「移除但保留目录」语义）。
     async fn delete_inner(&self, id: &InstanceId) -> Result<(), InstanceError> {
+        // 与创建/接管共用同一把锁：否则删除可能拿着接管前的扫描结果去撤销信任，
+        // 把刚恢复的实例重新忽略，创建却已返回成功。
+        let _ops = self.instance_ops.lock().await;
+
         let scan = self.scan().await?;
         let item = scan
             .classified
@@ -558,8 +638,8 @@ impl CoreInstanceService {
     ) -> Result<Instance, InstanceError> {
         validate_source_directory(&request.source_directory)?;
 
-        let scan = self.scan().await?;
-        let origin = if is_managed_dir(&request.source_directory, &scan.layout) {
+        let layout = self.settings.layout().await.map_err(internal_error)?;
+        let origin = if is_managed_dir(&request.source_directory, &layout) {
             DiscoveryOrigin::Managed
         } else {
             DiscoveryOrigin::Extra
@@ -567,6 +647,11 @@ impl CoreInstanceService {
 
         match probe_dir(request.source_directory.clone(), origin).await {
             Ok(discovered) => {
+                // 与创建/接管共用同一把锁：否则两个调用会各自基于过期扫描通过判定，
+                // 后写入者覆盖前者（例如同时导入与重建同一目录）。
+                let _ops = self.instance_ops.lock().await;
+                let scan = self.scan().await?;
+
                 // 目录已有合法 sl.json：核实归属后直接登记信任/忽略/附加名单。
                 // 去重只拦 Trusted——Unmarked/Ignored 目录经此转正（unignore+trust），
                 // 否则被忽略或待处理的实例将没有任何恢复入口。
@@ -590,16 +675,14 @@ impl CoreInstanceService {
                 let spec = discovered.document.to_spec(discovered.dir.clone());
                 let instance = Instance::new(spec).map_err(InstanceError::from)?;
 
+                // 名单操作统一用探查得到的真实目录（请求可能是符号链接别名）。
                 let mut manager = self.settings.lock_manager().await.map_err(internal_error)?;
-                if origin == DiscoveryOrigin::Extra {
-                    register_extra_dir(&mut manager, &request.source_directory)
+                if !is_managed_dir(&discovered.dir, &manager.layout()) {
+                    register_extra_dir(&mut manager, &discovered.dir)
                         .await
                         .map_err(internal_error)?;
                 }
-                unignore_dir(&mut manager, &request.source_directory)
-                    .await
-                    .map_err(internal_error)?;
-                trust_instance(&mut manager, discovered.document.id.as_str())
+                trust_and_unignore(&mut manager, discovered.document.id.as_str(), &discovered.dir)
                     .await
                     .map_err(internal_error)?;
                 drop(manager);
@@ -942,6 +1025,31 @@ fn parse_dir_path(path: &str) -> Result<PathBuf, InstanceError> {
     Ok(PathBuf::from(path))
 }
 
+/// 用 `current`（锁内最新文档）的运行期字段覆盖 `target` 的同名字段。
+///
+/// 定时任务、最近启动时间与元数据快照由运行期写入；接管/回滚时若直接采用扫描
+/// 快照，会把扫描之后发生的这些写入回退掉。
+fn keep_runtime_fields(target: &mut InstanceDocument, current: &mut InstanceDocument) {
+    target.cron = std::mem::take(&mut current.cron);
+    target.last_started_at_unix_secs = current.last_started_at_unix_secs;
+    target.server_metadata = current.server_metadata.take();
+}
+
+/// 把文档写回指定路径（锁内整体替换），供接管场景回滚：与 `create` 不同，
+/// 允许覆盖已存在的 `sl.json`。
+async fn restore_document(path: &Path, document: &InstanceDocument) -> Result<(), DocumentError> {
+    let mut store = DocumentStore::load(path).await?;
+    store
+        .update(|current| {
+            let mut restored = document.clone();
+            keep_runtime_fields(&mut restored, current);
+            *current = restored;
+            Ok(true)
+        })
+        .await?;
+    Ok(())
+}
+
 /// `sl.json` 文档错误 → 应用层实例错误。
 fn doc_error(error: DocumentError) -> InstanceError {
     match error {
@@ -1049,8 +1157,11 @@ mod tests {
     use sealantern_core::instance::{LocalLaunch, StartupMode};
     use sealantern_core::provisioning::ImportExistingServerRequest;
     use sealantern_feature::config::SettingsManager;
+    use sealantern_feature::config::instance::InstanceCronEntry;
+    use sealantern_feature::config::instance::trust_instance;
 
     use sealantern_contract::InstanceServiceError;
+    use sealantern_contract::cron::CronTaskAction;
 
     use super::*;
 
@@ -1120,6 +1231,133 @@ mod tests {
 
         service.delete(&created.id).await.expect("delete");
         assert!(service.list().await.expect("list").is_empty());
+    }
+
+    #[tokio::test]
+    async fn recreate_after_delete_adopts_the_kept_directory() {
+        // 删除只登记忽略、保留目录与 sl.json；再次在同一目录创建应接管原身份。
+        let root = tempfile::tempdir().expect("temp dir");
+        let service = test_service(root.path()).await;
+        let dir = root.path().join("instances").join("adopted");
+        let mut spec = sample_spec(root.path(), "adopted");
+        spec.directory = dir.clone();
+        spec.launch.startup_target = Some(dir.join("server.jar"));
+        spec.created_at_unix_secs = 1_700_000_000;
+
+        let created = service.create(spec).await.expect("create");
+        assert_eq!(created.directory, dir);
+
+        // 挂一条定时任务：接管不得丢弃按目录归属的任务。
+        {
+            let mut store = DocumentStore::load(DocumentStore::path_for(&dir))
+                .await
+                .expect("load document");
+            store
+                .update(|document| {
+                    document.cron.push(InstanceCronEntry {
+                        id: "nightly".into(),
+                        name: "nightly restart".into(),
+                        cron_expression: "0 4 * * *".into(),
+                        action: CronTaskAction::Restart,
+                        enabled: true,
+                        last_run_at: None,
+                        next_run_at: None,
+                        last_error: None,
+                    });
+                    Ok(true)
+                })
+                .await
+                .expect("append cron task");
+        }
+
+        service.delete(&created.id).await.expect("delete");
+        assert!(service.list().await.expect("list").is_empty());
+
+        // 同一目录、另一份规格（新的随机 id、新的名称与内存）。
+        let mut spec = sample_spec(root.path(), "fresh-id");
+        spec.directory = dir.clone();
+        spec.launch.startup_target = Some(dir.join("server.jar"));
+        spec.name = "renamed".into();
+        spec.max_memory_mib = 4096;
+        let recreated = service.create(spec).await.expect("recreate should adopt");
+
+        assert_eq!(recreated.id, created.id, "接管须沿用原 id");
+        assert_eq!(recreated.name, "renamed");
+        assert_eq!(recreated.max_memory_mib, 4096);
+        assert_eq!(
+            recreated.created_at_unix_secs, 1_700_000_000,
+            "创建时间属于既有实例，不能被重创建改写"
+        );
+
+        let listed = service.list().await.expect("list");
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].id, created.id);
+
+        let store = DocumentStore::load(DocumentStore::path_for(&dir))
+            .await
+            .expect("reload document");
+        assert_eq!(store.get().id, created.id);
+        // 逐字段核对：只看数量会漏掉「旧任务被另一个单条任务替换」的情况。
+        let cron = &store.get().cron;
+        assert_eq!(cron.len(), 1, "接管不得丢弃既有定时任务");
+        assert_eq!(cron[0].id, "nightly");
+        assert_eq!(cron[0].name, "nightly restart");
+        assert_eq!(cron[0].cron_expression, "0 4 * * *");
+        assert_eq!(cron[0].action, CronTaskAction::Restart);
+
+        // 名单回到一致状态：信任、无 pending、无孤儿。
+        let discovery = service.discovery().await.expect("discovery");
+        assert_eq!(discovery.trusted.len(), 1);
+        assert!(discovery.pending.is_empty());
+        assert!(discovery.orphan_trusted_ids.is_empty());
+    }
+
+    #[tokio::test]
+    async fn create_still_rejects_a_trusted_id_on_an_ignored_directory() {
+        // 目录被忽略、但文档 id 仍在信任名单（删除/忽略的中间态）：分类结果把
+        // 目录当作 Ignored，但它是受管实例，不能借创建覆盖其配置。
+        let root = tempfile::tempdir().expect("temp dir");
+        let service = test_service(root.path()).await;
+
+        let created = service
+            .create(sample_spec(root.path(), "kept-trust"))
+            .await
+            .expect("create");
+        service
+            .ignore_dir(&path_str(&created.directory))
+            .await
+            .expect("ignore dir only");
+
+        let mut spec = sample_spec(root.path(), "intruder");
+        spec.directory = created.directory.clone();
+        spec.launch.startup_target = Some(created.directory.join("server.jar"));
+        assert_eq!(
+            service.create(spec).await,
+            Err(InstanceServiceError::AlreadyExists),
+            "文档 id 仍在信任名单时不接管"
+        );
+    }
+
+    #[tokio::test]
+    async fn create_still_rejects_a_managed_directory() {
+        // 在管目录仍是真冲突，接管只针对未标记/已忽略条目。
+        let root = tempfile::tempdir().expect("temp dir");
+        let service = test_service(root.path()).await;
+
+        let created = service
+            .create(sample_spec(root.path(), "managed"))
+            .await
+            .expect("create");
+
+        let mut spec = sample_spec(root.path(), "intruder");
+        spec.directory = created.directory.clone();
+        spec.launch.startup_target = Some(created.directory.join("server.jar"));
+        assert_eq!(
+            service.create(spec).await,
+            Err(InstanceServiceError::AlreadyExists),
+            "在管目录必须拒绝，接管只针对未标记/已忽略条目"
+        );
+        assert_eq!(service.list().await.expect("list").len(), 1);
     }
 
     #[tokio::test]
@@ -1665,6 +1903,52 @@ mod tests {
         assert_eq!(instance.game_version, "1.20.4");
         // 文件夹来源直接引用原目录，不复制文件。
         assert_eq!(instance.directory, source);
+    }
+
+    #[tokio::test]
+    async fn import_modpack_from_folder_recreates_a_removed_instance() {
+        // 复现：导入文件夹 → 删除服务器 → 用同一文件夹再导入，应接管旧目录。
+        let root = tempfile::tempdir().expect("temp dir");
+        let service = test_service(root.path()).await;
+
+        let source = root.path().join("modpack-source");
+        std::fs::create_dir_all(&source).expect("create source dir");
+        std::fs::write(source.join("server.jar"), b"fake jar").expect("write jar");
+
+        let request = ImportModpackRequest {
+            name: "重复导入".into(),
+            modpack_path: source.clone(),
+            java_path: PathBuf::from("java"),
+            max_memory: 2048,
+            min_memory: 1024,
+            port: 25565,
+            startup_mode: "jar".into(),
+            startup_file_path: Some(PathBuf::from("server.jar")),
+            core_type: Some("paper".into()),
+            mc_version: Some("1.20.4".into()),
+            custom_command: None,
+            run_path: PathBuf::new(),
+        };
+
+        let created = service
+            .import_modpack(request.clone())
+            .await
+            .expect("first import should succeed");
+        service.delete(&created.id).await.expect("delete");
+        assert!(service.list().await.expect("list").is_empty());
+
+        let recreated = service
+            .import_modpack(request)
+            .await
+            .expect("re-import should adopt the kept directory");
+
+        assert_eq!(recreated.id, created.id, "接管须沿用原 id");
+        assert_eq!(recreated.directory, source);
+        assert_eq!(service.list().await.expect("list").len(), 1);
+        let discovery = service.discovery().await.expect("discovery");
+        assert_eq!(discovery.trusted.len(), 1);
+        assert!(discovery.pending.is_empty());
+        assert!(discovery.orphan_trusted_ids.is_empty());
     }
 
     /// 用 infra 的写入侧构造一个含 `server.jar` 的整合包归档。
