@@ -167,34 +167,96 @@ pub fn collect_networks() -> Vec<NetworkUsage> {
         .collect()
 }
 
-/// 单个进程的资源使用（瞬时采样值）。
+/// 单个进程（或进程树）的资源使用（瞬时采样值）。
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct ProcessUsage {
     /// 进程 ID。
     pub pid: u32,
-    /// CPU 使用率（0.0 - 100.0，瞬时采样值，需二次采样取差值）。
+    /// CPU 使用率（0.0 - 100.0，整机占比，瞬时采样值，需二次采样取差值）。
     pub cpu_usage: f32,
-    /// 进程占用的物理内存（字节）。
+    /// 进程（树）占用的物理内存（字节）。
     pub memory_bytes: u64,
+}
+
+/// 会被启动流程当作「外壳」的进程名。
+///
+/// 自定义命令与 `bat`/`sh`/`ps1` 启动方式都会先起这些进程，Java 是它们的子进程。
+const SHELL_WRAPPER_NAMES: &[&str] = &[
+    "cmd",
+    "cmd.exe",
+    "sh",
+    "bash",
+    "dash",
+    "zsh",
+    "powershell",
+    "powershell.exe",
+    "pwsh",
+    "pwsh.exe",
+];
+
+/// 判断根进程是不是启动外壳（大小写不敏感）。
+fn is_shell_wrapper(name: &str) -> bool {
+    let name = name.trim().to_ascii_lowercase();
+    SHELL_WRAPPER_NAMES.contains(&name.as_str())
+}
+
+/// 逻辑 CPU 数，用于把 sysinfo 的「按核百分比」换算成整机占比。
+fn logical_cpu_count() -> f32 {
+    static COUNT: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    *COUNT.get_or_init(|| {
+        std::thread::available_parallelism().map_or(1.0, |count| count.get() as f32)
+    })
+}
+
+/// 把 sysinfo 的按核百分比（可能超过 100）换算成 0.0 - 100.0 的整机占比。
+fn machine_cpu_percent(cpu_usage: f32, cpu_count: f32) -> f32 {
+    (cpu_usage / cpu_count).clamp(0.0, 100.0)
 }
 
 /// 采集指定进程及其后代进程的瞬时资源使用（进程树求和）。
 ///
 /// 服务器的自定义命令、`bat`/`sh`/`ps1` 启动方式都会先拉起一个外壳进程
 /// （`cmd`、`sh`、`powershell`）再启动 Java，真正吃内存的是它的子进程；只统计
-/// 根进程会得到外壳的几 MB 内存。这里对整个进程树求和，内存取各进程 RSS 之和。
+/// 根进程会得到外壳的几 MB 内存。这里对外壳进程汇总整棵树，内存取各进程 RSS
+/// 之和；直接由 `java` 启动（jar 模式）时只采集该进程本身，避免全表扫描。
 ///
 /// `cpu_usage` 是「上次刷新到本次刷新」的增量值，单独一次采样意义有限；
 /// 调用方应间隔一段时间连续调用两次并取后一次结果（与
-/// [`collect_resource_snapshot`] 的 CPU 语义一致）。
+/// [`collect_resource_snapshot`] 的 CPU 语义一致）。返回值已换算为整机占比
+/// （0.0 - 100.0），不再需要调用方按核数折算。
 ///
 /// 进程不存在或无权访问时返回 `None`。
 pub fn collect_process_usage(pid: u32) -> Option<ProcessUsage> {
     let root = Pid::from_u32(pid);
     let mut system = lock_system();
     system.refresh_memory();
-    // 找子进程需要完整进程表；本函数只服务于服务器资源面板（按秒级轮询），
-    // 单次全量刷新在毫秒级，可以接受。
+
+    // 先用「不刷新 CPU/内存」的轻量刷新拿进程名：不能带 CPU 刷新，否则会重置
+    // 采样基线，把调用方两次采样的间隔打乱。
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&[root]),
+        true,
+        ProcessRefreshKind::new(),
+    );
+    let root_name = system.process(root)?.name().to_string_lossy().to_string();
+    let cpu_count = logical_cpu_count();
+
+    if !is_shell_wrapper(&root_name) {
+        // 直启：只刷新该进程，避免为一次采样枚举整张进程表。
+        system.refresh_processes_specifics(
+            ProcessesToUpdate::Some(&[root]),
+            true,
+            ProcessRefreshKind::new().with_cpu().with_memory(),
+        );
+        let process = system.process(root)?;
+        return Some(ProcessUsage {
+            pid,
+            cpu_usage: machine_cpu_percent(process.cpu_usage(), cpu_count),
+            memory_bytes: process.memory(),
+        });
+    }
+
+    // 外壳进程：需要完整进程表才能找到子进程（秒级轮询，单次毫秒级）。
     system.refresh_processes_specifics(
         ProcessesToUpdate::All,
         true,
@@ -226,7 +288,11 @@ pub fn collect_process_usage(pid: u32) -> Option<ProcessUsage> {
         }
     }
 
-    Some(ProcessUsage { pid, cpu_usage, memory_bytes })
+    Some(ProcessUsage {
+        pid,
+        cpu_usage: machine_cpu_percent(cpu_usage, cpu_count),
+        memory_bytes,
+    })
 }
 
 /// 计算目录（含子目录）占用的总字节数。
@@ -394,6 +460,25 @@ mod tests {
         assert_eq!(usage.pid, pid);
         assert!(usage.cpu_usage >= 0.0 && usage.cpu_usage <= 100.0);
         assert!(usage.memory_bytes > 0);
+    }
+
+    #[test]
+    fn shell_wrapper_names_are_recognized_case_insensitively() {
+        for name in ["cmd", "CMD.EXE", "powershell", "PowerShell.exe", " sh ", "bash", "pwsh"] {
+            assert!(is_shell_wrapper(name), "{name} should be a shell wrapper");
+        }
+        for name in ["java", "java.exe", "server.jar", ""] {
+            assert!(!is_shell_wrapper(name), "{name} should not be a shell wrapper");
+        }
+    }
+
+    #[test]
+    fn machine_cpu_percent_never_exceeds_one_hundred() {
+        assert_eq!(machine_cpu_percent(0.0, 4.0), 0.0);
+        assert_eq!(machine_cpu_percent(100.0, 4.0), 25.0);
+        assert_eq!(machine_cpu_percent(400.0, 4.0), 100.0);
+        // 除数异常时退化为 clamp，不产生 NaN / Inf。
+        assert_eq!(machine_cpu_percent(50.0, 0.0), 100.0);
     }
 
     #[test]
