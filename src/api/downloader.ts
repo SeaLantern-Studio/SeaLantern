@@ -4,18 +4,68 @@ import { i18n } from "@language";
 
 export type TaskStatus = "Pending" | "Downloading" | "Completed" | { Error: string };
 
+/** 后端给出的下载失败类别，见契约 `DownloadFailureCode`。 */
+export type DownloadFailureCode =
+  | "rate_limited"
+  | "not_found"
+  | "access_denied"
+  | "server_error"
+  | "range_unsupported"
+  | "network"
+  | "file_write"
+  | "cancelled"
+  | "other";
+
 export interface DownloadTaskInfo {
   id: string;
   total_size: number;
   downloaded: number;
   progress: number;
+  /** 失败时 `Error` 中是英文诊断文本，展示给用户请用 `describeDownloadError`。 */
   status: TaskStatus;
   is_finished: boolean;
+  /** 失败类别；前端自己产生的错误（如连接丢失）没有类别。 */
+  error_code?: DownloadFailureCode | null;
+  /** 与失败相关的 HTTP 状态码。 */
+  http_status?: number | null;
+}
+
+const KNOWN_FAILURE_CODES: ReadonlySet<string> = new Set<DownloadFailureCode>([
+  "rate_limited",
+  "not_found",
+  "access_denied",
+  "server_error",
+  "range_unsupported",
+  "network",
+  "file_write",
+  "cancelled",
+  "other",
+]);
+
+/**
+ * 生成面向用户的下载错误文案；没有出错时返回 null。
+ *
+ * 后端只提供失败类别和英文诊断文本，这里按类别取本地化文案。
+ * 没有类别的错误由前端自己产生，文本本身就是给用户看的，原样返回。
+ */
+export function describeDownloadError(
+  task: Pick<DownloadTaskInfo, "status" | "error_code" | "http_status">,
+): string | null {
+  const status = task.status;
+  if (typeof status !== "object" || !("Error" in status)) return null;
+  const code = task.error_code;
+  if (!code) return status.Error;
+  const key = KNOWN_FAILURE_CODES.has(code) ? code : "other";
+  return i18n.t(`downloader.error.${key}`, {
+    status: task.http_status ?? "",
+    detail: status.Error,
+  });
 }
 
 export interface DownloadOptions {
   url: string;
   save_path: string;
+  /** 同时使用的连接数上限；省略时由后端决定。 */
   thread_count?: number;
 }
 
@@ -43,12 +93,13 @@ export const downloadApi = {
    * 基础 API：创建下载任务
    */
   async downloadFile(options: DownloadOptions): Promise<string> {
-    // 后端 download_create 接收 request 结构体参数（snake_case 字段）
+    // 后端 download_create 接收 request 结构体参数（snake_case 字段）；
+    // 未指定线程数时不传，由后端使用默认值。
     const task = await invoke<DownloadTaskInfo>("download_create", {
       request: {
         url: options.url,
         save_path: options.save_path,
-        thread_count: options.thread_count || 32,
+        ...(options.thread_count ? { thread_count: options.thread_count } : {}),
       },
     });
     return task.id;
@@ -79,14 +130,11 @@ export const downloadApi = {
       progress: 0,
       status: "Pending",
       is_finished: false,
+      error_code: null,
+      http_status: null,
     });
 
-    const errorMessage = computed(() => {
-      if (typeof taskInfo.status === "object" && "Error" in taskInfo.status) {
-        return taskInfo.status.Error;
-      }
-      return null;
-    });
+    const errorMessage = computed(() => describeDownloadError(taskInfo));
 
     const isSuccess = computed(() => taskInfo.status === "Completed");
 
@@ -100,6 +148,8 @@ export const downloadApi = {
       taskInfo.is_finished = false;
       taskInfo.progress = 0;
       taskInfo.status = "Pending";
+      taskInfo.error_code = null;
+      taskInfo.http_status = null;
 
       try {
         const id = await this.downloadFile(options);
@@ -132,13 +182,15 @@ export const downloadApi = {
 
             Object.assign(taskInfo, data);
             if (data.is_finished) {
-              taskInfo.progress = 100;
+              // 只有成功才补满进度；失败或取消保留实际进度。
+              if (data.status === "Completed") taskInfo.progress = 100;
               clearInterval(intervalId);
               if (timer === intervalId) timer = null;
             }
           } catch (err) {
             if (session === activeSession && taskInfo.id === id && !taskInfo.is_finished) {
               taskInfo.status = { Error: i18n.t("downloader.connection_lost") };
+              taskInfo.error_code = null;
             }
             clearInterval(intervalId);
             if (timer === intervalId) timer = null;
@@ -149,6 +201,7 @@ export const downloadApi = {
         timer = intervalId;
       } catch (err: any) {
         taskInfo.status = { Error: err.toString() };
+        taskInfo.error_code = null;
         taskInfo.is_finished = true;
       }
     };
@@ -169,6 +222,8 @@ export const downloadApi = {
       taskInfo.progress = 0;
       taskInfo.status = "Pending";
       taskInfo.is_finished = false;
+      taskInfo.error_code = null;
+      taskInfo.http_status = null;
     };
 
     onUnmounted(stop);

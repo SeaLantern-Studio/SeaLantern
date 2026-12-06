@@ -28,7 +28,8 @@ type ThreadCountValidationResult =
 const url = ref("");
 const savePath = ref("");
 const filename = ref("");
-const threadCount = ref("32");
+// 默认值与后端 DEFAULT_DOWNLOAD_THREAD_COUNT 保持一致
+const threadCount = ref("8");
 
 // Server download state
 const serverTypes = ref<string[]>([]);
@@ -37,7 +38,7 @@ const selectedType = ref("");
 const selectedVersion = ref("");
 const serverSaveDir = ref("");
 const serverFilename = ref("server.jar");
-const serverThreadCount = ref("32");
+const serverThreadCount = ref("8");
 const info = ref<DownloadLink | null>(null);
 
 const loadingTypes = ref(false);

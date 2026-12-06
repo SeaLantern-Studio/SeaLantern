@@ -1284,7 +1284,18 @@
       "error_unsupported_type": "Unsupported file type"
     },
     "downloader": {
-      "connection_lost": "Task connection lost"
+      "connection_lost": "Task connection lost",
+      "error": {
+        "rate_limited": "The download server is busy or rate limiting requests (HTTP {status}) and still failed after several retries. Please try again later.",
+        "not_found": "The file was not found on the download server (HTTP {status}).",
+        "access_denied": "The download server denied access (HTTP {status}).",
+        "server_error": "The download server returned an error (HTTP {status}).",
+        "range_unsupported": "The download server does not support resuming, so the download could not be completed.",
+        "network": "The network connection failed or was interrupted and still failed after several retries. Please check your network or proxy settings.",
+        "file_write": "Could not write the local file. Please check the save path and free disk space.",
+        "cancelled": "Download cancelled",
+        "other": "Download failed: {detail}"
+      }
     },
     "taskPill": {
       "completed": "Download finished",

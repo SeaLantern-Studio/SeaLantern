@@ -19,12 +19,9 @@ use super::super::state::AppState;
 pub struct CreateDownloadBody {
     url: String,
     save_path: String,
-    #[serde(default = "default_thread_count")]
-    thread_count: usize,
-}
-
-fn default_thread_count() -> usize {
-    32
+    /// 同时使用的连接数上限；省略时由下载服务决定。
+    #[serde(default)]
+    thread_count: Option<usize>,
 }
 
 /// `POST /api/downloads` — 创建下载任务，返回任务信息。
