@@ -177,6 +177,7 @@ export const useDownloadStore = defineStore("download", () => {
       is_finished: false,
       error_code: null,
       http_status: null,
+      segments: [],
     };
     taskOriginTab.value = meta.origin;
     filename.value = meta.filename;

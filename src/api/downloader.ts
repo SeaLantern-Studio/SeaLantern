@@ -16,6 +16,16 @@ export type DownloadFailureCode =
   | "cancelled"
   | "other";
 
+/** 一段已下载的部分 `[start, end)`；`start` 是这一段的起点，创建后不变。 */
+export interface DownloadSegment {
+  start: number;
+  end: number;
+  /** 这一段已经写完。 */
+  done: boolean;
+  /** 正有连接在写入这一段。 */
+  active: boolean;
+}
+
 export interface DownloadTaskInfo {
   id: string;
   total_size: number;
@@ -28,6 +38,8 @@ export interface DownloadTaskInfo {
   error_code?: DownloadFailureCode | null;
   /** 与失败相关的 HTTP 状态码。 */
   http_status?: number | null;
+  /** 每一段已下载的部分，按起点排序；文件大小未知时为空。 */
+  segments?: DownloadSegment[];
 }
 
 const KNOWN_FAILURE_CODES: ReadonlySet<string> = new Set<DownloadFailureCode>([
@@ -132,6 +144,7 @@ export const downloadApi = {
       is_finished: false,
       error_code: null,
       http_status: null,
+      segments: [],
     });
 
     const errorMessage = computed(() => describeDownloadError(taskInfo));
@@ -150,6 +163,7 @@ export const downloadApi = {
       taskInfo.status = "Pending";
       taskInfo.error_code = null;
       taskInfo.http_status = null;
+      taskInfo.segments = [];
 
       try {
         const id = await this.downloadFile(options);
@@ -224,6 +238,7 @@ export const downloadApi = {
       taskInfo.is_finished = false;
       taskInfo.error_code = null;
       taskInfo.http_status = null;
+      taskInfo.segments = [];
     };
 
     onUnmounted(stop);

@@ -69,7 +69,7 @@ pub(crate) struct DownloadContext {
     pub path: String,
     pub total_size: u64,
     pub status: Arc<DownloadStatus>,
-    pub(super) plan: Mutex<SegmentPlan>,
+    pub(super) plan: Arc<Mutex<SegmentPlan>>,
     pub config: SegmentConfig,
     /// 当前存活的连接数（从发起请求到断开）。
     pub live_connections: AtomicUsize,
@@ -86,13 +86,15 @@ impl DownloadContext {
         status: Arc<DownloadStatus>,
         config: SegmentConfig,
     ) -> Self {
+        let plan = Arc::new(Mutex::new(SegmentPlan::new(total_size)));
+        status.attach_plan(Arc::clone(&plan));
         Self {
             client,
             url: url.to_string(),
             path: path.to_string(),
             total_size,
             status,
-            plan: Mutex::new(SegmentPlan::new(total_size)),
+            plan,
             config,
             live_connections: AtomicUsize::new(0),
             peak_connections: AtomicUsize::new(0),

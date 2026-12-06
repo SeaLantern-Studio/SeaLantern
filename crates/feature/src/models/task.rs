@@ -79,6 +79,7 @@ mod tests {
                 is_finished: false,
                 error: None,
                 failure: None,
+                segments: Vec::new(),
             },
         );
 
@@ -103,6 +104,7 @@ mod tests {
                 is_finished: true,
                 error: Some("connection reset".to_string()),
                 failure: None,
+                segments: Vec::new(),
             },
         );
 
