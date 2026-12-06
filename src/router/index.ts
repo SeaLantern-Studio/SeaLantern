@@ -97,6 +97,12 @@ const routes = [
     meta: { titleKey: "common.backup", icon: "archive" },
   },
   {
+    path: "/schedule/:id?",
+    name: "schedule",
+    component: () => import("@views/CronTaskView.vue"),
+    meta: { titleKey: "common.cron_tasks", icon: "clock" },
+  },
+  {
     path: "/help",
     name: "help",
     component: () => import("@views/HelpView.vue"),

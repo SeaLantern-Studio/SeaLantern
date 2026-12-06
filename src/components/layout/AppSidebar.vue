@@ -10,6 +10,7 @@ import { Server } from "lucide-vue-next";
 import AnimatedIcon from "@components/common/AnimatedIcon.vue";
 import logoSvg from "@assets/logo.svg";
 import { isMacOSPlatform } from "@utils/platform";
+import { startClockIconTime } from "@utils/clockIconTime";
 
 /**
  * TODO:在实现插件功能后恢复插件相关导航
@@ -115,6 +116,14 @@ const staticNavItems: NavItem[] = [
     icon: "archive",
     labelKey: "common.backup",
     label: i18n.t("common.backup"),
+    group: "server",
+  },
+  {
+    name: "schedule",
+    path: "/schedule",
+    icon: "clock",
+    labelKey: "common.cron_tasks",
+    label: i18n.t("common.cron_tasks"),
     group: "server",
   },
   {
@@ -422,8 +431,12 @@ watch(
   },
 );
 
+// 定时任务入口的时钟图标静止时指向当前时间
+let stopClockIconTime: (() => void) | null = null;
+
 // 监听窗口尺寸变化，更新选项位置
 onMounted(() => {
+  stopClockIconTime = startClockIconTime();
   window.addEventListener("resize", updateNavIndicator);
 
   // 监听侧边栏滚动，更新指示器位置;复用缓存避免重复 query
@@ -434,6 +447,8 @@ onMounted(() => {
 });
 
 onUnmounted(() => {
+  stopClockIconTime?.();
+  stopClockIconTime = null;
   // 取消未完成的 rAF,避免组件卸载后操作 DOM
   if (updateNavIndicatorRafId !== null) {
     cancelAnimationFrame(updateNavIndicatorRafId);

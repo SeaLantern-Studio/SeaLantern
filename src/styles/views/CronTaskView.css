@@ -1,0 +1,582 @@
+/* CronTaskView.css：定时任务页与编辑弹窗 */
+
+.cron-view {
+  /* 编辑面板按内容区宽度切换布局 */
+  container-type: inline-size;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sl-space-md);
+  padding-bottom: var(--sl-space-xl);
+}
+
+/* 标题区 */
+.cron-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--sl-space-md);
+  padding-bottom: var(--sl-space-sm);
+}
+
+.cron-header-text {
+  min-width: 0;
+}
+
+.cron-title {
+  margin: 0;
+  display: flex;
+  align-items: baseline;
+  gap: var(--sl-space-sm);
+  font-size: var(--sl-text-2xl);
+  font-weight: 600;
+}
+
+.cron-server-name {
+  font-size: var(--sl-text-base);
+  font-weight: 400;
+  color: var(--sl-text-secondary);
+}
+
+.cron-subtitle {
+  margin: var(--sl-space-xs) 0 0;
+  font-size: var(--sl-text-sm);
+  color: var(--sl-text-tertiary);
+}
+
+/* 与备份页同材质的浮起表面 */
+.cron-empty,
+.cron-card {
+  background: var(--sl-surface);
+  border: 1px solid var(--sl-border);
+  border-radius: var(--sl-radius-lg);
+  box-shadow: var(--sl-shadow-elevated);
+}
+
+.cron-loading {
+  display: flex;
+  justify-content: center;
+  padding: var(--sl-space-xl) 0;
+}
+
+/* 空状态 */
+.cron-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--sl-space-sm);
+  padding: var(--sl-space-xl) var(--sl-space-lg);
+  text-align: center;
+}
+
+.cron-empty-icon {
+  display: grid;
+  place-items: center;
+  width: 56px;
+  height: 56px;
+  margin-bottom: var(--sl-space-xs);
+  border-radius: var(--sl-radius-full);
+  background: var(--sl-primary-bg);
+  color: var(--sl-primary);
+}
+
+.cron-empty-title {
+  font-size: var(--sl-text-base);
+  font-weight: 600;
+  color: var(--sl-text-primary);
+}
+
+.cron-empty-desc {
+  max-width: 360px;
+  margin-bottom: var(--sl-space-sm);
+  font-size: var(--sl-text-sm);
+  color: var(--sl-text-secondary);
+}
+
+/* 任务列表 */
+.cron-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sl-space-sm);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.cron-card {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sl-space-md);
+  padding: var(--sl-space-md);
+  transition:
+    border-color 0.2s ease,
+    opacity 0.2s ease;
+}
+
+.cron-card:hover {
+  border-color: color-mix(in srgb, var(--sl-primary) 35%, var(--sl-border));
+}
+
+.cron-card.is-paused .cron-card-icon,
+.cron-card.is-paused .cron-card-main {
+  opacity: 0.6;
+}
+
+.cron-card-icon {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 40px;
+  height: 40px;
+  border-radius: var(--sl-radius-md);
+}
+
+.cron-card-icon.is-restart {
+  background: var(--sl-primary-bg);
+  color: var(--sl-primary);
+}
+
+.cron-card-icon.is-command {
+  background: var(--sl-debug-bg);
+  color: var(--sl-console-prompt);
+}
+
+.cron-card-main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--sl-space-xs);
+  min-width: 0;
+}
+
+.cron-card-title-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sl-space-sm);
+  min-width: 0;
+}
+
+.cron-card-name {
+  overflow: hidden;
+  font-size: var(--sl-text-base);
+  font-weight: 600;
+  color: var(--sl-text-primary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cron-card-action {
+  flex-shrink: 0;
+  padding: 1px var(--sl-space-sm);
+  border-radius: var(--sl-radius-full);
+  background: var(--sl-bg-secondary);
+  font-size: var(--sl-font-size-xs);
+  color: var(--sl-text-secondary);
+}
+
+.cron-card-schedule {
+  font-size: var(--sl-text-sm);
+  color: var(--sl-text-secondary);
+}
+
+.cron-card-command {
+  align-self: flex-start;
+  max-width: 100%;
+  overflow: hidden;
+  padding: 2px var(--sl-space-sm);
+  border-radius: var(--sl-radius-sm);
+  background: color-mix(in srgb, var(--sl-text-primary) 6%, transparent);
+  font-family: var(--sl-font-mono);
+  font-size: var(--sl-font-size-xs);
+  color: var(--sl-text-primary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cron-card-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sl-space-xs) var(--sl-space-sm);
+  margin-top: var(--sl-space-xs);
+}
+
+.cron-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px var(--sl-space-sm);
+  border: 1px solid var(--sl-border);
+  border-radius: var(--sl-radius-full);
+  font-size: var(--sl-font-size-xs);
+  color: var(--sl-text-primary);
+  white-space: nowrap;
+}
+
+.cron-chip-label {
+  color: var(--sl-text-tertiary);
+}
+
+.cron-chip.is-muted {
+  color: var(--sl-text-tertiary);
+}
+
+.cron-chip.is-success {
+  border-color: transparent;
+  background: var(--sl-success-bg);
+}
+
+.cron-chip.is-success svg {
+  color: var(--sl-success);
+}
+
+.cron-chip.is-error {
+  border-color: transparent;
+  background: var(--sl-error-bg);
+  cursor: help;
+}
+
+.cron-chip.is-error svg,
+.cron-chip.is-error .cron-chip-label {
+  color: var(--sl-error);
+}
+
+.cron-card-side {
+  display: flex;
+  flex-shrink: 0;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--sl-space-sm);
+}
+
+.cron-card-actions {
+  display: flex;
+  gap: 2px;
+}
+
+.cron-delete-btn:hover {
+  color: var(--sl-error);
+}
+
+/* 编辑面板：新建时在列表上方，编辑时原地替换卡片 */
+.cron-editor {
+  display: flex;
+  flex-direction: column;
+  background: var(--sl-surface);
+  border: 1px solid color-mix(in srgb, var(--sl-primary) 45%, var(--sl-border));
+  border-radius: var(--sl-radius-lg);
+  box-shadow: var(--sl-shadow-elevated);
+  /* both：延迟期间停在起始帧，避免先完整显示一下再淡入 */
+  animation: cron-editor-in 0.2s ease both;
+}
+
+/* 页面外层的 .animate-stagger-in 会把直接子元素设为透明并按序号加延迟，靠它自己的动画淡入；
+   新建面板是直接子元素且有自己的动画：恢复不透明（关闭动画时仍可见），并去掉序号延迟 */
+.cron-view > .cron-editor {
+  opacity: 1;
+  animation-delay: 0s;
+}
+
+@keyframes cron-editor-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cron-editor {
+    animation: none;
+  }
+}
+
+.cron-editor-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: var(--sl-space-sm) var(--sl-space-sm) var(--sl-space-sm) var(--sl-space-lg);
+  border-bottom: 1px solid var(--sl-border-light);
+}
+
+.cron-editor-title {
+  margin: 0;
+  font-size: var(--sl-text-base);
+  font-weight: 600;
+  color: var(--sl-text-primary);
+}
+
+/* 标签统一在左侧一列（按最长的标签定宽），控件在右侧 */
+.cron-editor-form {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: start;
+  gap: var(--sl-space-md) var(--sl-space-lg);
+  padding: var(--sl-space-lg);
+}
+
+.cron-field {
+  display: contents;
+}
+
+.cron-field-label {
+  /* 与 36px 高的控件文字对齐 */
+  padding-top: 8px;
+  font-size: var(--sl-text-sm);
+  line-height: 20px;
+  white-space: nowrap;
+  color: var(--sl-text-secondary);
+}
+
+.cron-required {
+  margin-left: 2px;
+  color: var(--sl-error);
+}
+
+.cron-field-control {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sl-space-xs);
+  min-width: 0;
+  max-width: 560px;
+}
+
+.cron-field-control.cron-inline {
+  flex-direction: row;
+}
+
+.cron-editor-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sl-space-md);
+  flex-wrap: wrap;
+  padding: var(--sl-space-sm) var(--sl-space-lg);
+  border-top: 1px solid var(--sl-border-light);
+}
+
+.cron-editor-actions {
+  display: flex;
+  gap: var(--sl-space-sm);
+  margin-left: auto;
+}
+
+/* 内容区很窄时标签改到控件上方 */
+@container (max-width: 480px) {
+  .cron-editor-form {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: var(--sl-space-xs);
+  }
+
+  .cron-field-label {
+    padding-top: var(--sl-space-sm);
+  }
+
+  .cron-field-label:empty {
+    display: none;
+  }
+}
+
+.cron-action-cards {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: var(--sl-space-sm);
+}
+
+.cron-action-card {
+  display: flex;
+  align-items: center;
+  gap: var(--sl-space-sm);
+  padding: var(--sl-space-sm) var(--sl-space-md);
+  border: 1px solid var(--sl-border);
+  border-radius: var(--sl-radius-md);
+  background: var(--sl-surface);
+  font: inherit;
+  font-size: var(--sl-text-sm);
+  color: var(--sl-text-secondary);
+  cursor: pointer;
+  transition:
+    border-color 0.15s ease,
+    background 0.15s ease,
+    color 0.15s ease;
+}
+
+.cron-action-card:hover {
+  border-color: color-mix(in srgb, var(--sl-primary) 40%, var(--sl-border));
+}
+
+.cron-action-card.is-active {
+  border-color: var(--sl-primary);
+  background: var(--sl-primary-bg);
+  color: var(--sl-primary);
+}
+
+.cron-command-input {
+  display: flex;
+  align-items: center;
+  gap: var(--sl-space-sm);
+}
+
+.cron-command-prompt {
+  font-family: var(--sl-font-mono);
+  font-weight: 600;
+  color: var(--sl-console-prompt);
+}
+
+.cron-command-input > :last-child {
+  flex: 1;
+}
+
+.cron-command-input input,
+.cron-mono input {
+  font-family: var(--sl-font-mono);
+}
+
+/* 分段控件：频率选择 */
+.cron-segmented {
+  display: flex;
+  gap: 2px;
+  padding: 3px;
+  border-radius: var(--sl-radius-md);
+  background: var(--sl-bg-secondary);
+}
+
+.cron-segmented-item {
+  flex: 1 1 auto;
+  padding: 6px var(--sl-space-sm);
+  border: none;
+  border-radius: calc(var(--sl-radius-md) - 3px);
+  background: transparent;
+  font: inherit;
+  font-size: var(--sl-text-sm);
+  color: var(--sl-text-secondary);
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background 0.15s ease,
+    color 0.15s ease;
+}
+
+.cron-segmented-item:hover {
+  color: var(--sl-text-primary);
+}
+
+.cron-segmented-item.is-active {
+  background: var(--sl-surface);
+  box-shadow: var(--sl-shadow-sm);
+  font-weight: 500;
+  color: var(--sl-primary);
+}
+
+.cron-segmented-item:focus-visible,
+.cron-action-card:focus-visible,
+.cron-weekday:focus-visible {
+  outline: 2px solid var(--sl-primary);
+  outline-offset: 2px;
+}
+
+.cron-inline {
+  display: flex;
+  align-items: center;
+  gap: var(--sl-space-sm);
+  font-size: var(--sl-text-sm);
+  color: var(--sl-text-secondary);
+}
+
+.cron-select-narrow {
+  flex: 0 0 84px;
+  width: 84px;
+}
+
+.cron-time-colon {
+  font-weight: 600;
+  color: var(--sl-text-tertiary);
+}
+
+.cron-weekdays {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sl-space-sm);
+}
+
+.cron-weekday {
+  display: grid;
+  place-items: center;
+  min-width: 36px;
+  height: 36px;
+  padding: 0 6px;
+  border: 1px solid var(--sl-border);
+  border-radius: var(--sl-radius-full);
+  background: var(--sl-surface);
+  font: inherit;
+  font-size: var(--sl-text-sm);
+  color: var(--sl-text-secondary);
+  cursor: pointer;
+  transition:
+    background 0.15s ease,
+    border-color 0.15s ease,
+    color 0.15s ease;
+}
+
+.cron-weekday:hover {
+  border-color: var(--sl-primary-light);
+}
+
+.cron-weekday.is-active {
+  border-color: var(--sl-primary);
+  background: var(--sl-primary);
+  color: var(--sl-text-inverse);
+}
+
+.cron-hint,
+.cron-error {
+  margin: 0;
+  font-size: var(--sl-font-size-xs);
+  line-height: 1.5;
+}
+
+.cron-hint {
+  color: var(--sl-text-tertiary);
+}
+
+.cron-error {
+  color: var(--sl-error);
+}
+
+/* 规则摘要：一句话说明什么时候执行 */
+.cron-summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px var(--sl-space-sm);
+  padding: var(--sl-space-sm) var(--sl-space-md);
+  border-radius: var(--sl-radius-md);
+  background: var(--sl-primary-bg);
+}
+
+.cron-summary-icon {
+  flex-shrink: 0;
+  color: var(--sl-primary);
+}
+
+.cron-summary-text {
+  font-size: var(--sl-text-sm);
+  font-weight: 500;
+  color: var(--sl-text-primary);
+}
+
+.cron-summary-preview {
+  font-size: var(--sl-font-size-xs);
+  color: var(--sl-text-secondary);
+}
+
+.cron-enable-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sl-space-sm);
+  font-size: var(--sl-text-sm);
+  color: var(--sl-text-secondary);
+  cursor: pointer;
+}
