@@ -95,7 +95,7 @@ function handlePickFolder() {
         :class="{ 'thread-count-input--invalid': threadCountInvalid }"
         :model-value="threadCount"
         type="text"
-        placeholder="32"
+        placeholder="8"
         :disabled="isDownloading"
         :aria-invalid="threadCountInvalid"
         @update:model-value="emit('update:threadCount', $event)"

@@ -3,11 +3,13 @@
 //! 提供下载任务的共享状态 `DownloadStatus`、进度快照 `DownloadSnapshot`
 //! 和统一的错误类型 `DownloadError`。
 
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
 
+use crate::download::failure::{DownloadFailure, DownloadFailureKind};
 use crate::net::error::NetError;
 use crate::observability;
 
@@ -26,6 +28,36 @@ pub enum DownloadError {
     Cancelled(String),
     /// 其他错误信息
     Message(String),
+    /// 已归类的下载失败（`message` 为诊断文本）
+    Failed {
+        failure: DownloadFailure,
+        message: String,
+    },
+}
+
+impl DownloadError {
+    /// 失败的结构化原因，供宿主生成面向用户的文案。
+    pub fn failure(&self) -> DownloadFailure {
+        match self {
+            DownloadError::Failed { failure, .. } => *failure,
+            DownloadError::Response(status, _)
+            | DownloadError::Net(NetError::Response(status, _)) => {
+                DownloadFailure::from_http_status(*status)
+            }
+            DownloadError::Reqwest(_)
+            | DownloadError::Net(NetError::Timeout)
+            | DownloadError::Net(NetError::Request(_)) => {
+                DownloadFailure::new(DownloadFailureKind::Network)
+            }
+            DownloadError::Io(_) => DownloadFailure::new(DownloadFailureKind::FileWrite),
+            DownloadError::Cancelled(_) | DownloadError::Net(NetError::Cancelled) => {
+                DownloadFailure::new(DownloadFailureKind::Cancelled)
+            }
+            DownloadError::Net(_) | DownloadError::Message(_) => {
+                DownloadFailure::new(DownloadFailureKind::Other)
+            }
+        }
+    }
 }
 
 impl std::fmt::Display for DownloadError {
@@ -37,6 +69,7 @@ impl std::fmt::Display for DownloadError {
             DownloadError::Net(e) => write!(f, "网络错误: {}", e),
             DownloadError::Cancelled(msg) => write!(f, "下载取消: {}", msg),
             DownloadError::Message(msg) => write!(f, "{}", msg),
+            DownloadError::Failed { message, .. } => write!(f, "{}", message),
         }
     }
 }
@@ -73,6 +106,8 @@ pub struct DownloadSnapshot {
     pub is_finished: bool,
     /// 错误信息（取消时包含取消消息）
     pub error: Option<String>,
+    /// 失败的结构化原因（含取消）；未失败时为 `None`。
+    pub failure: Option<DownloadFailure>,
 }
 
 /// 单个下载任务的共享状态。
@@ -91,6 +126,8 @@ pub struct DownloadStatus {
     pub(super) completed: AtomicBool,
     /// 错误信息
     pub(super) error_message: RwLock<Option<String>>,
+    /// 失败的结构化原因（先于 `error_message` 写入）
+    pub(super) failure: Mutex<Option<DownloadFailure>>,
     /// 取消令牌
     pub(super) cancel_token: CancellationToken,
 }
@@ -107,6 +144,7 @@ impl DownloadStatus {
             downloaded: AtomicU64::new(0),
             completed: AtomicBool::new(false),
             error_message: RwLock::new(None),
+            failure: Mutex::new(None),
             cancel_token: CancellationToken::new(),
         }
     }
@@ -138,6 +176,14 @@ impl DownloadStatus {
         *lock = Some(msg);
     }
 
+    /// 以结构化原因记录失败。
+    ///
+    /// 先写原因再写错误文本：快照按相反顺序读取，读到错误文本时原因一定已就绪。
+    pub async fn fail(&self, failure: DownloadFailure, msg: String) {
+        *self.failure.lock().unwrap_or_else(|p| p.into_inner()) = Some(failure);
+        self.set_error(msg).await;
+    }
+
     /// 获取当前进度快照。
     ///
     /// 当取消时未设置特定错误时，`error` 字段返回取消消息，
@@ -147,6 +193,19 @@ impl DownloadStatus {
         let error = self.error_message.read().await.clone();
 
         let is_cancelled = self.cancelled() && error.is_none();
+        let failure = if is_cancelled {
+            Some(DownloadFailure::new(DownloadFailureKind::Cancelled))
+        } else if error.is_some() {
+            // 只调用了 set_error 的旧路径没有结构化原因，归为 Other。
+            Some(
+                self.failure
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .unwrap_or(DownloadFailure::new(DownloadFailureKind::Other)),
+            )
+        } else {
+            None
+        };
 
         DownloadSnapshot {
             downloaded,
@@ -167,6 +226,7 @@ impl DownloadStatus {
             } else {
                 error
             },
+            failure,
         }
     }
 }
