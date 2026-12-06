@@ -1,0 +1,214 @@
+/**
+ * 定时任务的周期表单与 cron 表达式互转。
+ *
+ * 后端按 UTC 计算 cron（`crates/feature/src/server/cron_task/engine.rs`），而用户
+ * 按本地时间思考。快捷模式下用户选择本地时间，这里换算成 UTC 表达式保存；读取时
+ * 再换算回本地时间。无法识别的表达式归为「自定义」，原样按 UTC 展示。
+ *
+ * 星期统一写成 SUN..SAT：后端 `cron` crate 的数字星期以 1 表示周日，与常见
+ * crontab（1 = 周一）不同，用名称可以避免歧义。
+ *
+ * 本文件不依赖项目别名，供 `tests/*.mjs` 直接导入。
+ */
+
+export type ScheduleKind = "interval" | "hourly" | "daily" | "weekly" | "custom";
+
+export interface ScheduleForm {
+  kind: ScheduleKind;
+  /** interval：每隔多少分钟，取值见 INTERVAL_OPTIONS。 */
+  intervalMinutes: number;
+  /** hourly：每小时的第几分钟（本地）。 */
+  minute: number;
+  /** daily / weekly：本地时间 "HH:MM"。 */
+  time: string;
+  /** weekly：本地星期，0 = 周日 … 6 = 周六。 */
+  weekdays: number[];
+  /** custom：用户输入的表达式（UTC）。 */
+  expression: string;
+}
+
+/** 能整除 60 的间隔，保证 `*\/N` 在整点前后间隔均匀。 */
+export const INTERVAL_OPTIONS = [1, 2, 5, 10, 15, 20, 30] as const;
+
+const DAY_NAMES = ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"] as const;
+const MINUTES_PER_DAY = 1440;
+
+export function defaultScheduleForm(): ScheduleForm {
+  return {
+    kind: "daily",
+    intervalMinutes: 30,
+    minute: 0,
+    time: "04:00",
+    weekdays: [1],
+    expression: "",
+  };
+}
+
+/** 当前本地时区相对 UTC 的偏移（分钟，UTC = 本地 + offset），与 `Date#getTimezoneOffset` 一致。 */
+export function currentTimezoneOffset(): number {
+  return new Date().getTimezoneOffset();
+}
+
+function mod(value: number, divisor: number): number {
+  return ((value % divisor) + divisor) % divisor;
+}
+
+function parseTime(time: string): number | null {
+  const match = /^(\d{1,2}):(\d{2})$/.exec(time.trim());
+  if (!match) return null;
+  const hours = Number(match[1]);
+  const minutes = Number(match[2]);
+  if (hours > 23 || minutes > 59) return null;
+  return hours * 60 + minutes;
+}
+
+function formatTime(totalMinutes: number): string {
+  const hours = Math.floor(totalMinutes / 60);
+  const minutes = totalMinutes % 60;
+  return `${String(hours).padStart(2, "0")}:${String(minutes).padStart(2, "0")}`;
+}
+
+/** 表单校验：返回第一个问题对应的键，没有问题时返回 null。 */
+export function validateSchedule(form: ScheduleForm): "time" | "weekdays" | "expression" | null {
+  switch (form.kind) {
+    case "daily":
+      return parseTime(form.time) === null ? "time" : null;
+    case "weekly":
+      if (parseTime(form.time) === null) return "time";
+      return form.weekdays.length === 0 ? "weekdays" : null;
+    case "custom": {
+      const count = form.expression.trim().split(/\s+/).filter(Boolean).length;
+      return count === 5 || count === 6 ? null : "expression";
+    }
+    default:
+      return null;
+  }
+}
+
+/**
+ * 由表单生成提交给后端的 6 段 UTC 表达式。
+ *
+ * 调用前应先通过 `validateSchedule`；`offset` 默认取当前时区偏移。
+ */
+export function buildExpression(form: ScheduleForm, offset = currentTimezoneOffset()): string {
+  switch (form.kind) {
+    case "interval":
+      return `0 */${form.intervalMinutes} * * * *`;
+    case "hourly":
+      return `0 ${mod(form.minute + offset, 60)} * * * *`;
+    case "daily":
+    case "weekly": {
+      const local = parseTime(form.time) ?? 0;
+      const utcTotal = local + offset;
+      const dayShift = Math.floor(utcTotal / MINUTES_PER_DAY);
+      const utc = mod(utcTotal, MINUTES_PER_DAY);
+      const base = `0 ${utc % 60} ${Math.floor(utc / 60)} * *`;
+      if (form.kind === "daily") return `${base} *`;
+      const days = [...new Set(form.weekdays.map((day) => mod(day + dayShift, 7)))].toSorted(
+        (a, b) => a - b,
+      );
+      return `${base} ${days.map((day) => DAY_NAMES[day]).join(",")}`;
+    }
+    case "custom":
+      return form.expression.trim().replace(/\s+/g, " ");
+  }
+}
+
+function parseInteger(field: string, max: number): number | null {
+  if (!/^\d{1,2}$/.test(field)) return null;
+  const value = Number(field);
+  return value <= max ? value : null;
+}
+
+function parseDayList(field: string): number[] | null {
+  const days: number[] = [];
+  for (const part of field.split(",")) {
+    const index = DAY_NAMES.indexOf(part.toUpperCase() as (typeof DAY_NAMES)[number]);
+    if (index < 0) return null;
+    days.push(index);
+  }
+  return days.length > 0 ? days : null;
+}
+
+/**
+ * 把后端保存的 UTC 表达式还原成表单。
+ *
+ * 只识别本模块生成的几种形状，其余一律返回 custom，避免把用户手写的表达式
+ * 错误地改写。
+ */
+export function parseExpression(
+  expression: string,
+  offset = currentTimezoneOffset(),
+): ScheduleForm {
+  const form: ScheduleForm = { ...defaultScheduleForm(), kind: "custom", expression };
+  const fields = expression.trim().split(/\s+/);
+  if (fields.length === 5) fields.unshift("0");
+  if (fields.length !== 6) return form;
+
+  const [second, minuteField, hourField, dayOfMonth, month, dayOfWeek] = fields;
+  if (second !== "0" || dayOfMonth !== "*" || month !== "*") return form;
+
+  const interval = /^\*\/(\d{1,2})$/.exec(minuteField);
+  if (interval && hourField === "*" && dayOfWeek === "*") {
+    const minutes = Number(interval[1]);
+    if ((INTERVAL_OPTIONS as readonly number[]).includes(minutes)) {
+      return { ...form, kind: "interval", intervalMinutes: minutes, expression: "" };
+    }
+    return form;
+  }
+
+  const utcMinute = parseInteger(minuteField, 59);
+  if (utcMinute === null) return form;
+
+  if (hourField === "*" && dayOfWeek === "*") {
+    return { ...form, kind: "hourly", minute: mod(utcMinute - offset, 60), expression: "" };
+  }
+
+  const utcHour = parseInteger(hourField, 23);
+  if (utcHour === null) return form;
+  const localTotal = utcHour * 60 + utcMinute - offset;
+  const dayShift = Math.floor(localTotal / MINUTES_PER_DAY);
+  const time = formatTime(mod(localTotal, MINUTES_PER_DAY));
+
+  if (dayOfWeek === "*") {
+    return { ...form, kind: "daily", time, expression: "" };
+  }
+  const utcDays = parseDayList(dayOfWeek);
+  if (!utcDays) return form;
+  const weekdays = [...new Set(utcDays.map((day) => mod(day + dayShift, 7)))].toSorted(
+    (a, b) => a - b,
+  );
+  return { ...form, kind: "weekly", time, weekdays, expression: "" };
+}
+
+function matchesLocal(form: ScheduleForm, date: Date): boolean {
+  const minutes = date.getHours() * 60 + date.getMinutes();
+  switch (form.kind) {
+    case "interval":
+      return date.getMinutes() % form.intervalMinutes === 0;
+    case "hourly":
+      return date.getMinutes() === form.minute;
+    case "daily":
+      return minutes === parseTime(form.time);
+    case "weekly":
+      return minutes === parseTime(form.time) && form.weekdays.includes(date.getDay());
+    case "custom":
+      return false;
+  }
+}
+
+/**
+ * 预估快捷模式的下一次执行时间（本地时间），供编辑弹窗预览。
+ *
+ * 自定义表达式不在前端解析，返回 null；保存后以后端的 `next_run_at` 为准。
+ */
+export function previewNextRun(form: ScheduleForm, now = new Date()): Date | null {
+  if (form.kind === "custom" || validateSchedule(form) !== null) return null;
+  const candidate = new Date(now);
+  candidate.setSeconds(0, 0);
+  for (let step = 0; step < 8 * MINUTES_PER_DAY; step += 1) {
+    candidate.setMinutes(candidate.getMinutes() + 1);
+    if (matchesLocal(form, candidate)) return new Date(candidate);
+  }
+  return null;
+}
