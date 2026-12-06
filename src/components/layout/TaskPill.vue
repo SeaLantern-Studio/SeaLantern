@@ -13,6 +13,7 @@ import { ref, reactive, computed, watch, nextTick, onMounted, onUnmounted } from
 import { useRouter } from "vue-router";
 import { Download, Check, AlertCircle, FolderOpen, ExternalLink, Copy } from "lucide-vue-next";
 import { useDownloadStore } from "@stores/downloadStore";
+import SegmentedProgressBar from "@components/common/SegmentedProgressBar.vue";
 import { useToast } from "cmzya-modern-ui";
 import { systemApi } from "@api/system";
 import { i18n } from "@language";
@@ -103,6 +104,13 @@ const dashOffset = computed(() => {
 
 // 完成/出错时改成实心描边，不然 dash 浮点缝隙看着膈应
 const isSolidRing = computed(() => store.isCompleted || store.isError);
+
+// 面板里分段进度条的配色状态
+const segmentState = computed(() => {
+  if (store.isError) return "error";
+  if (store.isCompleted) return "completed";
+  return "downloading";
+});
 
 const ringColor = computed(() => {
   if (store.isError) return "var(--sl-error)";
@@ -356,6 +364,12 @@ watch(
             <span class="stat-label">{{ i18n.t("taskPill.progress") }}</span>
             <span class="stat-value stat-big">{{ displayProgress.toFixed(1) }}%</span>
           </div>
+          <SegmentedProgressBar
+            :segments="store.currentTask?.segments"
+            :total="store.currentTask?.total_size ?? 0"
+            :progress="displayProgress"
+            :state="segmentState"
+          />
           <div v-if="!store.isError" class="stat-row">
             <span class="stat-label">{{ i18n.t("taskPill.size") }}</span>
             <span class="stat-value">{{ sizeText }}</span>

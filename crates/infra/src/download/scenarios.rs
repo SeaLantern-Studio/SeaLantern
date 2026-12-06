@@ -88,6 +88,21 @@ async fn wait_finished(status: &DownloadStatus, limit: Duration) -> DownloadSnap
     }
 }
 
+/// 完成后各段都已写完，首尾相接铺满整个文件。
+fn assert_segments_cover_file(snap: &DownloadSnapshot) {
+    let segments = &snap.segments;
+    assert!(!segments.is_empty(), "分段下载应给出各段进度");
+    assert_eq!(segments[0].start, 0, "{segments:?}");
+    assert_eq!(segments.last().unwrap().end, snap.total_size, "{segments:?}");
+    for pair in segments.windows(2) {
+        assert_eq!(pair[0].end, pair[1].start, "各段应首尾相接: {segments:?}");
+    }
+    assert!(
+        segments.iter().all(|seg| seg.done && !seg.active),
+        "完成后每段都应写完: {segments:?}"
+    );
+}
+
 /// 下载完成并校验：没有错误、进度恰好等于总大小、内容一致、连接数不超过上限。
 ///
 /// 返回客户端同时存活连接数的峰值。
@@ -97,6 +112,7 @@ async fn download_ok(server: &TestServer, threads: usize, config: SegmentConfig)
     let snap = wait_finished(&status, Duration::from_secs(30)).await;
     assert_eq!(snap.error, None, "下载不应失败");
     assert_eq!(snap.downloaded, snap.total_size, "进度应恰好等于总大小");
+    assert_segments_cover_file(&snap);
     let written = std::fs::read(&file.0).unwrap();
     assert!(written == *server.data, "文件内容与源不一致");
     let peak = ctx
@@ -131,6 +147,41 @@ async fn grows_to_multiple_connections_and_writes_intact_file() {
     .await;
     let peak = download_ok(&server, 8, test_config()).await;
     assert!(peak > 1, "应逐步建立多条连接，峰值 {peak}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn snapshot_reports_separate_segments_while_downloading() {
+    let server = TestServer::start(
+        payload(4 * MIB),
+        ServerConfig {
+            chunk_delay: Duration::from_millis(2),
+            ..Default::default()
+        },
+    )
+    .await;
+    let file = TempFile::new();
+    let (status, _) = start_download(&server, 8, test_config(), &file).await;
+
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut most_segments = 0;
+    loop {
+        let snap = status.snapshot().await;
+        // 各段按起点排序、互不重叠、都在文件内。
+        for pair in snap.segments.windows(2) {
+            assert!(pair[0].end <= pair[1].start, "各段应有序且不重叠: {:?}", snap.segments);
+        }
+        for seg in &snap.segments {
+            assert!(seg.start < seg.end && seg.end <= snap.total_size, "{seg:?}");
+        }
+        most_segments = most_segments.max(snap.segments.len());
+        if snap.is_finished {
+            assert_eq!(snap.error, None);
+            break;
+        }
+        assert!(Instant::now() < deadline, "下载没有按时结束");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(most_segments > 1, "多连接下载过程中应出现多段，最多 {most_segments} 段");
 }
 
 #[tokio::test]

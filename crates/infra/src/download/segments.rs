@@ -10,6 +10,8 @@
 
 use std::time::Instant;
 
+use crate::download::status::DownloadSegment;
+
 /// 段的编号，即它在 `SegmentPlan::segments` 中的下标。
 pub(super) type SegmentId = usize;
 
@@ -27,6 +29,8 @@ pub(super) enum SegmentState {
 /// 文件中的一段连续区间。
 #[derive(Debug, Clone)]
 pub(super) struct Segment {
+    /// 起点，创建后不再变化；`start..pos` 是这一段已写的部分。
+    pub start: u64,
     /// 下一个要写入的字节位置（已被连接认领的字节都在它之前）。
     pub pos: u64,
     /// 终点（含）。`pos > end` 表示这一段已经没有剩余字节。
@@ -81,6 +85,7 @@ impl SegmentPlan {
         debug_assert!(total_size > 0);
         Self {
             segments: vec![Segment {
+                start: 0,
                 pos: 0,
                 end: total_size - 1,
                 state: SegmentState::Idle,
@@ -143,6 +148,7 @@ impl SegmentPlan {
         donor_seg.end = mid - 1;
 
         self.segments.push(Segment {
+            start: mid,
             pos: mid,
             end,
             state: SegmentState::Running { connected: false },
@@ -169,8 +175,9 @@ impl SegmentPlan {
         });
         if let Some(into) = predecessor {
             self.segments[into].end = end;
+            // 这一段只保留已写的部分（通常为空），剩余区间归前一段。
             let seg = &mut self.segments[id];
-            seg.pos = end + 1;
+            seg.end = pos - 1;
             seg.state = SegmentState::Done;
             return Release::Merged { into };
         }
@@ -226,6 +233,28 @@ impl SegmentPlan {
             .iter()
             .filter(|s| s.state == SegmentState::Running { connected: false })
             .count()
+    }
+
+    /// 每一段已写的部分，按起点排序，用于分段展示进度。
+    ///
+    /// 每段从自己的起点往后长，写完后 `done`；相邻两段接上也不合并，
+    /// 这样展示时每段的身份（起点）始终不变。正由已连上的连接写入的段
+    /// 标记为 `active`。认领发生在写文件之前，所以可能比实际落盘的进度略超前。
+    pub fn progress(&self) -> Vec<DownloadSegment> {
+        let mut segments: Vec<DownloadSegment> = self
+            .segments
+            .iter()
+            .filter(|s| s.pos > s.start)
+            .map(|s| DownloadSegment {
+                start: s.start,
+                end: s.pos.min(s.end + 1),
+                done: s.state == SegmentState::Done && s.remaining() == 0,
+                active: s.state == SegmentState::Running { connected: true },
+            })
+            .filter(|seg| seg.end > seg.start)
+            .collect();
+        segments.sort_unstable_by_key(|seg| seg.start);
+        segments
     }
 
     /// 所有段都已写完。
@@ -355,5 +384,54 @@ mod tests {
         plan.claim(0, 30);
         assert_eq!(plan.rewind(0), 30);
         assert_eq!(plan.segments[0].pos, 0);
+    }
+
+    fn seg(start: u64, end: u64, done: bool, active: bool) -> DownloadSegment {
+        DownloadSegment { start, end, done, active }
+    }
+
+    #[test]
+    fn progress_keeps_each_segment_separate() {
+        let mut plan = connected_plan(100);
+        assert_eq!(plan.progress(), vec![]);
+
+        plan.claim(0, 10);
+        assert_eq!(plan.progress(), vec![seg(0, 10, false, true)]);
+
+        // 剩余 90 字节对半切，新段从 55 开始，连上并写入 5 字节。
+        let (new, start) = plan.split_largest(1).unwrap();
+        assert_eq!(start, 55);
+        assert_eq!(plan.progress(), vec![seg(0, 10, false, true)]);
+        plan.mark_connected(new);
+        plan.claim(new, 5);
+        assert_eq!(plan.progress(), vec![seg(0, 10, false, true), seg(55, 60, false, true)]);
+
+        // 前一段写到新段起点即完成，两段仍分开显示。
+        assert!(plan.claim(0, 1000).finished);
+        assert_eq!(plan.progress(), vec![seg(0, 55, true, false), seg(55, 60, false, true)]);
+
+        plan.claim(new, 1000);
+        assert_eq!(plan.progress(), vec![seg(0, 55, true, false), seg(55, 100, true, false)]);
+    }
+
+    #[test]
+    fn progress_of_a_waiting_segment_is_inactive() {
+        let mut plan = connected_plan(100);
+        plan.claim(0, 30);
+        plan.release(0, true, Instant::now());
+        assert_eq!(plan.progress(), vec![seg(0, 30, false, false)]);
+        plan.rewind(0);
+        assert_eq!(plan.progress(), vec![]);
+    }
+
+    #[test]
+    fn merged_segment_shows_nothing_and_donor_keeps_growing() {
+        let mut plan = connected_plan(100);
+        plan.claim(0, 10);
+        let (id, _) = plan.split_largest(10).unwrap();
+        plan.release(id, false, Instant::now());
+        assert_eq!(plan.progress(), vec![seg(0, 10, false, true)]);
+        plan.claim(0, 1000);
+        assert_eq!(plan.progress(), vec![seg(0, 100, true, false)]);
     }
 }
