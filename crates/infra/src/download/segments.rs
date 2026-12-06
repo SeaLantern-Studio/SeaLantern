@@ -1,0 +1,359 @@
+//! 动态分段计划。
+//!
+//! 记录文件被切成了哪些段、每段写到了哪里。这里只有纯状态，不做网络和
+//! 文件读写，由调度器（`tasks.rs`）和连接（`chunk.rs`）在同一把锁下调用。
+//!
+//! 每条连接请求的都是「从当前位置到文件末尾」的开放区间，所以一段的终点
+//! 可以随时调整：
+//! - 切分时缩短被切段的终点，原连接写到新终点就停；
+//! - 新连接失败时把它的区间并回前一段，前一段的连接接着往下写即可。
+
+use std::time::Instant;
+
+/// 段的编号，即它在 `SegmentPlan::segments` 中的下标。
+pub(super) type SegmentId = usize;
+
+/// 段当前的状态。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SegmentState {
+    /// 没有连接负责，等待调度器（在 `not_before` 之后）重新分配。
+    Idle,
+    /// 有连接负责；`connected` 表示服务器已按预期响应、开始传输数据。
+    Running { connected: bool },
+    /// 已写完，或区间已并入其他段。
+    Done,
+}
+
+/// 文件中的一段连续区间。
+#[derive(Debug, Clone)]
+pub(super) struct Segment {
+    /// 下一个要写入的字节位置（已被连接认领的字节都在它之前）。
+    pub pos: u64,
+    /// 终点（含）。`pos > end` 表示这一段已经没有剩余字节。
+    pub end: u64,
+    pub state: SegmentState,
+    /// 连续失败且没有任何进展的次数，用于判断是否放弃。
+    pub failures: u32,
+    /// `Idle` 段最早可以重新分配的时间（退避用）。
+    pub not_before: Option<Instant>,
+}
+
+impl Segment {
+    /// 剩余未写的字节数。
+    pub fn remaining(&self) -> u64 {
+        if self.pos > self.end {
+            0
+        } else {
+            self.end - self.pos + 1
+        }
+    }
+}
+
+/// 一次 `claim` 的结果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Claim {
+    /// 本次可以写入的字节数（可能小于收到的字节数）。
+    pub allowed: u64,
+    /// 写完这些字节后，这一段是否已经结束。
+    pub finished: bool,
+}
+
+/// 连接释放一段时，区间的去向。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Release {
+    /// 没有剩余字节，这一段已经结束。
+    Finished,
+    /// 剩余区间并入了紧邻的前一段，由那条连接继续写。
+    Merged { into: SegmentId },
+    /// 剩余区间回到等待队列，`failures` 为更新后的连续失败次数。
+    Requeued { failures: u32 },
+}
+
+/// 整个文件的分段计划。
+#[derive(Debug)]
+pub(super) struct SegmentPlan {
+    pub segments: Vec<Segment>,
+}
+
+impl SegmentPlan {
+    /// 新建计划：整个文件是一段，等待第一条连接。
+    pub fn new(total_size: u64) -> Self {
+        debug_assert!(total_size > 0);
+        Self {
+            segments: vec![Segment {
+                pos: 0,
+                end: total_size - 1,
+                state: SegmentState::Idle,
+                failures: 0,
+                not_before: None,
+            }],
+        }
+    }
+
+    /// 连接收到 `len` 字节后认领其中可写的部分。
+    ///
+    /// 认领在写文件之前完成：切分只会以 `pos` 为界，所以已认领的字节
+    /// 永远不会再分给别的连接。认领后这一段若已写完，同时把它标记为 `Done`，
+    /// 保证不会有区间并入一个即将退出的连接。
+    pub fn claim(&mut self, id: SegmentId, len: u64) -> Claim {
+        let seg = &mut self.segments[id];
+        let allowed = len.min(seg.remaining());
+        seg.pos += allowed;
+        let finished = seg.remaining() == 0;
+        if finished {
+            seg.state = SegmentState::Done;
+        }
+        Claim { allowed, finished }
+    }
+
+    /// 标记连接已开始传输。
+    pub fn mark_connected(&mut self, id: SegmentId) {
+        if let SegmentState::Running { .. } = self.segments[id].state {
+            self.segments[id].state = SegmentState::Running { connected: true };
+        }
+    }
+
+    /// 把一个 `Idle` 段交给新连接，返回它的起始位置。
+    pub fn start(&mut self, id: SegmentId) -> u64 {
+        let seg = &mut self.segments[id];
+        seg.state = SegmentState::Running { connected: false };
+        seg.not_before = None;
+        seg.pos
+    }
+
+    /// 从剩余最多的已连接段中切出后半段，交给一条新连接。
+    ///
+    /// 只有两半都不小于 `min_segment_size` 时才切。返回新段编号和起点。
+    pub fn split_largest(&mut self, min_segment_size: u64) -> Option<(SegmentId, u64)> {
+        let min = min_segment_size.max(1);
+        let (donor, remaining) = self
+            .segments
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.state == SegmentState::Running { connected: true })
+            .map(|(i, s)| (i, s.remaining()))
+            .max_by_key(|(_, r)| *r)?;
+        if remaining < min.saturating_mul(2) {
+            return None;
+        }
+
+        let donor_seg = &mut self.segments[donor];
+        let mid = donor_seg.pos + remaining / 2;
+        let end = donor_seg.end;
+        donor_seg.end = mid - 1;
+
+        self.segments.push(Segment {
+            pos: mid,
+            end,
+            state: SegmentState::Running { connected: false },
+            failures: 0,
+            not_before: None,
+        });
+        Some((self.segments.len() - 1, mid))
+    }
+
+    /// 连接因失败退出时释放它的段。
+    ///
+    /// 剩余区间优先并入紧邻的前一段（那条连接请求的是开放区间，可以直接
+    /// 写下去）；否则回到等待队列，在 `not_before` 之后重新分配。
+    /// `progressed` 表示这条连接写入过数据，此时失败计数从 1 重新开始。
+    pub fn release(&mut self, id: SegmentId, progressed: bool, not_before: Instant) -> Release {
+        if self.segments[id].remaining() == 0 {
+            self.segments[id].state = SegmentState::Done;
+            return Release::Finished;
+        }
+
+        let (pos, end) = (self.segments[id].pos, self.segments[id].end);
+        let predecessor = self.segments.iter().position(|s| {
+            matches!(s.state, SegmentState::Running { connected: true }) && s.end + 1 == pos
+        });
+        if let Some(into) = predecessor {
+            self.segments[into].end = end;
+            let seg = &mut self.segments[id];
+            seg.pos = end + 1;
+            seg.state = SegmentState::Done;
+            return Release::Merged { into };
+        }
+
+        let seg = &mut self.segments[id];
+        seg.failures = if progressed { 1 } else { seg.failures + 1 };
+        seg.state = SegmentState::Idle;
+        seg.not_before = Some(not_before);
+        Release::Requeued { failures: seg.failures }
+    }
+
+    /// 不支持 Range 的服务器只能从头重下：把段退回起点，返回丢弃的字节数。
+    pub fn rewind(&mut self, id: SegmentId) -> u64 {
+        let seg = &mut self.segments[id];
+        let discarded = seg.pos;
+        seg.pos = 0;
+        discarded
+    }
+
+    /// 已经可以重新分配的 `Idle` 段（按起点排序，最靠前的先下）。
+    pub fn ready_idle(&self, now: Instant) -> Option<SegmentId> {
+        self.segments
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.state == SegmentState::Idle)
+            .filter(|(_, s)| s.not_before.is_none_or(|t| t <= now))
+            .min_by_key(|(_, s)| s.pos)
+            .map(|(i, _)| i)
+    }
+
+    /// 最早一个 `Idle` 段可以重新分配的时间。
+    pub fn next_idle_time(&self) -> Option<Instant> {
+        self.segments
+            .iter()
+            .filter(|s| s.state == SegmentState::Idle)
+            .map(|s| s.not_before.unwrap_or_else(Instant::now))
+            .min()
+    }
+
+    pub fn has_idle(&self) -> bool {
+        self.segments.iter().any(|s| s.state == SegmentState::Idle)
+    }
+
+    pub fn connected(&self) -> usize {
+        self.segments
+            .iter()
+            .filter(|s| s.state == SegmentState::Running { connected: true })
+            .count()
+    }
+
+    pub fn connecting(&self) -> usize {
+        self.segments
+            .iter()
+            .filter(|s| s.state == SegmentState::Running { connected: false })
+            .count()
+    }
+
+    /// 所有段都已写完。
+    pub fn is_complete(&self) -> bool {
+        self.segments
+            .iter()
+            .all(|s| s.state == SegmentState::Done && s.remaining() == 0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn connected_plan(total: u64) -> SegmentPlan {
+        let mut plan = SegmentPlan::new(total);
+        assert_eq!(plan.start(0), 0);
+        plan.mark_connected(0);
+        plan
+    }
+
+    /// 尚未写的区间互不重叠，且都落在文件内。
+    fn assert_disjoint(plan: &SegmentPlan, total: u64) {
+        let mut ranges: Vec<(u64, u64)> = plan
+            .segments
+            .iter()
+            .filter(|s| s.remaining() > 0)
+            .map(|s| (s.pos, s.end))
+            .collect();
+        ranges.sort();
+        for pair in ranges.windows(2) {
+            assert!(pair[0].1 < pair[1].0, "区间重叠: {:?}", pair);
+        }
+        assert!(ranges.last().is_none_or(|r| r.1 < total));
+    }
+
+    #[test]
+    fn claim_truncates_at_segment_end_and_finishes() {
+        let mut plan = connected_plan(10);
+        assert_eq!(plan.claim(0, 4), Claim { allowed: 4, finished: false });
+        assert_eq!(plan.claim(0, 100), Claim { allowed: 6, finished: true });
+        assert_eq!(plan.segments[0].state, SegmentState::Done);
+        assert!(plan.is_complete());
+    }
+
+    #[test]
+    fn split_takes_back_half_of_largest_connected_segment() {
+        let mut plan = connected_plan(100);
+        plan.claim(0, 20);
+        let (id, start) = plan.split_largest(10).unwrap();
+        assert_eq!((id, start), (1, 60));
+        assert_eq!(plan.segments[0].end, 59);
+        assert_eq!(plan.segments[1].end, 99);
+        // 新段尚未连接，不能再被切
+        assert_eq!(plan.connecting(), 1);
+        let (_, start) = plan.split_largest(10).unwrap();
+        assert_eq!(start, 40, "只切已连接的段 0（剩余 40）");
+        assert_disjoint(&plan, 100);
+    }
+
+    #[test]
+    fn split_respects_minimum_segment_size() {
+        let mut plan = connected_plan(100);
+        assert!(plan.split_largest(51).is_none());
+        assert!(plan.split_largest(50).is_some());
+    }
+
+    #[test]
+    fn unconnected_segments_are_never_split() {
+        let mut plan = SegmentPlan::new(100);
+        plan.start(0);
+        assert!(plan.split_largest(1).is_none());
+    }
+
+    #[test]
+    fn failed_new_connection_merges_back_into_donor() {
+        let mut plan = connected_plan(100);
+        plan.claim(0, 10);
+        let (id, _) = plan.split_largest(10).unwrap();
+        let release = plan.release(id, false, Instant::now());
+        assert_eq!(release, Release::Merged { into: 0 });
+        assert_eq!(plan.segments[0].end, 99);
+        assert_eq!(plan.segments[id].state, SegmentState::Done);
+        // 段 0 继续写完整个文件
+        assert_eq!(plan.claim(0, 1000), Claim { allowed: 90, finished: true });
+        assert!(plan.is_complete());
+    }
+
+    #[test]
+    fn no_merge_into_finished_donor() {
+        let mut plan = connected_plan(100);
+        let (id, _) = plan.split_largest(10).unwrap();
+        // 段 0 先写完自己的前半段
+        assert!(plan.claim(0, 50).finished);
+        let release = plan.release(id, false, Instant::now());
+        assert_eq!(release, Release::Requeued { failures: 1 });
+        assert_eq!(plan.ready_idle(Instant::now()), Some(id));
+    }
+
+    #[test]
+    fn failures_reset_after_progress() {
+        let mut plan = connected_plan(100);
+        let now = Instant::now();
+        assert_eq!(plan.release(0, false, now), Release::Requeued { failures: 1 });
+        plan.start(0);
+        assert_eq!(plan.release(0, false, now), Release::Requeued { failures: 2 });
+        plan.start(0);
+        plan.mark_connected(0);
+        plan.claim(0, 5);
+        assert_eq!(plan.release(0, true, now), Release::Requeued { failures: 1 });
+        assert_eq!(plan.segments[0].pos, 5, "从断点续传");
+    }
+
+    #[test]
+    fn idle_segments_wait_for_backoff() {
+        let mut plan = connected_plan(100);
+        let later = Instant::now() + std::time::Duration::from_secs(60);
+        plan.release(0, false, later);
+        assert_eq!(plan.ready_idle(Instant::now()), None);
+        assert_eq!(plan.next_idle_time(), Some(later));
+        assert_eq!(plan.ready_idle(later), Some(0));
+    }
+
+    #[test]
+    fn rewind_returns_discarded_bytes() {
+        let mut plan = connected_plan(100);
+        plan.claim(0, 30);
+        assert_eq!(plan.rewind(0), 30);
+        assert_eq!(plan.segments[0].pos, 0);
+    }
+}

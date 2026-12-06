@@ -5,4 +5,4 @@
 
 mod models;
 
-pub use models::{DownloadRequest, DownloadTaskInfo, DownloadTaskStatus};
+pub use models::{DownloadFailureCode, DownloadRequest, DownloadTaskInfo, DownloadTaskStatus};
