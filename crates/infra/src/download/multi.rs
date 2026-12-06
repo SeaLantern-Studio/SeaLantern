@@ -25,9 +25,6 @@ const PROBE_THROTTLE_RETRIES: u32 = 3;
 pub(crate) struct Downloader {
     client_provider: ClientProvider,
     config: SegmentConfig,
-    /// 最近一次分段下载的上下文，供测试检查连接数等内部状态。
-    #[cfg(test)]
-    pub(crate) last_context: std::sync::Mutex<Option<Arc<DownloadContext>>>,
 }
 
 impl Downloader {
@@ -37,16 +34,9 @@ impl Downloader {
     ///
     /// - `client_provider`: 每次下载开始时调用的客户端获取器
     pub(crate) fn new(client_provider: ClientProvider) -> Self {
-        Self::with_config(client_provider, SegmentConfig::default())
-    }
-
-    /// 使用自定义调度参数创建下载器（测试用较短的超时与退避）。
-    pub(crate) fn with_config(client_provider: ClientProvider, config: SegmentConfig) -> Self {
         Self {
             client_provider,
-            config,
-            #[cfg(test)]
-            last_context: std::sync::Mutex::new(None),
+            config: SegmentConfig::default(),
         }
     }
 
@@ -136,10 +126,6 @@ impl Downloader {
             Arc::clone(&status),
             self.config.clone(),
         ));
-        #[cfg(test)]
-        {
-            *self.last_context.lock().unwrap() = Some(Arc::clone(&ctx));
-        }
         spawn_segmented_download(ctx, actual_thread_count, remote.supports_range);
 
         Ok(status)
