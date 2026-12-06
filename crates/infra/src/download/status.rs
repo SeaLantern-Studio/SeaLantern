@@ -3,13 +3,14 @@
 //! 提供下载任务的共享状态 `DownloadStatus`、进度快照 `DownloadSnapshot`
 //! 和统一的错误类型 `DownloadError`。
 
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
 
 use crate::download::failure::{DownloadFailure, DownloadFailureKind};
+use crate::download::segments::SegmentPlan;
 use crate::net::error::NetError;
 use crate::observability;
 
@@ -108,6 +109,21 @@ pub struct DownloadSnapshot {
     pub error: Option<String>,
     /// 失败的结构化原因（含取消）；未失败时为 `None`。
     pub failure: Option<DownloadFailure>,
+    /// 每一段已写的部分，按起点排序；只有分段下载（已知文件大小）时才有。
+    pub segments: Vec<DownloadSegment>,
+}
+
+/// 一段已写的部分 `[start, end)`，用于分段展示进度。
+///
+/// `start` 是这一段的起点，创建后不变；`end` 随写入往后推进。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DownloadSegment {
+    pub start: u64,
+    pub end: u64,
+    /// 这一段已经写完。
+    pub done: bool,
+    /// 正有连接在写入这一段。
+    pub active: bool,
 }
 
 /// 单个下载任务的共享状态。
@@ -130,6 +146,8 @@ pub struct DownloadStatus {
     pub(super) failure: Mutex<Option<DownloadFailure>>,
     /// 取消令牌
     pub(super) cancel_token: CancellationToken,
+    /// 分段下载的计划，用于在快照中给出已下载的区间。
+    plan: OnceLock<Arc<Mutex<SegmentPlan>>>,
 }
 
 impl DownloadStatus {
@@ -146,7 +164,21 @@ impl DownloadStatus {
             error_message: RwLock::new(None),
             failure: Mutex::new(None),
             cancel_token: CancellationToken::new(),
+            plan: OnceLock::new(),
         }
+    }
+
+    /// 关联分段计划，之后的快照会带上已下载的区间。
+    pub(super) fn attach_plan(&self, plan: Arc<Mutex<SegmentPlan>>) {
+        let _ = self.plan.set(plan);
+    }
+
+    fn segments(&self) -> Vec<DownloadSegment> {
+        self.plan.get().map_or_else(Vec::new, |plan| {
+            plan.lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .progress()
+        })
     }
 
     /// 标记下载已完成（下载主体结束后调用，供进度查询判定）。
@@ -227,6 +259,7 @@ impl DownloadStatus {
                 error
             },
             failure,
+            segments: self.segments(),
         }
     }
 }

@@ -63,6 +63,23 @@ pub struct DownloadTaskInfo {
     pub error_code: Option<DownloadFailureCode>,
     /// 与失败相关的 HTTP 状态码（如有）。
     pub http_status: Option<u16>,
+    /// 每一段已下载的部分，按起点排序，用于分段显示进度；完成后各段都
+    /// `done` 且首尾相接。文件大小未知时为空。
+    pub segments: Vec<DownloadSegment>,
+}
+
+/// 一段已下载的部分 `[start, end)`。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub struct DownloadSegment {
+    /// 这一段的起点（含），创建后不变，可用作这一段的标识。
+    pub start: u64,
+    /// 已写到的位置（不含）。
+    pub end: u64,
+    /// 这一段已经写完。
+    pub done: bool,
+    /// 正有连接在写入这一段。
+    pub active: bool,
 }
 
 /// 下载失败的类别（序列化为 snake_case 字符串，如 `"rate_limited"`）。
@@ -132,10 +149,20 @@ mod tests {
             is_finished: false,
             error_code: None,
             http_status: None,
+            segments: vec![DownloadSegment {
+                start: 0,
+                end: 60,
+                done: false,
+                active: true,
+            }],
         };
         let json = serde_json::to_string(&info).unwrap();
         assert!(json.contains("\"total_size\":100"), "missing total_size: {json}");
         assert!(json.contains("\"is_finished\":false"), "missing is_finished: {json}");
+        assert!(
+            json.contains(r#""segments":[{"start":0,"end":60,"done":false,"active":true}]"#),
+            "segments shape: {json}"
+        );
         assert!(!json.contains("totalSize"), "camelCase leaked: {json}");
         assert!(!json.contains("isFinished"), "camelCase leaked: {json}");
     }

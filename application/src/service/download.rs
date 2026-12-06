@@ -10,7 +10,7 @@
 use async_trait::async_trait;
 use sealantern_contract::DownloadServiceError;
 use sealantern_contract::download::{
-    DownloadFailureCode, DownloadRequest, DownloadTaskInfo, DownloadTaskStatus,
+    DownloadFailureCode, DownloadRequest, DownloadSegment, DownloadTaskInfo, DownloadTaskStatus,
 };
 use sealantern_infra::download::{DownloadFailureKind, DownloadManager};
 use sealantern_infra::net::{ClientProvider, global_client_provider};
@@ -102,6 +102,16 @@ impl DownloadService for CoreDownloadService {
                 .failure
                 .map(|failure| to_failure_code(failure.kind)),
             http_status: snapshot.failure.and_then(|failure| failure.http_status),
+            segments: snapshot
+                .segments
+                .iter()
+                .map(|seg| DownloadSegment {
+                    start: seg.start,
+                    end: seg.end,
+                    done: seg.done,
+                    active: seg.active,
+                })
+                .collect(),
         }))
     }
 
@@ -257,5 +267,6 @@ mod tests {
         let json = serde_json::to_string(&info).unwrap();
         assert!(json.contains(r#""error_code":"not_found""#), "{json}");
         assert!(json.contains(r#""http_status":404"#), "{json}");
+        assert!(json.contains(r#""segments":[]"#), "没有开始分段下载时不应有区间: {json}");
     }
 }
