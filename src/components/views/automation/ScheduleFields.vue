@@ -15,6 +15,7 @@ import {
   describeSchedule,
   formatDateTime,
   formatLongDate,
+  zoneLabel,
 } from "@components/views/cron/scheduleText";
 import SLPopover from "@components/common/SLPopover.vue";
 import SLDateRangeCalendar from "@components/common/SLDateRangeCalendar.vue";
@@ -65,10 +66,17 @@ function toggleWeekday(day: number) {
 const summary = computed(() =>
   validateSchedule(props.schedule) === null ? describeSchedule(props.schedule) : "",
 );
+const nextRun = computed(() =>
+  props.schedule.kind === "custom" ? null : previewNextRun(props.schedule),
+);
+/** 时间都按本机时区；偏移取下次执行那一刻的（跨夏令时切换时和现在不同）。 */
 const preview = computed(() => {
   if (props.schedule.kind === "custom") return i18n.t("cron.preview_custom");
-  const next = previewNextRun(props.schedule);
-  return next ? i18n.t("cron.preview_next", { time: formatDateTime(next) }) : "";
+  if (!nextRun.value) return "";
+  return i18n.t("cron.preview_next", {
+    time: formatDateTime(nextRun.value),
+    zone: zoneLabel(nextRun.value),
+  });
 });
 </script>
 
@@ -195,7 +203,7 @@ const preview = computed(() => {
         :invalid="!!errors.expression"
       />
       <p v-if="errors.expression" class="auto-error">{{ errors.expression }}</p>
-      <p class="auto-hint">{{ i18n.t("cron.expression_hint") }}</p>
+      <p class="auto-hint">{{ i18n.t("cron.expression_hint", { zone: zoneLabel() }) }}</p>
     </div>
   </div>
 
