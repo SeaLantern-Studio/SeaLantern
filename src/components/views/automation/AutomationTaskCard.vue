@@ -24,7 +24,7 @@ import { formatDateTime, formatRelative } from "@components/views/cron/scheduleT
 import { ACTION_ICONS, actionKindLabel, describeTrigger } from "./automationText";
 import SLTooltip from "@components/common/SLTooltip.vue";
 import TaskIcon from "./TaskIcon.vue";
-import { actionLabel, errorText } from "./runText";
+import { RUN_STATUS_ICONS, actionLabel, errorText } from "./runText";
 
 const props = defineProps<{
   task: AutomationTask;
@@ -229,6 +229,21 @@ const runLabel = computed(() =>
             >
               <SkipForward :size="12" />
               <span class="auto-chip-label">{{ i18n.t("automation.last_skipped") }}</span>
+              {{ timeText(lastRun.at) }}
+            </button>
+          </cmz-tooltip>
+          <cmz-tooltip
+            v-else-if="lastRun.status === 'cancelled' || lastRun.status === 'interrupted'"
+            :content="lastRun.error ? errorText(lastRun.error) : fullTime(lastRun.at)"
+          >
+            <button
+              type="button"
+              class="auto-chip is-clickable"
+              :class="lastRun.status === 'interrupted' ? 'is-error' : 'is-muted'"
+              @click="emit('openLast')"
+            >
+              <component :is="RUN_STATUS_ICONS[lastRun.status]" :size="12" />
+              <span class="auto-chip-label">{{ i18n.t(`automation.last_${lastRun.status}`) }}</span>
               {{ timeText(lastRun.at) }}
             </button>
           </cmz-tooltip>

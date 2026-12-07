@@ -29,6 +29,7 @@ import { actionKindLabel, describeAction, eventLabel } from "./automationText";
 
 /** 动作的一句话名称：类型加内容，例如“发送命令：say hi”。 */
 export function actionLabel(action: AutomationAction): string {
+  if (action.kind === "wait") return i18n.t("automation.step_wait", { n: action.seconds });
   const kind = actionKindLabel(action.kind);
   const detail = describeAction(action);
   return detail ? i18n.t("automation.step_label", { kind, detail }) : kind;
@@ -145,7 +146,9 @@ export function describeRun(run: AutomationRun, withEvent = true): string {
   if (run.status === "missed") return i18n.t("automation.detail_missed");
   if (run.status === "queued" && withEvent) return i18n.t("automation.detail_queued");
   if (run.error) return errorText(run.error);
-  const skipped = run.steps.find((step) => step.status === "skipped");
+  // 取消时正在执行的那一步记为跳过（原因“已取消”），状态标签已经说明了，不再重复
+  const skipped =
+    run.status === "cancelled" ? undefined : run.steps.find((step) => step.status === "skipped");
   if (skipped)
     return i18n.t("automation.detail_skipped", {
       label: actionLabel(skipped.action),
