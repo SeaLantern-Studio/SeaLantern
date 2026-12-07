@@ -406,12 +406,13 @@ async function save() {
     const task = isNew.value
       ? await automationApi.create(draft)
       : await automationApi.update(taskId.value!, draft);
-    // 正在执行的那一次按旧配置跑完，保存时说清楚
-    toast.success(
-      i18n.t(task.running ? "automation.save_success_running" : "automation.save_success", {
-        name: task.name,
-      }),
-    );
+    // 正在执行的那一次按旧配置跑完；同时停用的话排队的移出。保存时说清楚
+    const key = !task.running
+      ? "automation.save_success"
+      : task.enabled
+        ? "automation.save_success_running"
+        : "automation.save_success_running_disabled";
+    toast.success(i18n.t(key, { name: task.name }));
     saved.value = true;
     router.push({ name: "automation", query: { highlight: task.id } });
   } catch (error) {

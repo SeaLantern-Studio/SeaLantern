@@ -296,8 +296,17 @@ function replaceTask(task: AutomationTask) {
 
 async function toggleEnabled(task: AutomationTask, enabled: boolean) {
   togglingId.value = task.id;
+  const queued = task.running?.queued ?? 0;
   try {
     replaceTask(await automationApi.setEnabled(task.id, enabled));
+    // 正在执行时停用：这次照常执行完，排队的移出，说清楚
+    if (!enabled && task.running) {
+      toast.info(
+        queued > 0
+          ? i18n.t("automation.disable_running_queue", { name: task.name, n: queued })
+          : i18n.t("automation.disable_running", { name: task.name }),
+      );
+    }
   } finally {
     togglingId.value = null;
   }
