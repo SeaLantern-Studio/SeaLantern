@@ -4,12 +4,16 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use sealantern_contract::backup::{BackupContentType, CreateBackupRequest};
 use sealantern_contract::server::ServerState;
 use sealantern_core::instance::InstanceId;
 use tokio::sync::broadcast;
 
-use crate::port::{ServerService, SettingsService};
-use crate::service::{CoreServerService, CoreSettingsService, LogEvent, subscribe_log_events};
+use crate::port::{BackupService, ServerService, SettingsService};
+use crate::service::{
+    CoreBackupService, CoreServerService, CoreSettingsService, LogEvent, ServerLifecycleEvent,
+    subscribe_log_events,
+};
 
 /// 服务器操作失败，`detail` 只用于记录和展示原因。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,6 +39,14 @@ pub trait AutomationHost: Send + Sync + 'static {
     async fn send_command(&self, server_id: &str, command: &str) -> Result<(), HostError>;
     /// 订阅所有服务器的控制台输出（等待启动完成、监听事件用）。
     fn subscribe_logs(&self) -> broadcast::Receiver<LogEvent>;
+    /// 订阅所有服务器的进程状态变化（启动、停止、异常退出）。
+    fn subscribe_lifecycle(&self) -> broadcast::Receiver<ServerLifecycleEvent>;
+    /// 备份服务器（必须已停止），返回备份文件名。
+    async fn backup(
+        &self,
+        server_id: &str,
+        contents: &[BackupContentType],
+    ) -> Result<String, HostError>;
     /// 每个任务最多保留几条未执行记录（全局设置）。
     async fn skip_keep(&self) -> u32;
 }
@@ -43,6 +55,7 @@ pub trait AutomationHost: Send + Sync + 'static {
 pub struct ServerHost {
     pub(crate) server: Arc<CoreServerService>,
     pub(crate) settings: Arc<CoreSettingsService>,
+    pub(crate) backup: Arc<CoreBackupService>,
 }
 
 fn instance_id(server_id: &str) -> Result<InstanceId, HostError> {
@@ -80,6 +93,30 @@ impl AutomationHost for ServerHost {
 
     fn subscribe_logs(&self) -> broadcast::Receiver<LogEvent> {
         subscribe_log_events()
+    }
+
+    fn subscribe_lifecycle(&self) -> broadcast::Receiver<ServerLifecycleEvent> {
+        self.server.subscribe_lifecycle()
+    }
+
+    async fn backup(
+        &self,
+        server_id: &str,
+        contents: &[BackupContentType],
+    ) -> Result<String, HostError> {
+        // 格式和压缩级别用这个服务器备份设置里的默认值
+        let settings = self.backup.settings(server_id).await?;
+        let item = self
+            .backup
+            .create(CreateBackupRequest {
+                server_id: server_id.to_owned(),
+                contents: contents.to_vec(),
+                format: settings.default_format,
+                compression_level: settings.compression_level,
+                name: None,
+            })
+            .await?;
+        Ok(item.name)
     }
 
     async fn skip_keep(&self) -> u32 {

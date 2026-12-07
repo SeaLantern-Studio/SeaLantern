@@ -51,7 +51,7 @@ pub use player::CorePlayerService;
 pub use player_position::CorePlayerPositionService;
 pub use provisioning::CoreProvisioningService;
 pub use proxy_monitoring::ProxyMonitoringService;
-pub use server::CoreServerService;
+pub use server::{CoreServerService, ServerLifecycleEvent, ServerLifecycleKind};
 pub use server_config::CoreServerConfigService;
 pub use server_plugin::CoreServerPluginService;
 pub use server_startup::CoreServerStartupService;
