@@ -72,6 +72,37 @@ test("generated expressions round-trip back to the same local form", () => {
   }
 });
 
+test("intervals that cron cannot express use @every and count from midnight", () => {
+  assert.equal(
+    buildExpression(form({ kind: "interval", intervalMinutes: 15 }), SHANGHAI),
+    "0 */15 * * * *",
+  );
+  assert.equal(
+    buildExpression(form({ kind: "interval", intervalMinutes: 45 }), SHANGHAI),
+    "@every 45m",
+  );
+  assert.equal(
+    buildExpression(form({ kind: "interval", intervalMinutes: 120 }), SHANGHAI),
+    "@every 120m",
+  );
+  for (const minutes of [7, 45, 60, 90, 1440]) {
+    const parsed = parseExpression(
+      buildExpression(form({ kind: "interval", intervalMinutes: minutes })),
+    );
+    assert.equal(parsed.kind, "interval");
+    assert.equal(parsed.intervalMinutes, minutes);
+  }
+  const now = new Date(2026, 11, 6, 23, 10);
+  // 90 分钟：22:30 之后是第二天 0:00
+  assert.equal(
+    previewNextRun(form({ kind: "interval", intervalMinutes: 90 }), now)?.getTime(),
+    new Date(2026, 11, 7, 0, 0).getTime(),
+  );
+  assert.equal(validateSchedule(form({ kind: "interval", intervalMinutes: 0 })), "interval");
+  assert.equal(validateSchedule(form({ kind: "interval", intervalMinutes: 1441 })), "interval");
+  assert.equal(validateSchedule(form({ kind: "hourly", minute: 60 })), "minute");
+});
+
 test("one-time runs carry the year and shift across midnight, month and year", () => {
   const newYear = form({ kind: "once", date: "2027-01-01", time: "04:00" });
   assert.equal(buildExpression(newYear, SHANGHAI), "0 0 20 31 12 * 2026");

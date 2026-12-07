@@ -1,21 +1,20 @@
 <script setup lang="ts">
 /**
- * 时间输入：可以直接输入（4:30、0430、16.30 都认），也可以从下拉列表里选。
- * 列表每 30 分钟一项，打开时滚到当前值附近；当前值不在整半点上时也插进列表里，
- * 方便看出选中的是哪一项。值用 "HH:MM" 表示。
+ * 时间输入：输入框可以直接输入（4:30、0430、16.30 都认），上下方向键按光标所在的
+ * 时或分加减 1；下拉面板是并排的“时”“分”两列，点一下立即生效，选中项滚到列顶。
+ * 值用 "HH:MM" 表示。
  */
 import { computed, nextTick, ref, watch } from "vue";
-import { Check, Clock } from "lucide-vue-next";
+import { Clock } from "lucide-vue-next";
 import SLPopover from "./SLPopover.vue";
 
 const model = defineModel<string>({ required: true });
 
-const props = withDefaults(defineProps<{ step?: number; invalid?: boolean }>(), {
-  step: 30,
-  invalid: false,
-});
+withDefaults(defineProps<{ invalid?: boolean }>(), { invalid: false });
 
 const pad = (value: number) => String(value).padStart(2, "0");
+const HOURS = Array.from({ length: 24 }, (_, h) => h);
+const MINUTES = Array.from({ length: 60 }, (_, m) => m);
 
 /** 把各种写法整理成 "HH:MM"，认不出来时返回 null。 */
 function normalize(text: string): string | null {
@@ -28,92 +27,90 @@ function normalize(text: string): string | null {
   return `${pad(hours)}:${pad(minutes)}`;
 }
 
-const options = computed(() => {
-  const list: string[] = [];
-  for (let minutes = 0; minutes < 1440; minutes += props.step) {
-    list.push(`${pad(Math.floor(minutes / 60))}:${pad(minutes % 60)}`);
-  }
-  if (normalize(model.value) && !list.includes(model.value)) {
-    return [...list, model.value].toSorted();
-  }
-  return list;
+/**
+ * 当前值的本地副本：v-model 写回要等父组件下一轮渲染才生效，
+ * 连着点“时”和“分”时第二下要基于第一下的结果。
+ */
+const current = ref(model.value);
+watch(model, (value) => (current.value = value));
+
+const parts = computed(() => {
+  const [hours, minutes] = (normalize(current.value) ?? "00:00").split(":").map(Number);
+  return { hours, minutes };
 });
+
+function emitValue(value: string) {
+  current.value = value;
+  model.value = value;
+}
 
 const open = ref(false);
 const draft = ref(model.value);
-/** 键盘上下移动时高亮的那一项。 */
-const active = ref(-1);
-const listRef = ref<HTMLElement>();
+const inputRef = ref<HTMLInputElement>();
+const hourList = ref<HTMLElement>();
+const minuteList = ref<HTMLElement>();
 
 watch(model, (value) => {
-  if (!open.value) draft.value = value;
+  if (document.activeElement !== inputRef.value) draft.value = value;
 });
 
-/** 输入框里的值对应列表里最接近的一项。 */
-function nearestIndex(text: string): number {
-  const value = normalize(text) ?? model.value;
-  const index = options.value.findIndex((option) => option >= value);
-  return index < 0 ? options.value.length - 1 : index;
-}
-
-function scrollToActive(center: boolean) {
-  const list = listRef.value;
-  const item = list?.children[active.value] as HTMLElement | undefined;
-  if (!list || !item) return;
-  if (center) {
-    list.scrollTop = item.offsetTop - list.clientHeight / 2 + item.offsetHeight / 2;
-  } else {
-    item.scrollIntoView({ block: "nearest" });
+/** 选中项滚到列顶，和 Ant Design、MUI 的多列时间面板一致。 */
+function scrollColumns(smooth: boolean) {
+  for (const [list, value] of [
+    [hourList.value, parts.value.hours],
+    [minuteList.value, parts.value.minutes],
+  ] as const) {
+    const item = list?.children[value] as HTMLElement | undefined;
+    if (list && item) {
+      list.scrollTo({ top: item.offsetTop - 4, behavior: smooth ? "smooth" : "auto" });
+    }
   }
 }
 
 watch(open, async (value) => {
   if (!value) return;
-  active.value = nearestIndex(draft.value);
   await nextTick();
-  scrollToActive(true);
+  scrollColumns(false);
 });
+
+function set(hours: number, minutes: number) {
+  const value = `${pad(hours)}:${pad(minutes)}`;
+  emitValue(value);
+  draft.value = value;
+  nextTick(() => scrollColumns(true));
+}
 
 function commit() {
   const value = normalize(draft.value);
-  if (value) model.value = value;
-  draft.value = value ?? model.value;
-}
-
-function choose(option: string) {
-  model.value = option;
-  draft.value = option;
-  open.value = false;
+  if (value) emitValue(value);
+  draft.value = value ?? current.value;
 }
 
 function onInput() {
-  // 边输入边把列表滚到对应位置
-  active.value = nearestIndex(draft.value);
-  if (!open.value) open.value = true;
-  else nextTick(() => scrollToActive(true));
+  const value = normalize(draft.value);
+  if (value && value !== current.value) {
+    emitValue(value);
+    nextTick(() => scrollColumns(true));
+  }
 }
 
 function onKeydown(event: KeyboardEvent) {
-  if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+  if (event.key === "ArrowUp" || event.key === "ArrowDown") {
     event.preventDefault();
-    if (!open.value) {
-      open.value = true;
-      return;
-    }
-    const delta = event.key === "ArrowDown" ? 1 : -1;
-    active.value = Math.min(Math.max(active.value + delta, 0), options.value.length - 1);
-    scrollToActive(false);
+    commit();
+    const delta = event.key === "ArrowUp" ? 1 : -1;
+    const caret = inputRef.value?.selectionStart ?? 0;
+    const { hours, minutes } = parts.value;
+    // 光标在冒号前改小时，在冒号后改分钟，到头循环
+    if (caret <= 2) set((hours + delta + 24) % 24, minutes);
+    else set(hours, (minutes + delta + 60) % 60);
+    nextTick(() => inputRef.value?.setSelectionRange(caret, caret));
   } else if (event.key === "Enter") {
     event.preventDefault();
-    // 输入了能认出来的时间就用输入的，否则用高亮的那一项
-    if (normalize(draft.value) && draft.value !== model.value) {
-      commit();
-      open.value = false;
-    } else if (open.value && options.value[active.value]) {
-      choose(options.value[active.value]);
-    }
+    commit();
+    open.value = false;
   } else if (event.key === "Escape") {
-    draft.value = model.value;
+    draft.value = current.value;
     open.value = false;
   }
 }
@@ -130,6 +127,7 @@ function onBlur() {
       <label class="sl-time-input" :class="{ 'is-open': open, 'is-invalid': invalid }">
         <Clock :size="15" class="sl-time-input-icon" />
         <input
+          ref="inputRef"
           v-model="draft"
           type="text"
           inputmode="numeric"
@@ -144,21 +142,35 @@ function onBlur() {
         />
       </label>
     </template>
-    <ul ref="listRef" class="sl-time-list" role="listbox">
-      <li
-        v-for="(option, index) in options"
-        :key="option"
-        role="option"
-        class="sl-time-option"
-        :class="{ 'is-active': index === active, 'is-selected': option === model }"
-        :aria-selected="option === model"
-        @mousedown.prevent="choose(option)"
-        @mouseenter="active = index"
-      >
-        <span>{{ option }}</span>
-        <Check v-if="option === model" :size="14" class="sl-time-check" />
-      </li>
-    </ul>
+    <!-- mousedown 阻止默认行为：点面板时输入框不失焦，面板不会被关掉 -->
+    <div class="sl-time-panel" @mousedown.prevent>
+      <ul ref="hourList" class="sl-time-column" role="listbox" aria-label="hour">
+        <li
+          v-for="hour in HOURS"
+          :key="hour"
+          role="option"
+          class="sl-time-cell"
+          :class="{ 'is-selected': hour === parts.hours }"
+          :aria-selected="hour === parts.hours"
+          @click="set(hour, parts.minutes)"
+        >
+          {{ pad(hour) }}
+        </li>
+      </ul>
+      <ul ref="minuteList" class="sl-time-column" role="listbox" aria-label="minute">
+        <li
+          v-for="minute in MINUTES"
+          :key="minute"
+          role="option"
+          class="sl-time-cell"
+          :class="{ 'is-selected': minute === parts.minutes }"
+          :aria-selected="minute === parts.minutes"
+          @click="set(parts.hours, minute)"
+        >
+          {{ pad(minute) }}
+        </li>
+      </ul>
+    </div>
   </SLPopover>
 </template>
 
@@ -204,23 +216,41 @@ function onBlur() {
   color: var(--sl-text-primary);
 }
 
-/* 列表和输入框同宽，一屏显示约 7 项 */
-.sl-time-list {
-  width: 120px;
-  max-height: 220px;
+/* 两列并排，每列显示约 7 项；列尾留白，最后几项也能滚到列顶 */
+.sl-time-panel {
+  --cell: 28px;
+  display: flex;
+  height: calc(var(--cell) * 7 + 8px);
+}
+
+.sl-time-column {
+  width: 60px;
   margin: 0;
   padding: 4px;
   overflow-y: auto;
   list-style: none;
-  scrollbar-width: thin;
+  scrollbar-width: none;
 }
 
-.sl-time-option {
+.sl-time-column::-webkit-scrollbar {
+  display: none;
+}
+
+.sl-time-column::after {
+  content: "";
+  display: block;
+  height: calc(var(--cell) * 6);
+}
+
+.sl-time-column + .sl-time-column {
+  border-left: 1px solid var(--sl-border-light);
+}
+
+.sl-time-cell {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  height: 28px;
-  padding: 0 8px;
+  justify-content: center;
+  height: var(--cell);
   border-radius: var(--sl-radius-sm);
   font-size: var(--sl-font-size-sm);
   font-variant-numeric: tabular-nums;
@@ -228,16 +258,13 @@ function onBlur() {
   cursor: pointer;
 }
 
-.sl-time-option.is-active {
+.sl-time-cell:hover {
   background: var(--sl-bg-secondary);
 }
 
-.sl-time-option.is-selected {
+.sl-time-cell.is-selected {
+  background: var(--sl-primary-bg);
   color: var(--sl-primary);
-  font-weight: 500;
-}
-
-.sl-time-check {
-  flex-shrink: 0;
+  font-weight: 600;
 }
 </style>

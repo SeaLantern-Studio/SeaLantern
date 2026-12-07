@@ -325,10 +325,22 @@ const historyTask = computed(
   () => tasks.value.find((task) => task.id === historyTaskId.value) ?? null,
 );
 
-function openHistory(task: AutomationTask, focusLast = false) {
+const historyTab = ref<"runs" | "skipped">("runs");
+
+function openHistory(
+  task: AutomationTask,
+  focusLast = false,
+  drawerTab: "runs" | "skipped" = "runs",
+) {
   historyTaskId.value = task.id;
   historyFocusAt.value = focusLast ? (task.last_run?.at ?? null) : null;
+  historyTab.value = drawerTab;
   historyOpen.value = true;
+}
+
+/** 复制：打开新建页，表单按这个任务预填。 */
+function duplicateTask(task: AutomationTask) {
+  router.push({ name: "automation-new", query: { from: task.id } });
 }
 
 function openRun(run: AutomationRun) {
@@ -511,6 +523,8 @@ onDeactivated(() => {
           @history="openHistory(task)"
           @open-last="openHistory(task, true)"
           @open-queue="openHistory(task)"
+          @open-skipped="openHistory(task, false, 'skipped')"
+          @duplicate="duplicateTask(task)"
         />
       </ul>
     </template>
@@ -534,6 +548,7 @@ onDeactivated(() => {
       v-model:open="historyOpen"
       :task="historyTask"
       :focus-at="historyFocusAt"
+      :tab="historyTab"
       :now="now"
       scope=".app-content"
       @changed="loadTasks(true)"

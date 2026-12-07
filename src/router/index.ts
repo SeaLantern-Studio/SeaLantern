@@ -140,9 +140,9 @@ const router = createRouter({
 });
 
 // 页面被 keep-alive 缓存时直接从文档里移走，触发元素收不到 mouseleave / focusout，
-// 挂在 body 上的 cmz-tooltip 就会一直留在屏幕上。切换页面前统一让它们收起。
+// 挂在 body 上的 cmz-tooltip / SLTooltip 就会一直留在屏幕上。切换页面前统一让它们收起。
 router.beforeEach(() => {
-  for (const trigger of document.querySelectorAll(".cmz-tooltip")) {
+  for (const trigger of document.querySelectorAll(".cmz-tooltip, .sl-tooltip")) {
     trigger.dispatchEvent(new MouseEvent("mouseleave"));
     trigger.dispatchEvent(new FocusEvent("focusout"));
   }

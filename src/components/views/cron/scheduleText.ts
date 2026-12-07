@@ -15,8 +15,14 @@ function describeWeekdays(weekdays: number[]): string {
 /** 把周期表单转成一句人能读懂的描述（本地时间）。 */
 export function describeSchedule(form: ScheduleForm): string {
   switch (form.kind) {
-    case "interval":
-      return i18n.t("cron.summary_interval", { n: form.intervalMinutes });
+    case "interval": {
+      const n = form.intervalMinutes;
+      if (n < 60 && 60 % n === 0) return i18n.t("cron.summary_interval", { n });
+      // cron 表达不了的间隔按每天 0:00 起算，摘要里写明
+      return n % 60 === 0
+        ? i18n.t("cron.summary_interval_hours", { n: n / 60 })
+        : i18n.t("cron.summary_interval_day", { n });
+    }
     case "hourly":
       return i18n.t("cron.summary_hourly", { m: pad(form.minute) });
     case "daily":

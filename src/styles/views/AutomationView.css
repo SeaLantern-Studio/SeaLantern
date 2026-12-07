@@ -902,8 +902,11 @@ button.auto-chip.is-clickable:hover {
   list-style: none;
 }
 
+/* isolation 让卡片自成一层：WebKitGTK 下收起再展开、鼠标移开标题后，
+   重绘标题时圆角外的阴影区域会被画成方角（Chrome 不会） */
 .auto-day {
   overflow: hidden;
+  isolation: isolate;
 }
 
 .auto-day-header {
@@ -1145,11 +1148,6 @@ button.auto-subrow {
   padding-top: 0;
 }
 
-.auto-runs-subtitle {
-  font-size: var(--sl-font-size-xs);
-  color: var(--sl-text-tertiary);
-}
-
 .auto-runs {
   display: flex;
   flex-direction: column;
@@ -1215,6 +1213,23 @@ button.auto-subrow {
 .auto-runs-item.is-failed .auto-runs-detail,
 .auto-runs-item.is-interrupted .auto-runs-detail {
   color: var(--sl-error);
+}
+
+.auto-fit.cmz-tab-bar.auto-runs-tabs {
+  margin-bottom: var(--sl-space-md);
+}
+
+/* 未执行的记录没有详情，不可点 */
+.auto-runs-item.is-static {
+  cursor: default;
+}
+
+.auto-runs-item.is-static:hover {
+  background: transparent;
+}
+
+.auto-runs-item.is-static .auto-row-status {
+  color: var(--sl-warning);
 }
 
 /* 执行队列：每行右侧带取消或移出按钮 */

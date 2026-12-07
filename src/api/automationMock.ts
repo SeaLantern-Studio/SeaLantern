@@ -14,6 +14,8 @@ import type {
   AutomationTaskDraft,
   EventMatcher,
   RunStatus,
+  SkippedTrigger,
+  SkippedTriggerPage,
 } from "@api/automation";
 import {
   buildExpression,
@@ -26,6 +28,7 @@ const DAY = 86_400_000;
 
 const tasksByServer = new Map<string, AutomationTask[]>();
 const runsByServer = new Map<string, AutomationRun[]>();
+const skippedByServer = new Map<string, SkippedTrigger[]>();
 let idCounter = 0;
 
 function uid(prefix: string): string {
@@ -42,7 +45,8 @@ function settings(patch: Partial<AutomationSettings> = {}): AutomationSettings {
     when_running: "skip",
     queue_limit: 5,
     rate_limit_per_minute: 10,
-    rate_limit_notice: "page",
+    skip_notice: "page",
+    failure_notice: "page",
     catch_up: false,
     catch_up_limit: 1,
     max_depth: 3,
@@ -103,6 +107,16 @@ function seedTasks(serverId: string): AutomationTask[] {
     minute: 0,
     time: "23:59",
     date: `${new Date().getFullYear()}-12-31`,
+    weekdays: [],
+    expression: "",
+  });
+  const yesterday = new Date(Date.now() - DAY);
+  const maintenance = buildExpression({
+    kind: "once",
+    intervalMinutes: 30,
+    minute: 0,
+    time: "22:00",
+    date: `${yesterday.getFullYear()}-${String(yesterday.getMonth() + 1).padStart(2, "0")}-${String(yesterday.getDate()).padStart(2, "0")}`,
     weekdays: [],
     expression: "",
   });
@@ -188,7 +202,7 @@ function seedTasks(serverId: string): AutomationTask[] {
       actions: [act("command", { text: "list", when_unmet: "fail" })],
       settings: settings({ rate_limit_per_minute: 5 }),
       last_run: { at: "", status: "succeeded", error: null },
-      rate_limited: 3,
+      skipped_unseen: 3,
     },
     {
       server_id: serverId,
@@ -240,6 +254,19 @@ function seedTasks(serverId: string): AutomationTask[] {
     },
     {
       server_id: serverId,
+      name: "维护通知",
+      icon: "wrench",
+      icon_color: null,
+      // 昨晚执行过一次，已自动停用
+      enabled: false,
+      trigger: { kind: "schedule", cron_expression: maintenance },
+      actions: [act("command", { text: "say 今晚 23:00 停服维护 30 分钟", when_unmet: "skip" })],
+      settings: settings({ max_runs: 1 }),
+      last_run: { at: "", status: "succeeded", error: null },
+      run_count: 1,
+    },
+    {
+      server_id: serverId,
       name: "开服活动公告",
       icon: "megaphone",
       icon_color: "orange",
@@ -259,7 +286,7 @@ function seedTasks(serverId: string): AutomationTask[] {
   ];
 
   return drafts.map((draft) => ({
-    rate_limited: 0,
+    skipped_unseen: 0,
     run_count: 0,
     running: null,
     last_run: null,
@@ -541,6 +568,13 @@ function seedRuns(tasks: AutomationTask[], seed: number): AutomationRun[] {
     runs.push(queuedRun(welcome, at, player));
   }
 
+  const notice = tasks.find((task) => task.name === "维护通知");
+  if (notice) {
+    const at = new Date(now.getTime() - DAY);
+    at.setHours(22, 0, 0, 0);
+    runs.push(makeRun(notice, at, "succeeded", { kind: "schedule", variables: {} }));
+  }
+
   // 开服活动公告：前 7 天每晚 20:00 播一次，播满后自动停用
   const announce = tasks.find((task) => task.name === "开服活动公告");
   if (announce) {
@@ -570,6 +604,52 @@ function seedRuns(tasks: AutomationTask[], seed: number): AutomationRun[] {
   return runs.toSorted((a, b) => Date.parse(a.started_at) - Date.parse(b.started_at));
 }
 
+function chatTrigger(player: string): SkippedTrigger["trigger"] {
+  return { kind: "event", event: "player_chat", variables: { player, message: "!在线" } };
+}
+
+function joinTrigger(player: string): SkippedTrigger["trigger"] {
+  return { kind: "event", event: "player_join", variables: { player } };
+}
+
+/**
+ * 没执行的触发：聊天口令被次数保护拦截（最近 3 次还没看过），
+ * 进服欢迎几个人同时进服时队列满了，定时备份有一次赶上上一次还没结束。
+ */
+function seedSkipped(tasks: AutomationTask[]): SkippedTrigger[] {
+  const now = Date.now();
+  const [, backup, welcome, chat] = tasks;
+  const items: SkippedTrigger[] = [];
+  const add = (
+    task: AutomationTask,
+    ago: number,
+    reason: SkippedTrigger["reason"],
+    trigger: SkippedTrigger["trigger"],
+  ) =>
+    items.push({
+      id: uid("skip"),
+      task_id: task.id,
+      at: new Date(now - ago).toISOString(),
+      reason,
+      trigger,
+    });
+  for (const [ago, player] of [
+    [12 * 60_000, "CreeperHunter"],
+    [12 * 60_000 + 8_000, "CreeperHunter"],
+    [12 * 60_000 + 15_000, "CreeperHunter"],
+    [26 * 3_600_000, "小明"],
+    [26 * 3_600_000 + 5_000, "小明"],
+    [3 * DAY + 4 * 3_600_000, "Notch_Fan"],
+    [3 * DAY + 4 * 3_600_000 + 9_000, "Notch_Fan"],
+  ] as const) {
+    add(chat, ago, "rate_limit", chatTrigger(player));
+  }
+  add(welcome, 2 * DAY + 3_600_000, "queue_full", joinTrigger("Alex"));
+  add(welcome, 2 * DAY + 3_600_000 - 2_000, "queue_full", joinTrigger("Steve"));
+  add(backup, 5 * DAY, "running", { kind: "schedule", variables: {} });
+  return items.toSorted((a, b) => b.at.localeCompare(a.at));
+}
+
 function ensureServer(serverId: string): AutomationTask[] {
   let tasks = tasksByServer.get(serverId);
   if (!tasks) {
@@ -584,6 +664,7 @@ function ensureServer(serverId: string): AutomationTask[] {
     }
     tasksByServer.set(serverId, tasks);
     runsByServer.set(serverId, runs);
+    skippedByServer.set(serverId, seedSkipped(tasks));
   }
   return tasks;
 }
@@ -620,7 +701,7 @@ export const automationMock = {
       id: uid("task"),
       next_run_at: nextRun(draft.trigger, draft.enabled),
       last_run: null,
-      rate_limited: 0,
+      skipped_unseen: 0,
       run_count: 0,
       running: null,
     };
@@ -704,6 +785,22 @@ export const automationMock = {
       task.running = null;
     }
     return delay(undefined);
+  },
+
+  skippedTriggers(
+    taskId: string,
+    before: string | null,
+    limit: number,
+  ): Promise<SkippedTriggerPage> {
+    const all = [...skippedByServer.values()]
+      .flat()
+      .filter((item) => item.task_id === taskId && (!before || item.at < before));
+    return delay({ items: all.slice(0, limit), has_more: all.length > limit });
+  },
+
+  markSkippedSeen(taskId: string): Promise<void> {
+    findTask(taskId).skipped_unseen = 0;
+    return delay(undefined, 60);
   },
 
   /** 正在执行的一次和排队中的几次，按执行顺序。 */

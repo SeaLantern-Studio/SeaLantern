@@ -95,7 +95,8 @@
    (透 + 磨砂 + 噪声),只有描边和阴影,不加遮罩。off 时走库的 bg-secondary
    纯色降级,不在此覆盖 */
 :root[data-acrylic="on"] .cmz-toast,
-:root[data-acrylic="on"] .cmz-tooltip__content {
+:root[data-acrylic="on"] .cmz-tooltip__content,
+:root[data-acrylic="on"] .sl-tooltip-content {
   background: var(--sl-acrylic-bg);
   border-color: var(--sl-acrylic-border);
 }
@@ -107,6 +108,7 @@
 :root[data-acrylic="on"] .cmz-modal.cmz-modal,
 :root[data-acrylic="on"] .cmz-toast,
 :root[data-acrylic="on"] .cmz-tooltip__content,
+:root[data-acrylic="on"] .sl-tooltip-content,
 [data-acrylic="on"] .cmz-select-dropdown {
   background-image: var(--sl-acrylic-noise);
 }

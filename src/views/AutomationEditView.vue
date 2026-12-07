@@ -17,6 +17,7 @@ import {
   defaultAutomationSettings,
   type AutomationAction,
   type AutomationSettings,
+  type AutomationTask,
   type AutomationTaskDraft,
   type EventMatcher,
 } from "@api/automation";
@@ -160,14 +161,37 @@ function applyTemplate(key: TemplateKey) {
 
 // ---------------------------------------------------------------- 加载
 
+/** 复制任务时的来源任务 id（新建页带 ?from=）。 */
+const copyFrom = computed(() =>
+  isNew.value && typeof route.query.from === "string" ? route.query.from : null,
+);
+
+function formFromTask(task: AutomationTask): FormState {
+  const next = emptyForm();
+  next.name = task.name;
+  next.icon = task.icon;
+  next.iconColor = task.icon_color;
+  next.enabled = task.enabled;
+  next.actions = task.actions;
+  next.settings = task.settings;
+  if (task.trigger.kind === "schedule") {
+    next.schedule = parseExpression(task.trigger.cron_expression);
+  } else {
+    const { kind: _kind, ...matcher } = task.trigger;
+    next.triggerKind = "event";
+    next.matcher = matcher;
+  }
+  return next;
+}
+
 onMounted(async () => {
-  if (isNew.value) {
+  if (isNew.value && !copyFrom.value) {
     takeSnapshot();
     return;
   }
   loading.value = true;
   try {
-    const task = await automationApi.get(taskId.value!);
+    const task = await automationApi.get(copyFrom.value ?? taskId.value!);
     if (!task) {
       toast.error(i18n.t("automation.not_found"));
       saved.value = true;
@@ -175,21 +199,16 @@ onMounted(async () => {
       return;
     }
     serverId.value = task.server_id;
-    const next = emptyForm();
-    next.name = task.name;
-    next.icon = task.icon;
-    next.iconColor = task.icon_color;
-    next.enabled = task.enabled;
-    next.actions = task.actions;
-    next.settings = task.settings;
-    if (task.trigger.kind === "schedule") {
-      next.schedule = parseExpression(task.trigger.cron_expression);
-    } else {
-      const { kind: _kind, ...matcher } = task.trigger;
-      next.triggerKind = "event";
-      next.matcher = matcher;
+    if (copyFrom.value) {
+      // 副本默认停用：事件任务和原任务同时开着会重复执行，保存后再打开
+      takeSnapshot();
+      const next = formFromTask(task);
+      next.name = i18n.t("automation.duplicate_name", { name: task.name });
+      next.enabled = false;
+      fill(next);
+      return;
     }
-    fill(next);
+    fill(formFromTask(task));
     takeSnapshot();
   } finally {
     loading.value = false;
@@ -448,7 +467,7 @@ watch(
       <div v-if="loading" class="auto-loading"><cmz-spinner size="md" /></div>
 
       <template v-else>
-        <div v-if="isNew" class="auto-templates">
+        <div v-if="isNew && !copyFrom" class="auto-templates">
           <LayoutTemplate :size="16" class="auto-templates-icon" />
           <span class="auto-templates-label">{{ i18n.t("automation.from_template") }}</span>
           <button

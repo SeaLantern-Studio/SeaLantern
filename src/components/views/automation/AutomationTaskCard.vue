@@ -4,23 +4,25 @@ import {
   ChevronRight,
   CircleAlert,
   CircleCheck,
+  CircleSlash2,
   CircleStop,
   Clock,
+  Copy,
   History,
   Hourglass,
   Loader,
   Pencil,
   Play,
   Repeat,
-  ShieldAlert,
   SkipForward,
   Trash2,
 } from "lucide-vue-next";
 import { i18n } from "@language";
 import type { AutomationTask } from "@api/automation";
-import { parseExpression } from "@utils/cronSchedule";
+import { onceAt, parseExpression } from "@utils/cronSchedule";
 import { formatDateTime, formatRelative } from "@components/views/cron/scheduleText";
 import { ACTION_ICONS, actionKindLabel, describeTrigger } from "./automationText";
+import SLTooltip from "@components/common/SLTooltip.vue";
 import TaskIcon from "./TaskIcon.vue";
 
 const props = defineProps<{
@@ -40,6 +42,8 @@ const emit = defineEmits<{
   history: [];
   openLast: [];
   openQueue: [];
+  openSkipped: [];
+  duplicate: [];
 }>();
 
 const MAX_STEPS = 5;
@@ -69,6 +73,13 @@ const isOnce = computed(
     parseExpression(props.task.trigger.cron_expression).kind === "once",
 );
 
+/** 停用中的单次任务时间已经过了：打开也不会执行，开关不让打开，要先改时间。 */
+const oncePassed = computed(() => {
+  if (!isOnce.value || props.task.enabled || props.task.trigger.kind !== "schedule") return false;
+  const at = onceAt(parseExpression(props.task.trigger.cron_expression));
+  return at !== null && at.getTime() <= props.now;
+});
+
 /** 设置了总执行次数时还剩几次；不限时为 null。 */
 const runsLeft = computed(() => {
   const max = props.task.settings.max_runs;
@@ -84,7 +95,7 @@ const hasMeta = computed(() => {
     !!task.next_run_at ||
     (task.enabled && runsLeft.value !== null && !isOnce.value) ||
     !!task.last_run ||
-    task.rate_limited > 0
+    task.skipped_unseen > 0
   );
 });
 
@@ -233,17 +244,31 @@ const runLabel = computed(() =>
           </cmz-tooltip>
         </template>
 
-        <cmz-tooltip v-if="task.rate_limited > 0" :content="i18n.t('automation.rate_limited_hint')">
-          <span class="auto-chip is-warning">
-            <ShieldAlert :size="12" />
-            {{ i18n.t("automation.rate_limited", { n: task.rate_limited }) }}
-          </span>
+        <cmz-tooltip v-if="task.skipped_unseen > 0" :content="i18n.t('automation.skipped_hint')">
+          <button
+            type="button"
+            class="auto-chip is-warning is-clickable"
+            @click="emit('openSkipped')"
+          >
+            <CircleSlash2 :size="12" />
+            {{ i18n.t("automation.skipped_count", { n: task.skipped_unseen }) }}
+          </button>
         </cmz-tooltip>
       </div>
     </div>
 
     <div class="auto-card-side">
+      <!-- 开关贴着卡片右边，提示框往左展开，箭头仍指着开关 -->
+      <SLTooltip
+        v-if="oncePassed"
+        :content="i18n.t('automation.once_passed_hint')"
+        placement="bottom"
+        align="end"
+      >
+        <cmz-switch :model-value="false" disabled :aria-label="task.name" />
+      </SLTooltip>
       <cmz-switch
+        v-else
         :model-value="task.enabled"
         :disabled="toggling"
         :aria-label="task.name"
@@ -283,6 +308,17 @@ const runLabel = computed(() =>
             @click="emit('edit')"
           >
             <Pencil :size="15" />
+          </cmz-button>
+        </cmz-tooltip>
+        <cmz-tooltip :content="i18n.t('automation.duplicate')" placement="bottom">
+          <cmz-button
+            variant="ghost"
+            size="sm"
+            icon-only
+            :aria-label="i18n.t('automation.duplicate')"
+            @click="emit('duplicate')"
+          >
+            <Copy :size="15" />
           </cmz-button>
         </cmz-tooltip>
         <cmz-tooltip :content="i18n.t('automation.delete')" placement="bottom">

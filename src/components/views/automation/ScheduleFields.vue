@@ -4,7 +4,7 @@ import { computed, ref } from "vue";
 import { CalendarClock, CalendarDays, ChevronDown } from "lucide-vue-next";
 import { i18n } from "@language";
 import {
-  INTERVAL_OPTIONS,
+  INTERVAL_MAX,
   previewNextRun,
   toDateKey,
   validateSchedule,
@@ -22,7 +22,9 @@ import SLTimeInput from "@components/common/SLTimeInput.vue";
 
 const props = defineProps<{
   schedule: ScheduleForm;
-  errors: Partial<Record<"date" | "time" | "weekdays" | "expression", string>>;
+  errors: Partial<
+    Record<"date" | "time" | "weekdays" | "expression" | "interval" | "minute", string>
+  >;
 }>();
 
 const emit = defineEmits<{ expressionBlur: [] }>();
@@ -35,9 +37,12 @@ const kindTabs = computed(() =>
 /** 周一在前、周日在后。 */
 const weekdayOrder = [1, 2, 3, 4, 5, 6, 0];
 
-const pad = (value: number) => String(value).padStart(2, "0");
-const intervalOptions = INTERVAL_OPTIONS.map((n) => ({ value: n, label: String(n) }));
-const hourlyMinuteOptions = Array.from({ length: 60 }, (_, m) => ({ value: m, label: pad(m) }));
+/** 数字输入：取整并限制在范围内，输入为空或不是数字时保持原值。 */
+function clampNumber(value: string, min: number, max: number, fallback: number): number {
+  const parsed = Math.round(Number(value));
+  if (value.trim() === "" || !Number.isFinite(parsed)) return fallback;
+  return Math.min(Math.max(parsed, min), max);
+}
 
 /** 单次执行的日期：日历只有一个日期，from 和 to 都指向它。 */
 const dateOpen = ref(false);
@@ -83,15 +88,21 @@ const preview = computed(() => {
 
   <div v-if="schedule.kind === 'interval'" class="auto-field">
     <span class="auto-field-label">{{ i18n.t("cron.interval_label") }}</span>
-    <div class="auto-field-control auto-inline">
-      <span>{{ i18n.t("cron.interval_every") }}</span>
-      <cmz-select
-        :model-value="schedule.intervalMinutes"
-        :options="intervalOptions"
-        class="auto-select-narrow"
-        @update:model-value="(v: string | number) => (schedule.intervalMinutes = Number(v))"
-      />
-      <span>{{ i18n.t("cron.interval_unit") }}</span>
+    <div class="auto-field-control">
+      <div class="auto-inline">
+        <span>{{ i18n.t("cron.interval_every") }}</span>
+        <cmz-input
+          :model-value="String(schedule.intervalMinutes)"
+          type="number"
+          class="auto-input-number"
+          @update:model-value="
+            (v: string) =>
+              (schedule.intervalMinutes = clampNumber(v, 1, INTERVAL_MAX, schedule.intervalMinutes))
+          "
+        />
+        <span>{{ i18n.t("cron.interval_unit") }}</span>
+      </div>
+      <p class="auto-hint">{{ i18n.t("cron.interval_hint", { max: INTERVAL_MAX }) }}</p>
     </div>
   </div>
 
@@ -99,12 +110,13 @@ const preview = computed(() => {
     <span class="auto-field-label">{{ i18n.t("cron.time_at") }}</span>
     <div class="auto-field-control auto-inline">
       <span>{{ i18n.t("cron.hourly_at") }}</span>
-      <cmz-select
-        :model-value="schedule.minute"
-        :options="hourlyMinuteOptions"
-        max-height="220px"
-        class="auto-select-narrow"
-        @update:model-value="(v: string | number) => (schedule.minute = Number(v))"
+      <cmz-input
+        :model-value="String(schedule.minute)"
+        type="number"
+        class="auto-input-number"
+        @update:model-value="
+          (v: string) => (schedule.minute = clampNumber(v, 0, 59, schedule.minute))
+        "
       />
       <span>{{ i18n.t("cron.hourly_unit") }}</span>
     </div>

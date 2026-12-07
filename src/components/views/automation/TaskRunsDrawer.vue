@@ -4,11 +4,19 @@
  * 详情和列表在同一个抽屉里切换，不叠第二层抽屉。
  * 任务正在执行时，最上面固定一组“执行队列”：正在执行的一次和排队中的几次，
  * 按执行顺序排列，可以取消或移出队列。
+ * 第二个标签页“未执行”列出触发了但没执行的记录（次数保护拦截、执行中跳过、队列已满），
+ * 打开后卡片上的未执行次数清零。
  */
-import { computed, ref, watch } from "vue";
-import { ArrowLeft, X } from "lucide-vue-next";
+import { computed, ref, watch, type Component } from "vue";
+import { ArrowLeft, Hourglass, ShieldAlert, SkipForward, X } from "lucide-vue-next";
 import { i18n } from "@language";
-import { automationApi, type AutomationRun, type AutomationTask } from "@api/automation";
+import {
+  automationApi,
+  type AutomationRun,
+  type AutomationTask,
+  type SkipReason,
+  type SkippedTrigger,
+} from "@api/automation";
 import SLDrawer from "@components/common/SLDrawer.vue";
 import RunDetail from "./RunDetail.vue";
 import TaskIcon from "./TaskIcon.vue";
@@ -28,6 +36,8 @@ const props = defineProps<{
   focusAt?: string | null;
   now: number;
   scope?: string | HTMLElement | null;
+  /** 打开时显示哪个标签页。 */
+  tab?: "runs" | "skipped";
 }>();
 const open = defineModel<boolean>("open", { default: false });
 const emit = defineEmits<{
@@ -70,11 +80,69 @@ async function loadActive() {
   if (current === activeToken) active.value = list;
 }
 
+type Tab = "runs" | "skipped";
+const tab = ref<Tab>("runs");
+const tabs = computed(() => [
+  { key: "runs", label: i18n.t("automation.runs_tab_runs") },
+  { key: "skipped", label: i18n.t("automation.runs_tab_skipped") },
+]);
+
+const skipped = ref<SkippedTrigger[]>([]);
+const skippedHasMore = ref(false);
+const skippedLoading = ref(false);
+/** 这次打开后有没有加载过“未执行”，切过去才加载。 */
+let skippedLoaded = false;
+let skippedToken = 0;
+
+async function loadSkipped(reset: boolean) {
+  const task = props.task;
+  if (!task) return;
+  const current = ++skippedToken;
+  skippedLoading.value = true;
+  try {
+    const before = reset ? null : (skipped.value.at(-1)?.at ?? null);
+    const page = await automationApi.skippedTriggers(task.id, before);
+    if (current !== skippedToken) return;
+    skipped.value = reset ? page.items : [...skipped.value, ...page.items];
+    skippedHasMore.value = page.has_more;
+    skippedLoaded = true;
+  } finally {
+    if (current === skippedToken) skippedLoading.value = false;
+  }
+}
+
+// 切到“未执行”时加载，并把卡片上的未执行次数清零
+watch([tab, open], async ([value, isOpen]) => {
+  if (!isOpen || value !== "skipped") return;
+  selected.value = null;
+  if (!skippedLoaded) await loadSkipped(true);
+  if (props.task && props.task.skipped_unseen > 0) {
+    await automationApi.markSkippedSeen(props.task.id);
+    emit("changed");
+  }
+});
+
+const SKIP_ICONS: Record<SkipReason, Component> = {
+  rate_limit: ShieldAlert,
+  running: SkipForward,
+  queue_full: Hourglass,
+};
+
+/** 没执行的那次是什么触发的：事件写变量，定时写“定时触发”。 */
+function skippedTrigger(item: SkippedTrigger): string {
+  if (item.trigger.kind === "manual") return i18n.t("automation.detail_manual");
+  if (item.trigger.kind === "schedule") return i18n.t("automation.skip_trigger_schedule");
+  return Object.values(item.trigger.variables).join("，");
+}
+
 watch(open, async (value) => {
   if (!value) return;
   runs.value = [];
   active.value = [];
+  skipped.value = [];
+  skippedLoaded = false;
   selected.value = null;
+  tab.value = props.tab ?? "runs";
   await Promise.all([load(true), loadActive()]);
   if (props.focusAt) {
     selected.value = runs.value.find((run) => run.started_at === props.focusAt) ?? null;
@@ -133,25 +201,33 @@ const runningStep = computed(() => {
   });
 });
 
-interface Day {
+interface Day<T> {
   key: string;
   date: Date;
-  runs: AutomationRun[];
+  items: T[];
 }
 
-const days = computed<Day[]>(() => {
-  const groups: Day[] = [];
-  for (const run of runs.value) {
-    // 正在执行和排队中的放在上面的队列里
-    if (run.status === "running" || run.status === "queued") continue;
-    const date = new Date(run.started_at);
+/** 按天分组，列表已经是从新到旧。 */
+function groupByDay<T>(items: T[], at: (item: T) => string): Day<T>[] {
+  const groups: Day<T>[] = [];
+  for (const item of items) {
+    const date = new Date(at(item));
     const key = date.toDateString();
     const last = groups.at(-1);
-    if (last?.key === key) last.runs.push(run);
-    else groups.push({ key, date, runs: [run] });
+    if (last?.key === key) last.items.push(item);
+    else groups.push({ key, date, items: [item] });
   }
   return groups;
-});
+}
+
+// 正在执行和排队中的放在上面的队列里
+const days = computed(() =>
+  groupByDay(
+    runs.value.filter((run) => run.status !== "running" && run.status !== "queued"),
+    (run) => run.started_at,
+  ),
+);
+const skippedDays = computed(() => groupByDay(skipped.value, (item) => item.at));
 </script>
 
 <template>
@@ -180,7 +256,6 @@ const days = computed<Day[]>(() => {
         <TaskIcon :icon="task.icon" :color="task.icon_color" :kind="task.trigger.kind" :size="32" />
         <div class="auto-run-drawer-title">
           <span class="auto-run-drawer-name">{{ task.name }}</span>
-          <span class="auto-runs-subtitle">{{ i18n.t("automation.runs_title") }}</span>
         </div>
       </div>
     </template>
@@ -188,134 +263,185 @@ const days = computed<Day[]>(() => {
     <RunDetail v-if="selected" :run="selected" />
 
     <template v-else>
-      <div v-if="loading && runs.length === 0 && active.length === 0" class="auto-loading">
-        <cmz-spinner size="md" />
-      </div>
-      <p v-else-if="runs.length === 0 && active.length === 0" class="auto-runs-empty">
-        {{ i18n.t("automation.runs_empty") }}
-      </p>
-      <div v-else class="auto-runs">
-        <section v-if="active.length > 0" class="auto-runs-day">
-          <h4 class="auto-runs-day-title">
-            <span class="auto-day-name">{{ i18n.t("automation.queue_title") }}</span>
-            <span class="auto-day-date">{{ i18n.t("automation.queued_hint") }}</span>
-            <cmz-button
-              v-if="queuedCount > 1"
-              variant="ghost"
-              size="sm"
-              class="auto-runs-queue-clear auto-danger-btn"
-              :loading="busy === 'all'"
-              :disabled="busy !== null && busy !== 'all'"
-              @click="dequeue('all')"
-            >
-              {{ i18n.t("automation.queue_clear") }}
-            </cmz-button>
-          </h4>
-          <ol class="auto-runs-list">
-            <li v-for="run in active" :key="run.id" class="auto-runs-row">
-              <button
-                type="button"
-                class="auto-runs-item"
-                :class="`is-${run.status}`"
-                @click="selected = run"
-              >
-                <span class="auto-runs-time">{{
-                  clock(new Date(run.queued_at ?? run.started_at))
-                }}</span>
-                <cmz-tooltip :content="i18n.t(`automation.status_${run.status}`)">
-                  <component
-                    :is="RUN_STATUS_ICONS[run.status]"
-                    :size="15"
-                    class="auto-row-status"
-                    :class="{ 'auto-spin': run.status === 'running' }"
-                  />
-                </cmz-tooltip>
+      <cmz-tab-bar
+        :model-value="tab"
+        :tabs="tabs"
+        :level="2"
+        class="auto-fit auto-runs-tabs"
+        @update:model-value="tab = $event as Tab"
+      />
+
+      <template v-if="tab === 'skipped'">
+        <div v-if="skippedLoading && skipped.length === 0" class="auto-loading">
+          <cmz-spinner size="md" />
+        </div>
+        <p v-else-if="skipped.length === 0" class="auto-runs-empty">
+          {{ i18n.t("automation.skipped_empty") }}
+        </p>
+        <div v-else class="auto-runs">
+          <section v-for="day in skippedDays" :key="day.key" class="auto-runs-day">
+            <h4 class="auto-runs-day-title">
+              <span class="auto-day-name">{{ dayName(day.date, now) }}</span>
+              <span class="auto-day-date">{{ dayDate(day.date, now) }}</span>
+            </h4>
+            <ol class="auto-runs-list">
+              <li v-for="item in day.items" :key="item.id" class="auto-runs-item is-static">
+                <span class="auto-runs-time">{{ clock(new Date(item.at)) }}</span>
+                <component :is="SKIP_ICONS[item.reason]" :size="15" class="auto-row-status" />
                 <span class="auto-runs-detail">
-                  <span class="auto-runs-detail-text">{{ activeText(run) }}</span>
-                  <span v-if="run.status === 'running' && runningStep" class="auto-runs-step">
-                    {{ runningStep }}
-                  </span>
+                  <span class="auto-runs-detail-text">{{
+                    i18n.t(`automation.skip_reason_${item.reason}`)
+                  }}</span>
+                  <span v-if="skippedTrigger(item)" class="auto-runs-step">{{
+                    skippedTrigger(item)
+                  }}</span>
                 </span>
-              </button>
-              <cmz-tooltip
-                :content="
-                  i18n.t(
-                    run.status === 'running'
-                      ? 'automation.queue_cancel'
-                      : 'automation.queue_remove',
-                  )
-                "
-                placement="left"
+              </li>
+            </ol>
+          </section>
+          <cmz-button
+            v-if="skippedHasMore"
+            variant="ghost"
+            size="sm"
+            class="auto-runs-more"
+            :loading="skippedLoading"
+            @click="loadSkipped(false)"
+          >
+            {{ i18n.t("automation.runs_more") }}
+          </cmz-button>
+        </div>
+      </template>
+
+      <template v-else>
+        <div v-if="loading && runs.length === 0 && active.length === 0" class="auto-loading">
+          <cmz-spinner size="md" />
+        </div>
+        <p v-else-if="runs.length === 0 && active.length === 0" class="auto-runs-empty">
+          {{ i18n.t("automation.runs_empty") }}
+        </p>
+        <div v-else class="auto-runs">
+          <section v-if="active.length > 0" class="auto-runs-day">
+            <h4 class="auto-runs-day-title">
+              <span class="auto-day-name">{{ i18n.t("automation.queue_title") }}</span>
+              <span class="auto-day-date">{{ i18n.t("automation.queued_hint") }}</span>
+              <cmz-button
+                v-if="queuedCount > 1"
+                variant="ghost"
+                size="sm"
+                class="auto-runs-queue-clear auto-danger-btn"
+                :loading="busy === 'all'"
+                :disabled="busy !== null && busy !== 'all'"
+                @click="dequeue('all')"
               >
-                <cmz-button
-                  variant="ghost"
-                  size="sm"
-                  icon-only
-                  class="auto-runs-row-action auto-danger-btn"
-                  :loading="busy === run.id"
-                  :disabled="busy !== null && busy !== run.id"
-                  :aria-label="
+                {{ i18n.t("automation.queue_clear") }}
+              </cmz-button>
+            </h4>
+            <ol class="auto-runs-list">
+              <li v-for="run in active" :key="run.id" class="auto-runs-row">
+                <button
+                  type="button"
+                  class="auto-runs-item"
+                  :class="`is-${run.status}`"
+                  @click="selected = run"
+                >
+                  <span class="auto-runs-time">{{
+                    clock(new Date(run.queued_at ?? run.started_at))
+                  }}</span>
+                  <cmz-tooltip :content="i18n.t(`automation.status_${run.status}`)">
+                    <component
+                      :is="RUN_STATUS_ICONS[run.status]"
+                      :size="15"
+                      class="auto-row-status"
+                      :class="{ 'auto-spin': run.status === 'running' }"
+                    />
+                  </cmz-tooltip>
+                  <span class="auto-runs-detail">
+                    <span class="auto-runs-detail-text">{{ activeText(run) }}</span>
+                    <span v-if="run.status === 'running' && runningStep" class="auto-runs-step">
+                      {{ runningStep }}
+                    </span>
+                  </span>
+                </button>
+                <cmz-tooltip
+                  :content="
                     i18n.t(
                       run.status === 'running'
                         ? 'automation.queue_cancel'
                         : 'automation.queue_remove',
                     )
                   "
-                  @click="run.status === 'running' ? cancelRunning(run) : dequeue([run.id])"
+                  placement="left"
                 >
-                  <X :size="15" />
-                </cmz-button>
-              </cmz-tooltip>
-            </li>
-          </ol>
-        </section>
-        <section v-for="day in days" :key="day.key" class="auto-runs-day">
-          <h4 class="auto-runs-day-title">
-            <span class="auto-day-name">{{ dayName(day.date, now) }}</span>
-            <span class="auto-day-date">{{ dayDate(day.date, now) }}</span>
-          </h4>
-          <ol class="auto-runs-list">
-            <li v-for="run in day.runs" :key="run.id">
-              <button
-                type="button"
-                class="auto-runs-item"
-                :class="`is-${run.status}`"
-                @click="selected = run"
-              >
-                <span class="auto-runs-time">{{ clock(new Date(run.started_at)) }}</span>
-                <cmz-tooltip :content="i18n.t(`automation.status_${run.status}`)">
-                  <component
-                    :is="RUN_STATUS_ICONS[run.status]"
-                    :size="15"
-                    class="auto-row-status"
-                    :class="{ 'auto-spin': run.status === 'running' }"
-                  />
-                </cmz-tooltip>
-                <span class="auto-runs-detail">
-                  <span class="auto-runs-detail-text">{{
-                    describeRun(run, false) || i18n.t(`automation.status_${run.status}`)
-                  }}</span>
-                  <span
-                    v-if="run.status === 'queued' && describeRun(run, false)"
-                    class="auto-tag"
-                    >{{ i18n.t("automation.status_queued") }}</span
+                  <cmz-button
+                    variant="ghost"
+                    size="sm"
+                    icon-only
+                    class="auto-runs-row-action auto-danger-btn"
+                    :loading="busy === run.id"
+                    :disabled="busy !== null && busy !== run.id"
+                    :aria-label="
+                      i18n.t(
+                        run.status === 'running'
+                          ? 'automation.queue_cancel'
+                          : 'automation.queue_remove',
+                      )
+                    "
+                    @click="run.status === 'running' ? cancelRunning(run) : dequeue([run.id])"
                   >
-                </span>
-              </button>
-            </li>
-          </ol>
-        </section>
-        <cmz-button
-          v-if="hasMore"
-          variant="ghost"
-          size="sm"
-          class="auto-runs-more"
-          :loading="loading"
-          @click="load(false)"
-        >
-          {{ i18n.t("automation.runs_more") }}
-        </cmz-button>
-      </div>
+                    <X :size="15" />
+                  </cmz-button>
+                </cmz-tooltip>
+              </li>
+            </ol>
+          </section>
+          <section v-for="day in days" :key="day.key" class="auto-runs-day">
+            <h4 class="auto-runs-day-title">
+              <span class="auto-day-name">{{ dayName(day.date, now) }}</span>
+              <span class="auto-day-date">{{ dayDate(day.date, now) }}</span>
+            </h4>
+            <ol class="auto-runs-list">
+              <li v-for="run in day.items" :key="run.id">
+                <button
+                  type="button"
+                  class="auto-runs-item"
+                  :class="`is-${run.status}`"
+                  @click="selected = run"
+                >
+                  <span class="auto-runs-time">{{ clock(new Date(run.started_at)) }}</span>
+                  <cmz-tooltip :content="i18n.t(`automation.status_${run.status}`)">
+                    <component
+                      :is="RUN_STATUS_ICONS[run.status]"
+                      :size="15"
+                      class="auto-row-status"
+                      :class="{ 'auto-spin': run.status === 'running' }"
+                    />
+                  </cmz-tooltip>
+                  <span class="auto-runs-detail">
+                    <span class="auto-runs-detail-text">{{
+                      describeRun(run, false) || i18n.t(`automation.status_${run.status}`)
+                    }}</span>
+                    <span
+                      v-if="run.status === 'queued' && describeRun(run, false)"
+                      class="auto-tag"
+                      >{{ i18n.t("automation.status_queued") }}</span
+                    >
+                  </span>
+                </button>
+              </li>
+            </ol>
+          </section>
+          <cmz-button
+            v-if="hasMore"
+            variant="ghost"
+            size="sm"
+            class="auto-runs-more"
+            :loading="loading"
+            @click="load(false)"
+          >
+            {{ i18n.t("automation.runs_more") }}
+          </cmz-button>
+        </div>
+      </template>
     </template>
   </SLDrawer>
 </template>
