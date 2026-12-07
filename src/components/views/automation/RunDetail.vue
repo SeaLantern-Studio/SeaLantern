@@ -47,10 +47,25 @@ const summary = computed(() => {
       { label: i18n.t("automation.run_detail_planned_at"), value: fullTime(run.started_at) },
     ];
   }
-  const rows = [
-    { label: i18n.t("automation.run_detail_trigger"), value: trigger },
-    { label: i18n.t("automation.run_detail_started"), value: fullTime(run.started_at) },
-  ];
+  if (run.status === "queued") {
+    return [
+      { label: i18n.t("automation.run_detail_trigger"), value: trigger },
+      { label: i18n.t("automation.run_detail_triggered_at"), value: fullTime(run.started_at) },
+      { label: i18n.t("automation.run_detail_started"), value: i18n.t("automation.detail_queued") },
+    ];
+  }
+  const rows = [{ label: i18n.t("automation.run_detail_trigger"), value: trigger }];
+  // 排过队的：分开写触发时间和真正开始的时间，再写排了多久
+  if (run.queued_at) {
+    rows.push(
+      { label: i18n.t("automation.run_detail_triggered_at"), value: fullTime(run.queued_at) },
+      {
+        label: i18n.t("automation.run_detail_queued_for"),
+        value: duration(new Date(run.started_at).getTime() - new Date(run.queued_at).getTime()),
+      },
+    );
+  }
+  rows.push({ label: i18n.t("automation.run_detail_started"), value: fullTime(run.started_at) });
   if (run.finished_at) {
     rows.push(
       { label: i18n.t("automation.run_detail_finished"), value: fullTime(run.finished_at) },
@@ -129,7 +144,10 @@ function stepIcon(step: RunStep) {
       <p class="auto-run-drawer-error">{{ error }}</p>
     </section>
 
-    <section v-if="run.status !== 'missed'" class="auto-run-drawer-section">
+    <section
+      v-if="run.status !== 'missed' && run.status !== 'queued'"
+      class="auto-run-drawer-section"
+    >
       <h4 class="auto-run-drawer-heading">{{ i18n.t("automation.run_detail_steps") }}</h4>
       <p v-if="run.steps.length === 0" class="auto-hint">
         {{ i18n.t("automation.run_detail_no_steps") }}

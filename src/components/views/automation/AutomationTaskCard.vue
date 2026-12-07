@@ -4,17 +4,21 @@ import {
   ChevronRight,
   CircleAlert,
   CircleCheck,
+  CircleStop,
   Clock,
   History,
+  Hourglass,
   Loader,
   Pencil,
   Play,
+  Repeat,
   ShieldAlert,
   SkipForward,
   Trash2,
 } from "lucide-vue-next";
 import { i18n } from "@language";
 import type { AutomationTask } from "@api/automation";
+import { parseExpression } from "@utils/cronSchedule";
 import { formatDateTime, formatRelative } from "@components/views/cron/scheduleText";
 import { ACTION_ICONS, actionKindLabel, describeTrigger } from "./automationText";
 import TaskIcon from "./TaskIcon.vue";
@@ -35,6 +39,7 @@ const emit = defineEmits<{
   remove: [];
   history: [];
   openLast: [];
+  openQueue: [];
 }>();
 
 const MAX_STEPS = 5;
@@ -56,6 +61,43 @@ function fullTime(iso: string): string {
 }
 
 const lastRun = computed(() => props.task.last_run);
+
+/** 单次执行的定时任务。 */
+const isOnce = computed(
+  () =>
+    props.task.trigger.kind === "schedule" &&
+    parseExpression(props.task.trigger.cron_expression).kind === "once",
+);
+
+/** 设置了总执行次数时还剩几次；不限时为 null。 */
+const runsLeft = computed(() => {
+  const max = props.task.settings.max_runs;
+  return max === null ? null : Math.max(0, max - props.task.run_count);
+});
+
+/** 标签行有没有内容，没有就整行不占高度。条件和模板里各个标签一致。 */
+const hasMeta = computed(() => {
+  const task = props.task;
+  return (
+    !!task.running ||
+    (!task.enabled && runsLeft.value === 0) ||
+    !!task.next_run_at ||
+    (task.enabled && runsLeft.value !== null && !isOnce.value) ||
+    !!task.last_run ||
+    task.rate_limited > 0
+  );
+});
+
+/** 正在执行时，设置了排队且队列没满才能再点“立即执行”，点了就排到后面。 */
+const canQueue = computed(
+  () =>
+    props.task.settings.when_running === "queue" &&
+    (props.task.running?.queued ?? 0) < props.task.settings.queue_limit,
+);
+
+const runLabel = computed(() =>
+  i18n.t(props.task.running && canQueue.value ? "automation.run_enqueue" : "automation.run_now"),
+);
 </script>
 
 <template>
@@ -88,26 +130,68 @@ const lastRun = computed(() => props.task.last_run);
         </span>
       </div>
 
-      <div class="auto-card-meta">
-        <span v-if="task.running" class="auto-chip is-running">
-          <Loader :size="12" class="auto-spin" />
-          {{
-            i18n.t("automation.running_step", {
-              step: task.running.step,
-              total: task.running.total,
-              label: task.running.label,
-            })
-          }}
-          <button type="button" class="auto-chip-action" @click="emit('cancel')">
-            {{ i18n.t("automation.cancel_run") }}
-          </button>
-        </span>
+      <div v-if="hasMeta" class="auto-card-meta">
+        <template v-if="task.running">
+          <span class="auto-chip is-running">
+            <Loader :size="12" class="auto-spin" />
+            {{
+              i18n.t("automation.running_step", {
+                step: task.running.step,
+                total: task.running.total,
+                label: task.running.label,
+              })
+            }}
+            <button type="button" class="auto-chip-action" @click="emit('cancel')">
+              {{ i18n.t("automation.cancel_run") }}
+            </button>
+          </span>
+          <cmz-tooltip v-if="task.running.queued > 0" :content="i18n.t('automation.queue_open')">
+            <button type="button" class="auto-chip is-clickable" @click="emit('openQueue')">
+              <Hourglass :size="12" />
+              {{ i18n.t("automation.queued_count", { n: task.running.queued }) }}
+            </button>
+          </cmz-tooltip>
+        </template>
+
+        <cmz-tooltip
+          v-else-if="!task.enabled && runsLeft === 0"
+          :content="
+            isOnce
+              ? i18n.t('automation.once_done_hint')
+              : i18n.t('automation.max_runs_reached_hint', { n: task.settings.max_runs })
+          "
+        >
+          <span class="auto-chip is-muted">
+            <CircleStop :size="12" />
+            {{
+              isOnce
+                ? i18n.t("automation.once_done")
+                : i18n.t("automation.max_runs_reached", { n: task.settings.max_runs })
+            }}
+          </span>
+        </cmz-tooltip>
 
         <cmz-tooltip v-else-if="task.next_run_at" :content="fullTime(task.next_run_at)">
           <span class="auto-chip">
             <Clock :size="12" />
             <span class="auto-chip-label">{{ i18n.t("automation.next_run") }}</span>
             {{ timeText(task.next_run_at) }}
+          </span>
+        </cmz-tooltip>
+
+        <cmz-tooltip
+          v-if="task.enabled && runsLeft !== null && !isOnce"
+          :content="
+            i18n.t('automation.max_runs_progress_hint', {
+              max: task.settings.max_runs,
+              left: runsLeft,
+            })
+          "
+        >
+          <span class="auto-chip">
+            <Repeat :size="12" />
+            <span class="auto-chip-label">{{ i18n.t("automation.max_runs_progress") }}</span>
+            {{ task.run_count }}/{{ task.settings.max_runs }}
           </span>
         </cmz-tooltip>
 
@@ -148,9 +232,6 @@ const lastRun = computed(() => props.task.last_run);
             </button>
           </cmz-tooltip>
         </template>
-        <span v-else-if="!task.running" class="auto-chip is-muted">
-          {{ i18n.t("automation.never_run") }}
-        </span>
 
         <cmz-tooltip v-if="task.rate_limited > 0" :content="i18n.t('automation.rate_limited_hint')">
           <span class="auto-chip is-warning">
@@ -169,14 +250,14 @@ const lastRun = computed(() => props.task.last_run);
         @update:model-value="(v: boolean) => emit('toggle', v)"
       />
       <div class="auto-card-actions">
-        <cmz-tooltip :content="i18n.t('automation.run_now')" placement="bottom">
+        <cmz-tooltip :content="runLabel" placement="bottom">
           <cmz-button
             variant="ghost"
             size="sm"
             icon-only
             :loading="busy"
-            :disabled="!!task.running"
-            :aria-label="i18n.t('automation.run_now')"
+            :disabled="!!task.running && !canQueue"
+            :aria-label="runLabel"
             @click="emit('run')"
           >
             <Play :size="15" />
