@@ -13,7 +13,8 @@
 use sealantern_contract::console::ConsoleLogLine;
 use sealantern_core::process::TerminalOutput;
 use sealantern_core::process::read_output_lines;
-use sealantern_feature::server::log::{LogSource, LogWriter, open_log_database};
+use sealantern_feature::server::log::{LogSource, LogWriter};
+use sealantern_feature::server::open_instance_database;
 use serde::Serialize;
 use std::collections::HashMap;
 use std::path::Path;
@@ -136,7 +137,7 @@ impl LogRecorder {
         drop_empty_line: bool,
     ) -> Self {
         let instance_id = instance_id.into();
-        let database = match open_log_database(directory).await {
+        let database = match open_instance_database(directory).await {
             Ok(database) => Some(database),
             Err(error) => {
                 tracing::error!(
@@ -264,7 +265,8 @@ mod tests {
     use std::process::{Command, Stdio};
 
     use sealantern_core::process::{Daemon, Terminal, TerminalStream};
-    use sealantern_feature::server::log::{open_log_database, read_logs};
+    use sealantern_feature::server::log::read_logs;
+    use sealantern_feature::server::open_instance_database;
 
     use super::*;
 
@@ -300,7 +302,7 @@ mod tests {
         recorder.shutdown().await;
 
         // 日志库应持久化进程输出（含启动说明日志）。
-        let database = open_log_database(directory.path())
+        let database = open_instance_database(directory.path())
             .await
             .expect("日志库应存在");
         let lines = read_logs(&database, 0, None).await.expect("读取应成功");
