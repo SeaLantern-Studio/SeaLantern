@@ -1,0 +1,530 @@
+<script setup lang="ts">
+import { computed, nextTick, onActivated, onDeactivated, onMounted, ref, watch } from "vue";
+import { useRoute, useRouter } from "vue-router";
+import { useToast } from "cmzya-modern-ui";
+import { CalendarClock, Plus, Search, SearchX, X } from "lucide-vue-next";
+import { i18n } from "@language";
+import { useServerStore } from "@stores/serverStore";
+import { automationApi, type AutomationRun, type AutomationTask } from "@api/automation";
+import SLConfirmDialog from "@components/common/SLConfirmDialog.vue";
+import AutomationTaskCard from "@components/views/automation/AutomationTaskCard.vue";
+import AutomationFilterMenu from "@components/views/automation/AutomationFilterMenu.vue";
+import DateRangeMenu from "@components/views/automation/DateRangeMenu.vue";
+import ScheduleTimeline from "@components/views/automation/ScheduleTimeline.vue";
+import RunDetailDrawer from "@components/views/automation/RunDetailDrawer.vue";
+import TaskRunsDrawer from "@components/views/automation/TaskRunsDrawer.vue";
+import {
+  ACTION_KINDS,
+  EVENT_GROUPS,
+  actionKindLabel,
+  describeTrigger,
+  eventLabel,
+} from "@components/views/automation/automationText";
+import { flatten } from "@components/views/automation/actionTree";
+import {
+  defaultRange,
+  rangeBounds,
+  type DateRange,
+  type FilterCategory,
+  type FilterOption,
+} from "@components/views/automation/filters";
+import "@styles/views/AutomationView.css";
+
+const route = useRoute();
+const router = useRouter();
+const toast = useToast();
+const serverStore = useServerStore();
+
+type Tab = "tasks" | "schedule";
+const tab = ref<Tab>("tasks");
+const tabs = computed(() =>
+  (["tasks", "schedule"] as const).map((key) => ({
+    key,
+    label: i18n.t(`automation.tab_${key}`),
+  })),
+);
+const search = ref("");
+
+// ---- 执行记录详情抽屉 ----
+const detailOpen = ref(false);
+const detailRun = ref<AutomationRun | null>(null);
+
+// ---- 单个任务的执行记录抽屉 ----
+const historyOpen = ref(false);
+const historyTaskId = ref<string | null>(null);
+/** 从“上次执行”标签打开时，直接进入那次执行的详情。 */
+const historyFocusAt = ref<string | null>(null);
+
+const tasks = ref<AutomationTask[]>([]);
+const runs = ref<AutomationRun[]>([]);
+const loading = ref(false);
+const loaded = ref(false);
+const now = ref(Date.now());
+const busyId = ref<string | null>(null);
+const togglingId = ref<string | null>(null);
+const deleteTarget = ref<AutomationTask | null>(null);
+const deleting = ref(false);
+const highlightId = ref<string | null>(null);
+
+const serverId = computed(() => serverStore.currentServerId || "");
+
+// ---------------------------------------------------------------- 筛选
+
+const taskFilters = ref<Record<string, string[]>>({ triggers: [], statuses: [], actions: [] });
+const runFilters = ref<Record<string, string[]>>({ tasks: [], results: [], triggers: [] });
+const range = ref<DateRange>(defaultRange());
+
+const filters = computed({
+  get: () => (tab.value === "tasks" ? taskFilters.value : runFilters.value),
+  set: (value) => {
+    if (tab.value === "tasks") taskFilters.value = value;
+    else runFilters.value = value;
+  },
+});
+
+function eventOptions(extra: FilterOption[]): FilterOption[] {
+  return [
+    ...extra,
+    ...EVENT_GROUPS.flatMap((group) =>
+      group.events.map((event) => ({
+        value: event,
+        label: eventLabel(event),
+        group: i18n.t(`automation.event_group_${group.key}`),
+      })),
+    ),
+  ];
+}
+
+const categories = computed<FilterCategory[]>(() => {
+  const triggerGroup = i18n.t("automation.filter_group_basic");
+  if (tab.value === "tasks") {
+    return [
+      {
+        key: "triggers",
+        label: i18n.t("automation.filter_trigger"),
+        options: eventOptions([
+          { value: "schedule", label: i18n.t("automation.trigger_schedule"), group: triggerGroup },
+        ]),
+      },
+      {
+        key: "statuses",
+        label: i18n.t("automation.filter_status"),
+        options: ["enabled", "paused", "running", "failed"].map((value) => ({
+          value,
+          label: i18n.t(`automation.task_status_${value}`),
+        })),
+      },
+      {
+        key: "actions",
+        label: i18n.t("automation.filter_action"),
+        options: ACTION_KINDS.map((kind) => ({ value: kind, label: actionKindLabel(kind) })),
+      },
+    ];
+  }
+  const deleted = new Map<string, string>();
+  for (const run of runs.value) if (run.task_deleted) deleted.set(run.task_id, run.task_name);
+  return [
+    {
+      key: "tasks",
+      label: i18n.t("automation.filter_task"),
+      options: [
+        ...tasks.value.map((task) => ({ value: task.id, label: task.name })),
+        ...[...deleted].map(([value, label]) => ({
+          value,
+          label,
+          group: i18n.t("automation.task_deleted"),
+        })),
+      ],
+    },
+    {
+      key: "results",
+      label: i18n.t("automation.filter_result"),
+      options: [
+        "succeeded",
+        "succeeded_with_skips",
+        "failed",
+        "missed",
+        "cancelled",
+        "planned",
+      ].map((value) => ({ value, label: i18n.t(`automation.status_${value}`) })),
+    },
+    {
+      key: "triggers",
+      label: i18n.t("automation.filter_trigger"),
+      options: eventOptions([
+        { value: "schedule", label: i18n.t("automation.trigger_schedule"), group: triggerGroup },
+        { value: "manual", label: i18n.t("automation.trigger_manual"), group: triggerGroup },
+      ]),
+    },
+  ];
+});
+
+/** 已生效的筛选条件，显示成可以单独删除的小标签。 */
+const chips = computed(() =>
+  categories.value.flatMap((category) =>
+    (filters.value[category.key] ?? []).map((value) => ({
+      category: category.key,
+      value,
+      text: `${category.label}：${category.options.find((option) => option.value === value)?.label ?? value}`,
+    })),
+  ),
+);
+
+function removeChip(category: string, value: string) {
+  filters.value = {
+    ...filters.value,
+    [category]: filters.value[category].filter((item) => item !== value),
+  };
+}
+
+function clearFilters() {
+  filters.value = Object.fromEntries(Object.keys(filters.value).map((key) => [key, []]));
+}
+
+const visibleTasks = computed(() => {
+  const { triggers = [], statuses = [], actions = [] } = taskFilters.value;
+  const query = search.value.trim().toLowerCase();
+  return tasks.value
+    .filter((task) => {
+      if (triggers.length === 0) return true;
+      const key = task.trigger.kind === "schedule" ? "schedule" : task.trigger.event;
+      return triggers.includes(key);
+    })
+    .filter((task) => {
+      if (statuses.length === 0) return true;
+      return statuses.some((status) => {
+        if (status === "enabled") return task.enabled;
+        if (status === "paused") return !task.enabled;
+        if (status === "running") return task.running !== null;
+        return task.last_run?.status === "failed";
+      });
+    })
+    .filter((task) => {
+      if (actions.length === 0) return true;
+      const kinds = new Set(flatten(task.actions).map((action) => action.kind));
+      return actions.some((kind) => kinds.has(kind as never));
+    })
+    .filter((task) => {
+      if (!query) return true;
+      const texts = [
+        task.name,
+        describeTrigger(task.trigger),
+        task.trigger.kind === "event" ? task.trigger.pattern : "",
+        ...flatten(task.actions).map((action) => (action.kind === "command" ? action.text : "")),
+      ];
+      return texts.join("\n").toLowerCase().includes(query);
+    })
+    .toSorted((a, b) => {
+      if (a.enabled !== b.enabled) return a.enabled ? -1 : 1;
+      const left = a.next_run_at ? Date.parse(a.next_run_at) : Number.POSITIVE_INFINITY;
+      const right = b.next_run_at ? Date.parse(b.next_run_at) : Number.POSITIVE_INFINITY;
+      return left - right;
+    });
+});
+
+const bounds = computed(() => rangeBounds(range.value, new Date(now.value)));
+
+// ---------------------------------------------------------------- 数据
+
+async function loadTasks(silent = false) {
+  if (!serverId.value) return;
+  if (!silent) loading.value = true;
+  try {
+    tasks.value = await automationApi.list(serverId.value);
+    now.value = Date.now();
+  } catch (error) {
+    if (!silent) toast.error(`${i18n.t("automation.load_failed")}：${String(error)}`);
+  } finally {
+    loading.value = false;
+    loaded.value = true;
+  }
+}
+
+async function loadRuns() {
+  if (!serverId.value || tab.value !== "schedule") return;
+  runs.value = await automationApi.runs(serverId.value, bounds.value.from, bounds.value.to);
+}
+
+watch([tab, () => range.value, serverId], () => loadRuns());
+
+watch(serverId, () => {
+  taskFilters.value = { triggers: [], statuses: [], actions: [] };
+  runFilters.value = { tasks: [], results: [], triggers: [] };
+  detailOpen.value = false;
+  historyOpen.value = false;
+  loadTasks();
+});
+
+function replaceTask(task: AutomationTask) {
+  const index = tasks.value.findIndex((item) => item.id === task.id);
+  if (index >= 0) tasks.value.splice(index, 1, task);
+}
+
+async function toggleEnabled(task: AutomationTask, enabled: boolean) {
+  togglingId.value = task.id;
+  try {
+    replaceTask(await automationApi.setEnabled(task.id, enabled));
+  } finally {
+    togglingId.value = null;
+  }
+}
+
+async function runNow(task: AutomationTask) {
+  busyId.value = task.id;
+  try {
+    await automationApi.run(task.id);
+    toast.success(i18n.t("automation.run_started", { name: task.name }));
+    await loadTasks(true);
+  } finally {
+    busyId.value = null;
+  }
+}
+
+async function cancelRun(task: AutomationTask) {
+  await automationApi.cancel(task.id);
+  await loadTasks(true);
+}
+
+async function confirmDelete() {
+  const task = deleteTarget.value;
+  if (!task) return;
+  deleting.value = true;
+  try {
+    await automationApi.delete(task.id);
+    tasks.value = tasks.value.filter((item) => item.id !== task.id);
+    toast.success(i18n.t("automation.delete_success", { name: task.name }));
+    deleteTarget.value = null;
+  } finally {
+    deleting.value = false;
+  }
+}
+
+const historyTask = computed(
+  () => tasks.value.find((task) => task.id === historyTaskId.value) ?? null,
+);
+
+function openHistory(task: AutomationTask, focusLast = false) {
+  historyTaskId.value = task.id;
+  historyFocusAt.value = focusLast ? (task.last_run?.at ?? null) : null;
+  historyOpen.value = true;
+}
+
+function openRun(run: AutomationRun) {
+  detailRun.value = run;
+  detailOpen.value = true;
+}
+
+function openEditor(task?: AutomationTask) {
+  router.push(
+    task ? { name: "automation-edit", params: { id: task.id } } : { name: "automation-new" },
+  );
+}
+
+/** 从编辑页保存回来时定位并短暂高亮刚保存的任务。 */
+async function applyHighlight() {
+  const id = route.query.highlight;
+  if (typeof id !== "string") return;
+  router.replace({ name: "automation" });
+  tab.value = "tasks";
+  await loadTasks(true);
+  highlightId.value = id;
+  await nextTick();
+  document
+    .querySelector(`[data-task-id="${CSS.escape(id)}"]`)
+    ?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  setTimeout(() => {
+    if (highlightId.value === id) highlightId.value = null;
+  }, 1600);
+}
+
+let timer: ReturnType<typeof setInterval> | null = null;
+
+function startClock() {
+  stopClock();
+  timer = setInterval(() => {
+    now.value = Date.now();
+    loadTasks(true);
+  }, 30_000);
+}
+
+function stopClock() {
+  if (timer) clearInterval(timer);
+  timer = null;
+}
+
+onMounted(async () => {
+  try {
+    await serverStore.refreshList();
+  } catch (error) {
+    if (import.meta.env.DEV) console.warn("Failed to load servers:", error);
+  }
+  if (!serverStore.currentServerId && serverStore.servers.length > 0) {
+    serverStore.setCurrentServer(serverStore.servers[0].id);
+  }
+  await loadTasks();
+  await applyHighlight();
+  startClock();
+});
+
+onActivated(() => {
+  if (loaded.value) {
+    loadTasks(true);
+    loadRuns();
+    applyHighlight();
+  }
+  startClock();
+});
+onDeactivated(() => {
+  stopClock();
+  // 离开页面时收起抽屉，它挂在 body 上，不会跟着页面一起隐藏
+  detailOpen.value = false;
+  historyOpen.value = false;
+});
+</script>
+
+<template>
+  <div class="auto-view">
+    <div class="auto-toolbar">
+      <cmz-tab-bar
+        :model-value="tab"
+        :tabs="tabs"
+        :level="2"
+        class="auto-tabs"
+        @update:model-value="tab = $event === 'schedule' ? 'schedule' : 'tasks'"
+      />
+
+      <label class="auto-search">
+        <Search :size="15" />
+        <input
+          v-model="search"
+          :placeholder="
+            i18n.t(tab === 'tasks' ? 'automation.search_tasks' : 'automation.search_runs')
+          "
+        />
+        <button
+          v-if="search"
+          type="button"
+          class="auto-search-clear"
+          :aria-label="i18n.t('automation.clear')"
+          @click="search = ''"
+        >
+          <X :size="14" />
+        </button>
+      </label>
+
+      <AutomationFilterMenu v-model="filters" :categories="categories" />
+      <DateRangeMenu v-if="tab === 'schedule'" v-model="range" />
+
+      <div class="auto-toolbar-spacer"></div>
+
+      <cmz-button
+        v-if="serverId"
+        class="auto-create-btn"
+        :aria-label="i18n.t('automation.create')"
+        @click="openEditor()"
+      >
+        <Plus :size="16" />
+        <span class="auto-create-label">{{ i18n.t("automation.create") }}</span>
+      </cmz-button>
+    </div>
+
+    <div v-if="chips.length > 0" class="auto-chips">
+      <span v-for="chip in chips" :key="`${chip.category}:${chip.value}`" class="auto-filter-chip">
+        {{ chip.text }}
+        <button
+          type="button"
+          :aria-label="i18n.t('automation.clear')"
+          @click="removeChip(chip.category, chip.value)"
+        >
+          <X :size="12" />
+        </button>
+      </span>
+      <button type="button" class="auto-link-btn" @click="clearFilters">
+        {{ i18n.t("automation.filter_clear_all") }}
+      </button>
+    </div>
+
+    <div v-if="!serverId" class="auto-empty">
+      <div class="auto-empty-icon"><CalendarClock :size="28" /></div>
+      <div class="auto-empty-title">{{ i18n.t("automation.no_server") }}</div>
+    </div>
+
+    <div v-else-if="loading && !loaded" class="auto-loading">
+      <cmz-spinner size="md" />
+    </div>
+
+    <template v-else-if="tab === 'tasks'">
+      <div v-if="tasks.length === 0" class="auto-empty">
+        <div class="auto-empty-icon"><CalendarClock :size="28" /></div>
+        <div class="auto-empty-title">{{ i18n.t("automation.empty_title") }}</div>
+        <div class="auto-empty-desc">{{ i18n.t("automation.empty_desc") }}</div>
+        <cmz-button @click="openEditor()">
+          <Plus :size="16" />
+          {{ i18n.t("automation.create") }}
+        </cmz-button>
+      </div>
+
+      <div v-else-if="visibleTasks.length === 0" class="auto-empty">
+        <div class="auto-empty-icon"><SearchX :size="26" /></div>
+        <div class="auto-empty-title">{{ i18n.t("automation.no_match") }}</div>
+        <cmz-button variant="outline" @click="((search = ''), clearFilters())">
+          {{ i18n.t("automation.filter_clear_all") }}
+        </cmz-button>
+      </div>
+
+      <ul v-else class="auto-list">
+        <AutomationTaskCard
+          v-for="task in visibleTasks"
+          :key="task.id"
+          :task="task"
+          :now="now"
+          :busy="busyId === task.id"
+          :toggling="togglingId === task.id"
+          :highlighted="highlightId === task.id"
+          @toggle="(v: boolean) => toggleEnabled(task, v)"
+          @run="runNow(task)"
+          @cancel="cancelRun(task)"
+          @edit="openEditor(task)"
+          @remove="deleteTarget = task"
+          @history="openHistory(task)"
+          @open-last="openHistory(task, true)"
+        />
+      </ul>
+    </template>
+
+    <ScheduleTimeline
+      v-else
+      :tasks="tasks"
+      :runs="runs"
+      :from="bounds.from"
+      :to="bounds.to"
+      :now="now"
+      :filters="runFilters"
+      :search="search"
+      :selected-run-id="detailOpen ? (detailRun?.id ?? null) : null"
+      @open="openRun"
+    />
+
+    <!-- 抽屉只遮住内容区，侧边栏和顶栏照常可用 -->
+    <RunDetailDrawer v-model:open="detailOpen" :run="detailRun" scope=".app-content" />
+    <TaskRunsDrawer
+      v-model:open="historyOpen"
+      :task="historyTask"
+      :focus-at="historyFocusAt"
+      :now="now"
+      scope=".app-content"
+    />
+
+    <SLConfirmDialog
+      :visible="deleteTarget !== null"
+      :title="i18n.t('automation.delete_title')"
+      :message="i18n.t('automation.delete_message', { name: deleteTarget?.name ?? '' })"
+      :confirm-text="i18n.t('automation.delete')"
+      :loading="deleting"
+      dangerous
+      @confirm="confirmDelete"
+      @cancel="deleteTarget = null"
+      @close="deleteTarget = null"
+    />
+  </div>
+</template>

@@ -1,0 +1,386 @@
+<script setup lang="ts">
+/**
+ * 日程视图：按天列出区间内已经执行的（执行记录）和计划中的（定时任务推算）任务。
+ * 同一天里执行次数很多的任务合并成一行，点开再看每一次；点某一次执行会打开详情抽屉。
+ */
+import { computed, ref, watch } from "vue";
+import { ChevronRight, CircleAlert } from "lucide-vue-next";
+import { i18n } from "@language";
+import type { AutomationRun, AutomationTask } from "@api/automation";
+import { occurrencesBetween, parseExpression } from "@utils/cronSchedule";
+import {
+  RUN_STATUS_ICONS as STATUS_ICONS,
+  clock,
+  dayDate as formatDayDate,
+  dayName as formatDayName,
+  describeRun,
+  type EntryStatus,
+} from "./runText";
+
+const props = defineProps<{
+  tasks: AutomationTask[];
+  runs: AutomationRun[];
+  from: Date;
+  to: Date;
+  now: number;
+  filters: Record<string, string[]>;
+  search: string;
+  /** 详情抽屉里正在看的那次执行，对应的行高亮。 */
+  selectedRunId: string | null;
+}>();
+
+const emit = defineEmits<{ open: [run: AutomationRun] }>();
+
+interface Entry {
+  key: string;
+  at: Date;
+  taskId: string;
+  taskName: string;
+  deleted: boolean;
+  status: EntryStatus;
+  detail: string;
+  run: AutomationRun | null;
+}
+
+interface Row {
+  key: string;
+  /** 合并行的第一次和最后一次时间；单条时两者相同。 */
+  first: Date;
+  last: Date;
+  taskName: string;
+  deleted: boolean;
+  status: EntryStatus;
+  detail: string;
+  entries: Entry[];
+}
+
+interface DayGroup {
+  key: string;
+  date: Date;
+  rows: Row[];
+  /** 「现在」分隔线插在第几行之前（仅今天）。 */
+  nowIndex: number | null;
+  hasFailure: boolean;
+}
+
+const MERGE_THRESHOLD = 6;
+
+const entries = computed<Entry[]>(() => {
+  const list: Entry[] = props.runs.map((run) => ({
+    key: run.id,
+    at: new Date(run.started_at),
+    taskId: run.task_id,
+    taskName: run.task_name,
+    deleted: run.task_deleted,
+    status: run.status,
+    detail: describeRun(run),
+    run,
+  }));
+
+  const futureFrom = new Date(Math.max(props.from.getTime(), props.now));
+  if (futureFrom < props.to) {
+    for (const task of props.tasks) {
+      if (!task.enabled || task.trigger.kind !== "schedule") continue;
+      const form = parseExpression(task.trigger.cron_expression);
+      for (const at of occurrencesBetween(form, futureFrom, props.to, 500)) {
+        list.push({
+          key: `${task.id}@${at.getTime()}`,
+          at,
+          taskId: task.id,
+          taskName: task.name,
+          deleted: false,
+          status: "planned",
+          detail: "",
+          run: null,
+        });
+      }
+    }
+  }
+  return list;
+});
+
+const triggerOf = (entry: Entry): string => {
+  if (!entry.run) return "schedule";
+  if (entry.run.trigger.kind === "event") return entry.run.trigger.event ?? "event";
+  return entry.run.trigger.kind;
+};
+
+const filtered = computed(() => {
+  const tasks = props.filters.tasks ?? [];
+  const results = props.filters.results ?? [];
+  const triggers = props.filters.triggers ?? [];
+  const query = props.search.trim().toLowerCase();
+  return entries.value
+    .filter((entry) => tasks.length === 0 || tasks.includes(entry.taskId))
+    .filter((entry) => results.length === 0 || results.includes(entry.status))
+    .filter((entry) => triggers.length === 0 || triggers.includes(triggerOf(entry)))
+    .filter((entry) => {
+      if (!query) return true;
+      const haystack = [
+        entry.taskName,
+        entry.detail,
+        ...Object.values(entry.run?.trigger.variables ?? {}),
+      ]
+        .join(" ")
+        .toLowerCase();
+      return haystack.includes(query);
+    })
+    .toSorted((a, b) => a.at.getTime() - b.at.getTime());
+});
+
+function dayKey(date: Date): string {
+  return `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}`;
+}
+
+function worst(statuses: EntryStatus[]): EntryStatus {
+  for (const status of [
+    "failed",
+    "interrupted",
+    "missed",
+    "succeeded_with_skips",
+    "running",
+  ] as const) {
+    if (statuses.includes(status)) return status;
+  }
+  return statuses.every((status) => status === "planned") ? "planned" : "succeeded";
+}
+
+const groups = computed<DayGroup[]>(() => {
+  const byDay = new Map<string, Entry[]>();
+  for (const entry of filtered.value) {
+    const key = dayKey(entry.at);
+    byDay.set(key, [...(byDay.get(key) ?? []), entry]);
+  }
+  const today = dayKey(new Date(props.now));
+  const todayInRange = props.from.getTime() <= props.now && props.now < props.to.getTime();
+  if (todayInRange && !byDay.has(today)) byDay.set(today, []);
+
+  return [...byDay.entries()]
+    .map(([key, dayEntries]) => {
+      // 同一天同一任务次数太多时合并
+      const byTask = new Map<string, Entry[]>();
+      for (const entry of dayEntries) {
+        byTask.set(entry.taskId, [...(byTask.get(entry.taskId) ?? []), entry]);
+      }
+      const rows: Row[] = [];
+      for (const [taskId, taskEntries] of byTask) {
+        if (taskEntries.length > MERGE_THRESHOLD) {
+          rows.push({
+            key: `${key}:${taskId}`,
+            first: taskEntries[0].at,
+            last: taskEntries[taskEntries.length - 1].at,
+            taskName: taskEntries[0].taskName,
+            deleted: taskEntries[0].deleted,
+            status: worst(taskEntries.map((entry) => entry.status)),
+            detail: "",
+            entries: taskEntries,
+          });
+        } else {
+          for (const entry of taskEntries) {
+            rows.push({
+              key: entry.key,
+              first: entry.at,
+              last: entry.at,
+              taskName: entry.taskName,
+              deleted: entry.deleted,
+              status: entry.status,
+              detail: entry.detail,
+              entries: [entry],
+            });
+          }
+        }
+      }
+      rows.sort((a, b) => a.first.getTime() - b.first.getTime());
+      const date = rows[0]?.first ?? new Date(props.now);
+      const nowIndex =
+        key === today ? rows.findIndex((row) => row.first.getTime() > props.now) : null;
+      return {
+        key,
+        date,
+        rows,
+        nowIndex: nowIndex === null ? null : nowIndex < 0 ? rows.length : nowIndex,
+        hasFailure: rows.some((row) => row.status === "failed" || row.status === "missed"),
+      };
+    })
+    .toSorted((a, b) => a.date.getTime() - b.date.getTime());
+});
+
+// ---- 展开与折叠 ----
+const rangeDays = computed(() =>
+  Math.round((props.to.getTime() - props.from.getTime()) / 86_400_000),
+);
+const collapsedDays = ref(new Set<string>());
+const expandedRows = ref(new Set<string>());
+
+watch(
+  () => [props.from.getTime(), props.to.getTime()],
+  () => {
+    expandedRows.value = new Set();
+    const today = dayKey(new Date(props.now));
+    collapsedDays.value = new Set(
+      rangeDays.value > 4
+        ? groups.value.map((group) => group.key).filter((key) => key !== today)
+        : [],
+    );
+  },
+  { immediate: true },
+);
+
+function toggleDay(key: string) {
+  const next = new Set(collapsedDays.value);
+  if (next.has(key)) next.delete(key);
+  else next.add(key);
+  collapsedDays.value = next;
+}
+
+function toggleRow(key: string) {
+  const next = new Set(expandedRows.value);
+  if (next.has(key)) next.delete(key);
+  else next.add(key);
+  expandedRows.value = next;
+}
+
+/** 合并行点开列出每一次；单次执行点开详情抽屉；计划中的不能点。 */
+function rowAction(row: Row): "expand" | "open" | null {
+  if (row.entries.length > 1) return "expand";
+  return row.entries[0].run ? "open" : null;
+}
+
+function onRowClick(row: Row) {
+  const action = rowAction(row);
+  if (action === "expand") toggleRow(row.key);
+  else if (action === "open" && row.entries[0].run) emit("open", row.entries[0].run);
+}
+
+function isSelected(row: Row): boolean {
+  return row.entries.length === 1 && row.entries[0].run?.id === props.selectedRunId;
+}
+
+// ---- 文本 ----
+function dayName(date: Date): string {
+  return formatDayName(date, props.now);
+}
+
+function dayDate(date: Date): string {
+  return formatDayDate(date, props.now);
+}
+
+function nowLabel(): string {
+  return i18n.t("automation.now_line", { time: clock(new Date(props.now)) });
+}
+
+function statusLabel(status: EntryStatus): string {
+  return i18n.t(`automation.status_${status}`);
+}
+</script>
+
+<template>
+  <div class="auto-timeline">
+    <p v-if="groups.length === 0" class="auto-timeline-empty">
+      {{ i18n.t("automation.timeline_empty") }}
+    </p>
+
+    <section v-for="group in groups" :key="group.key" class="auto-day">
+      <button
+        type="button"
+        class="auto-day-header"
+        :aria-expanded="!collapsedDays.has(group.key)"
+        @click="toggleDay(group.key)"
+      >
+        <ChevronRight
+          :size="14"
+          class="auto-day-chevron"
+          :class="{ 'is-open': !collapsedDays.has(group.key) }"
+        />
+        <span class="auto-day-name">{{ dayName(group.date) }}</span>
+        <span class="auto-day-date">{{ dayDate(group.date) }}</span>
+        <CircleAlert
+          v-if="group.hasFailure"
+          :size="14"
+          class="auto-day-alert"
+          :aria-label="i18n.t('automation.day_has_failure')"
+        />
+      </button>
+
+      <ol v-if="!collapsedDays.has(group.key)" class="auto-rows">
+        <li v-if="group.rows.length === 0 && group.nowIndex === null" class="auto-timeline-empty">
+          {{ i18n.t("automation.day_empty") }}
+        </li>
+        <template v-for="(row, index) in group.rows" :key="row.key">
+          <li v-if="group.nowIndex === index" class="auto-now-line" role="separator">
+            <span>{{ nowLabel() }}</span>
+          </li>
+          <li class="auto-row-item">
+            <component
+              :is="rowAction(row) ? 'button' : 'div'"
+              :type="rowAction(row) ? 'button' : undefined"
+              class="auto-row"
+              :class="[
+                `is-${row.status}`,
+                { 'is-expandable': rowAction(row), 'is-selected': isSelected(row) },
+              ]"
+              :aria-expanded="rowAction(row) === 'expand' ? expandedRows.has(row.key) : undefined"
+              @click="onRowClick(row)"
+            >
+              <span class="auto-row-time">
+                {{ clock(row.first)
+                }}<template v-if="row.entries.length > 1"> – {{ clock(row.last) }}</template>
+              </span>
+              <cmz-tooltip :content="statusLabel(row.status)">
+                <component
+                  :is="STATUS_ICONS[row.status]"
+                  :size="15"
+                  class="auto-row-status"
+                  :class="{ 'auto-spin': row.status === 'running' }"
+                />
+              </cmz-tooltip>
+              <span class="auto-row-name">
+                {{ row.taskName }}
+                <span v-if="row.entries.length > 1" class="auto-row-count">{{
+                  i18n.t("automation.row_times", { n: row.entries.length })
+                }}</span>
+                <span v-if="row.deleted" class="auto-tag">{{
+                  i18n.t("automation.task_deleted")
+                }}</span>
+              </span>
+              <span class="auto-row-detail">{{ row.detail }}</span>
+              <ChevronRight
+                v-if="rowAction(row) === 'expand'"
+                :size="14"
+                class="auto-row-chevron"
+                :class="{ 'is-open': expandedRows.has(row.key) }"
+              />
+            </component>
+
+            <!-- 合并行展开：列出每一次，点某一次打开详情 -->
+            <ol v-if="row.entries.length > 1 && expandedRows.has(row.key)" class="auto-subrows">
+              <li v-for="entry in row.entries" :key="entry.key">
+                <component
+                  :is="entry.run ? 'button' : 'div'"
+                  :type="entry.run ? 'button' : undefined"
+                  class="auto-subrow"
+                  :class="[
+                    `is-${entry.status}`,
+                    { 'is-selected': entry.run && entry.run.id === selectedRunId },
+                  ]"
+                  @click="entry.run && emit('open', entry.run)"
+                >
+                  <span class="auto-row-time">{{ clock(entry.at) }}</span>
+                  <component :is="STATUS_ICONS[entry.status]" :size="14" class="auto-row-status" />
+                  <span class="auto-row-detail">{{ entry.detail }}</span>
+                </component>
+              </li>
+            </ol>
+          </li>
+        </template>
+        <li
+          v-if="group.nowIndex !== null && group.nowIndex === group.rows.length"
+          class="auto-now-line"
+          role="separator"
+        >
+          <span>{{ nowLabel() }}</span>
+        </li>
+      </ol>
+    </section>
+  </div>
+</template>

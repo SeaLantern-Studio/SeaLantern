@@ -119,11 +119,11 @@ const staticNavItems: NavItem[] = [
     group: "server",
   },
   {
-    name: "schedule",
-    path: "/schedule",
+    name: "automation",
+    path: "/automation",
     icon: "clock",
-    labelKey: "common.cron_tasks",
-    label: i18n.t("common.cron_tasks"),
+    labelKey: "common.automation",
+    label: i18n.t("common.automation"),
     group: "server",
   },
   {
