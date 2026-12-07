@@ -11,6 +11,7 @@ import { i18n } from "@language";
 import { useServerStore } from "@stores/serverStore";
 import { automationApi, type AutomationNotice } from "@api/automation";
 import { skippedTrigger } from "./automationText";
+import { errorText } from "./runText";
 
 /** 标题说明发生了什么，正文写哪个服务器上的哪个任务、因为什么。 */
 export function noticeText(notice: AutomationNotice, serverName: string) {
@@ -18,7 +19,7 @@ export function noticeText(notice: AutomationNotice, serverName: string) {
   if (notice.kind === "failed") {
     return {
       title: i18n.t("automation.notice_failed_title"),
-      body: i18n.t("automation.notice_failed_body", { ...base, reason: notice.error }),
+      body: i18n.t("automation.notice_failed_body", { ...base, reason: errorText(notice.error) }),
     };
   }
   const trigger = skippedTrigger(notice.skip);

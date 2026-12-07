@@ -1,0 +1,114 @@
+//! 服务器自动任务服务端口。
+
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use sealantern_contract::AutomationServiceError;
+use sealantern_contract::automation::{
+    AutomationRun, AutomationRunPage, AutomationTask, AutomationTaskDraft, RunNowOutcome,
+    SkippedTrigger, SkippedTriggerPage,
+};
+
+/// 要移出队列的排队执行。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DequeueTarget {
+    All,
+    Runs(Vec<String>),
+}
+
+/// 自动任务宿主能力端口。
+///
+/// 规则（正在执行不能删除、停用时移出排队、单次任务过期不能启用等）都在实现方校验，
+/// 前端的禁用和提示只是操作引导。记录查询都带 `server_id`：记录存在各服务器自己的
+/// 数据库里，任务删除后只能靠它找到记录。
+#[async_trait]
+pub trait AutomationService: Send + Sync {
+    async fn list(&self, server_id: &str) -> Result<Vec<AutomationTask>, AutomationServiceError>;
+
+    async fn get(&self, task_id: &str) -> Result<Option<AutomationTask>, AutomationServiceError>;
+
+    async fn create(
+        &self,
+        draft: AutomationTaskDraft,
+    ) -> Result<AutomationTask, AutomationServiceError>;
+
+    /// 修改任务。正在执行的那次按修改前的设置执行完，排队的和之后的按新设置；
+    /// 改为停用时排队的移出。
+    async fn update(
+        &self,
+        task_id: &str,
+        draft: AutomationTaskDraft,
+    ) -> Result<AutomationTask, AutomationServiceError>;
+
+    /// 删除任务，记录保留。正在执行（包括还有排队）时拒绝。
+    async fn delete(&self, task_id: &str) -> Result<(), AutomationServiceError>;
+
+    /// 启用或停用。停用时正在执行的那次执行完，排队的移出；重新启用时执行次数重新计。
+    async fn set_enabled(
+        &self,
+        task_id: &str,
+        enabled: bool,
+    ) -> Result<AutomationTask, AutomationServiceError>;
+
+    /// 立即执行；正在执行时加入队列。
+    async fn run_now(&self, task_id: &str) -> Result<RunNowOutcome, AutomationServiceError>;
+
+    /// 取消正在执行的这一次，队列里的下一次接着开始。
+    async fn cancel(&self, task_id: &str) -> Result<(), AutomationServiceError>;
+
+    /// 正在执行的一次和排队中的几次，按执行顺序。
+    async fn active_runs(
+        &self,
+        task_id: &str,
+    ) -> Result<Vec<AutomationRun>, AutomationServiceError>;
+
+    /// 把排队中的执行移出队列，它们没开始过，不留记录。
+    async fn dequeue(
+        &self,
+        task_id: &str,
+        target: DequeueTarget,
+    ) -> Result<(), AutomationServiceError>;
+
+    /// 看过“未执行”列表后，把卡片上的未执行次数清零。
+    async fn mark_skipped_seen(&self, task_id: &str) -> Result<(), AutomationServiceError>;
+
+    /// 某服务器在时间区间内开始的执行（包括已删除任务的和排队中的）。
+    async fn runs(
+        &self,
+        server_id: &str,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+    ) -> Result<Vec<AutomationRun>, AutomationServiceError>;
+
+    /// 某个任务的执行记录，从新到旧分页；`before` 是上一页最后一条的开始时间。
+    async fn task_runs(
+        &self,
+        server_id: &str,
+        task_id: &str,
+        before: Option<DateTime<Utc>>,
+        limit: u32,
+    ) -> Result<AutomationRunPage, AutomationServiceError>;
+
+    /// 按编号取一次执行（包括已删除任务的）。
+    async fn get_run(
+        &self,
+        server_id: &str,
+        run_id: &str,
+    ) -> Result<Option<AutomationRun>, AutomationServiceError>;
+
+    /// 某个任务没执行的触发，从新到旧分页。
+    async fn skipped_triggers(
+        &self,
+        server_id: &str,
+        task_id: &str,
+        before: Option<DateTime<Utc>>,
+        limit: u32,
+    ) -> Result<SkippedTriggerPage, AutomationServiceError>;
+
+    /// 某服务器在时间区间内没执行的触发（包括已删除任务的），日程用。
+    async fn skipped_between(
+        &self,
+        server_id: &str,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+    ) -> Result<Vec<SkippedTrigger>, AutomationServiceError>;
+}

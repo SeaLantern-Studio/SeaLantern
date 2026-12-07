@@ -223,6 +223,7 @@ impl CoreSettingsService {
             build_general_group(),
             build_server_defaults_group(),
             build_console_group(),
+            build_automation_group(),
             build_appearance_group(),
             build_window_group(),
             build_developer_group(),
@@ -534,6 +535,25 @@ fn build_server_defaults_group() -> SettingsGroupInfo {
                 options: vec![],
             },
         ],
+    }
+}
+
+/// 构建自动任务设置分组。
+fn build_automation_group() -> SettingsGroupInfo {
+    SettingsGroupInfo {
+        id: "Automation".to_string(),
+        display_name: "settings.group_automation".to_string(),
+        description: "settings.group_automation_desc".to_string(),
+        entries: vec![SettingsEntry {
+            id: "automation_skip_keep".to_string(),
+            display_name: "settings.automation_skip_keep".to_string(),
+            description: "settings.automation_skip_keep_desc".to_string(),
+            entry_type: SettingsEntryType::Integer,
+            required: false,
+            has_value: true,
+            default_value: Some("500".to_string()),
+            options: vec![],
+        }],
     }
 }
 

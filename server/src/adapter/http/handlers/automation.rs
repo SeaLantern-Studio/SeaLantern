@@ -1,0 +1,208 @@
+//! 服务器自动任务 REST handler。参数和返回值与 Tauri 命令一致。
+
+use axum::Json;
+use axum::extract::{Path, Query, State};
+use axum::http::StatusCode;
+use chrono::{DateTime, Utc};
+use serde::Deserialize;
+
+use sealantern_application::port::{AutomationService, DequeueTarget};
+use sealantern_contract::automation::{
+    AutomationRun, AutomationRunPage, AutomationTask, AutomationTaskDraft, RunNowOutcome,
+    SkippedTrigger, SkippedTriggerPage,
+};
+
+use super::super::error::HttpError;
+use super::super::state::AppState;
+
+type Result<T> = std::result::Result<T, HttpError>;
+
+/// 启停请求体。
+#[derive(Debug, Deserialize)]
+pub struct SetEnabledRequest {
+    pub enabled: bool,
+}
+
+/// 移出队列请求体；`run_ids` 为空时全部移出。
+#[derive(Debug, Deserialize)]
+pub struct DequeueRequest {
+    #[serde(default)]
+    pub run_ids: Option<Vec<String>>,
+}
+
+/// 时间区间查询。
+#[derive(Debug, Deserialize)]
+pub struct RangeQuery {
+    pub from: DateTime<Utc>,
+    pub to: DateTime<Utc>,
+}
+
+/// 分页查询。
+#[derive(Debug, Deserialize)]
+pub struct PageQuery {
+    #[serde(default)]
+    pub before: Option<DateTime<Utc>>,
+    pub limit: u32,
+}
+
+/// `GET /api/instances/{server_id}/automation-tasks`
+pub async fn automation_tasks(
+    State(state): State<AppState>,
+    Path(server_id): Path<String>,
+) -> Result<Json<Vec<AutomationTask>>> {
+    Ok(Json(state.automation().list(&server_id).await?))
+}
+
+/// `GET /api/automation-tasks/{id}`
+pub async fn automation_task(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<Option<AutomationTask>>> {
+    Ok(Json(state.automation().get(&id).await?))
+}
+
+/// `POST /api/automation-tasks`
+pub async fn create_automation_task(
+    State(state): State<AppState>,
+    Json(draft): Json<AutomationTaskDraft>,
+) -> Result<(StatusCode, Json<AutomationTask>)> {
+    Ok((StatusCode::CREATED, Json(state.automation().create(draft).await?)))
+}
+
+/// `PUT /api/automation-tasks/{id}`
+pub async fn update_automation_task(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(draft): Json<AutomationTaskDraft>,
+) -> Result<Json<AutomationTask>> {
+    Ok(Json(state.automation().update(&id, draft).await?))
+}
+
+/// `DELETE /api/automation-tasks/{id}`
+pub async fn delete_automation_task(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<StatusCode> {
+    state.automation().delete(&id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `PUT /api/automation-tasks/{id}/enabled`
+pub async fn set_automation_task_enabled(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(request): Json<SetEnabledRequest>,
+) -> Result<Json<AutomationTask>> {
+    Ok(Json(state.automation().set_enabled(&id, request.enabled).await?))
+}
+
+/// `POST /api/automation-tasks/{id}/run`
+pub async fn run_automation_task(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<RunNowOutcome>> {
+    Ok(Json(state.automation().run_now(&id).await?))
+}
+
+/// `POST /api/automation-tasks/{id}/cancel`
+pub async fn cancel_automation_run(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<StatusCode> {
+    state.automation().cancel(&id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `GET /api/automation-tasks/{id}/active-runs`
+pub async fn automation_active_runs(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<Vec<AutomationRun>>> {
+    Ok(Json(state.automation().active_runs(&id).await?))
+}
+
+/// `POST /api/automation-tasks/{id}/dequeue`
+pub async fn dequeue_automation_runs(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(request): Json<DequeueRequest>,
+) -> Result<StatusCode> {
+    let target = request
+        .run_ids
+        .map_or(DequeueTarget::All, DequeueTarget::Runs);
+    state.automation().dequeue(&id, target).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `POST /api/automation-tasks/{id}/skipped-seen`
+pub async fn mark_automation_skipped_seen(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<StatusCode> {
+    state.automation().mark_skipped_seen(&id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `GET /api/instances/{server_id}/automation-runs?from=&to=`
+pub async fn automation_runs(
+    State(state): State<AppState>,
+    Path(server_id): Path<String>,
+    Query(range): Query<RangeQuery>,
+) -> Result<Json<Vec<AutomationRun>>> {
+    Ok(Json(
+        state
+            .automation()
+            .runs(&server_id, range.from, range.to)
+            .await?,
+    ))
+}
+
+/// `GET /api/instances/{server_id}/automation-runs/{run_id}`
+pub async fn automation_run(
+    State(state): State<AppState>,
+    Path((server_id, run_id)): Path<(String, String)>,
+) -> Result<Json<Option<AutomationRun>>> {
+    Ok(Json(state.automation().get_run(&server_id, &run_id).await?))
+}
+
+/// `GET /api/instances/{server_id}/automation-tasks/{task_id}/runs?before=&limit=`
+pub async fn automation_task_runs(
+    State(state): State<AppState>,
+    Path((server_id, task_id)): Path<(String, String)>,
+    Query(page): Query<PageQuery>,
+) -> Result<Json<AutomationRunPage>> {
+    Ok(Json(
+        state
+            .automation()
+            .task_runs(&server_id, &task_id, page.before, page.limit)
+            .await?,
+    ))
+}
+
+/// `GET /api/instances/{server_id}/automation-tasks/{task_id}/skipped?before=&limit=`
+pub async fn automation_skipped(
+    State(state): State<AppState>,
+    Path((server_id, task_id)): Path<(String, String)>,
+    Query(page): Query<PageQuery>,
+) -> Result<Json<SkippedTriggerPage>> {
+    Ok(Json(
+        state
+            .automation()
+            .skipped_triggers(&server_id, &task_id, page.before, page.limit)
+            .await?,
+    ))
+}
+
+/// `GET /api/instances/{server_id}/automation-skipped?from=&to=`
+pub async fn automation_skipped_between(
+    State(state): State<AppState>,
+    Path(server_id): Path<String>,
+    Query(range): Query<RangeQuery>,
+) -> Result<Json<Vec<SkippedTrigger>>> {
+    Ok(Json(
+        state
+            .automation()
+            .skipped_between(&server_id, range.from, range.to)
+            .await?,
+    ))
+}

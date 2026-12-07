@@ -20,7 +20,7 @@ serde_yaml = "0.9"
 zip = { version = "2.0", default-features = false, features = ["deflate"] }
 async-trait = "0.1"
 chrono = { version = "0.4", features = ["serde"] }
-cron = "0.12"
+cron = "0.17"
 tokio = { version = "1", features = [
     "rt",
     "rt-multi-thread",

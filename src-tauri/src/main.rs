@@ -12,16 +12,19 @@ use sealantern_application::port::SettingsService;
 use sealantern_application::services::AppServices;
 use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 
+use adapter::tauri::commands::automation::{
+    cancel_automation_run, create_automation_task, delete_automation_task, dequeue_automation_runs,
+    get_automation_run, get_automation_task, list_automation_active_runs, list_automation_runs,
+    list_automation_skipped, list_automation_skipped_between, list_automation_task_runs,
+    list_automation_tasks, mark_automation_skipped_seen, run_automation_task,
+    set_automation_task_enabled, update_automation_task,
+};
 use adapter::tauri::commands::backup::{
     create_backup, delete_backup, get_backup_dir, get_backup_list, get_backup_settings,
     restore_backup, update_backup_settings,
 };
 use adapter::tauri::commands::catalog::{catalog_details, catalog_server_types, catalog_versions};
 use adapter::tauri::commands::console::get_server_logs;
-use adapter::tauri::commands::cron::{
-    create_cron_task, delete_cron_task, list_cron_tasks, run_cron_task, set_cron_task_enabled,
-    update_cron_task,
-};
 use adapter::tauri::commands::download::{download_cancel, download_create, download_query};
 use adapter::tauri::commands::instance::{
     create_instance, delete_instance, discover_instances, get_instance, ignore_instance_dir,
@@ -254,12 +257,22 @@ fn main() {
             read_sl_config,
             write_sl_config,
             //服务器定时任务契约命令
-            create_cron_task,
-            delete_cron_task,
-            list_cron_tasks,
-            run_cron_task,
-            set_cron_task_enabled,
-            update_cron_task,
+            list_automation_tasks,
+            get_automation_task,
+            create_automation_task,
+            update_automation_task,
+            delete_automation_task,
+            set_automation_task_enabled,
+            run_automation_task,
+            cancel_automation_run,
+            list_automation_active_runs,
+            dequeue_automation_runs,
+            mark_automation_skipped_seen,
+            list_automation_runs,
+            list_automation_task_runs,
+            get_automation_run,
+            list_automation_skipped,
+            list_automation_skipped_between,
             //服务器类型目录契约命令
             catalog_details,
             catalog_server_types,
@@ -420,6 +433,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         return Err(error);
     }
 
+    adapter::tauri::events::automation::forward(app_handle.clone(), &services);
     app.manage(services);
 
     let handle_for_server_log = app_handle.clone();
@@ -456,12 +470,22 @@ fn shutdown_services(services: &AppServices) {
 #[cfg(test)]
 mod tests {
     const SNAKE_CASE_SERVICE_COMMANDS: &[&str] = &[
-        "create_cron_task",
-        "delete_cron_task",
-        "list_cron_tasks",
-        "run_cron_task",
-        "set_cron_task_enabled",
-        "update_cron_task",
+        "list_automation_tasks",
+        "get_automation_task",
+        "create_automation_task",
+        "update_automation_task",
+        "delete_automation_task",
+        "set_automation_task_enabled",
+        "run_automation_task",
+        "cancel_automation_run",
+        "list_automation_active_runs",
+        "dequeue_automation_runs",
+        "mark_automation_skipped_seen",
+        "list_automation_runs",
+        "list_automation_task_runs",
+        "get_automation_run",
+        "list_automation_skipped",
+        "list_automation_skipped_between",
         "get_default_run_path",
         "get_server_resource_usage",
         "get_system_snapshot",

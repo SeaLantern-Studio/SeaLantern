@@ -91,13 +91,35 @@ pub fn build_router(services: AppServices, assets: FrontendAssets<'static>) -> R
         .route("/system/temp-download-dir", get(handlers::temp_download_dir))
         .route("/system/servers/{instance_id}/usage", get(handlers::server_resource_usage));
 
-    let cron_routes = Router::new()
-        .route("/cron-tasks", get(handlers::list_cron_tasks))
-        .route("/cron-tasks", post(handlers::create_cron_task))
-        .route("/cron-tasks/{id}", put(handlers::update_cron_task))
-        .route("/cron-tasks/{id}", delete(handlers::delete_cron_task))
-        .route("/cron-tasks/{id}/enabled", put(handlers::set_cron_task_enabled))
-        .route("/cron-tasks/{id}/run", post(handlers::run_cron_task));
+    let automation_routes = Router::new()
+        .route("/instances/{server_id}/automation-tasks", get(handlers::automation_tasks))
+        .route("/automation-tasks", post(handlers::create_automation_task))
+        .route("/automation-tasks/{id}", get(handlers::automation_task))
+        .route("/automation-tasks/{id}", put(handlers::update_automation_task))
+        .route("/automation-tasks/{id}", delete(handlers::delete_automation_task))
+        .route("/automation-tasks/{id}/enabled", put(handlers::set_automation_task_enabled))
+        .route("/automation-tasks/{id}/run", post(handlers::run_automation_task))
+        .route("/automation-tasks/{id}/cancel", post(handlers::cancel_automation_run))
+        .route("/automation-tasks/{id}/active-runs", get(handlers::automation_active_runs))
+        .route("/automation-tasks/{id}/dequeue", post(handlers::dequeue_automation_runs))
+        .route(
+            "/automation-tasks/{id}/skipped-seen",
+            post(handlers::mark_automation_skipped_seen),
+        )
+        .route("/instances/{server_id}/automation-runs", get(handlers::automation_runs))
+        .route("/instances/{server_id}/automation-runs/{run_id}", get(handlers::automation_run))
+        .route(
+            "/instances/{server_id}/automation-tasks/{task_id}/runs",
+            get(handlers::automation_task_runs),
+        )
+        .route(
+            "/instances/{server_id}/automation-tasks/{task_id}/skipped",
+            get(handlers::automation_skipped),
+        )
+        .route(
+            "/instances/{server_id}/automation-skipped",
+            get(handlers::automation_skipped_between),
+        );
 
     let update_routes = Router::new().route("/update", get(handlers::check_update));
 
@@ -115,7 +137,7 @@ pub fn build_router(services: AppServices, assets: FrontendAssets<'static>) -> R
         .nest(API_PREFIX, provisioning_routes)
         .nest(API_PREFIX, settings_routes)
         .nest(API_PREFIX, system_routes)
-        .nest(API_PREFIX, cron_routes)
+        .nest(API_PREFIX, automation_routes)
         .nest(API_PREFIX, update_routes)
         .nest(API_PREFIX, download_routes)
         .merge(plugin_rpc_routes)

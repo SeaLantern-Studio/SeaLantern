@@ -31,39 +31,42 @@ impl std::fmt::Display for PlayerLookupError {
 
 impl std::error::Error for PlayerLookupError {}
 
-/// 服务器定时任务操作失败的契约错误类别。
+/// 自动任务操作失败的契约错误类别。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
-pub enum CronTaskServiceError {
-    /// 指定的任务不存在。
+pub enum AutomationServiceError {
+    /// 指定的任务或执行记录不存在。
     TaskNotFound,
-    /// 任务配置或标识不合法。
+    /// 指定的服务器不存在或不受信任。
+    ServerNotFound,
+    /// 任务内容不合法。
     InvalidInput,
-    /// JSON 持久化读写失败。
+    /// 任务正在执行（包括还有排队），不能删除。
+    TaskRunning,
+    /// 单次任务的时间已经过了，不能启用。
+    OncePassed,
+    /// 读写任务定义或执行记录失败。
     StorageFailed,
-    /// 任务对应的服务器动作执行失败。
-    ExecutionFailed,
     /// 未分类的内部操作失败。
     OperationFailed,
-    /// 该能力尚未实现。
-    Unsupported,
 }
 
-impl std::fmt::Display for CronTaskServiceError {
+impl std::fmt::Display for AutomationServiceError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let message = match self {
-            Self::TaskNotFound => "cron task not found",
-            Self::InvalidInput => "invalid cron task input",
-            Self::StorageFailed => "cron task storage failed",
-            Self::ExecutionFailed => "cron task execution failed",
-            Self::OperationFailed => "cron task operation failed",
-            Self::Unsupported => "operation not supported",
+            Self::TaskNotFound => "automation task not found",
+            Self::ServerNotFound => "server not found",
+            Self::InvalidInput => "invalid automation task",
+            Self::TaskRunning => "automation task is running",
+            Self::OncePassed => "one-time schedule is in the past",
+            Self::StorageFailed => "automation storage failed",
+            Self::OperationFailed => "automation operation failed",
         };
         formatter.write_str(message)
     }
 }
 
-impl std::error::Error for CronTaskServiceError {}
+impl std::error::Error for AutomationServiceError {}
 
 /// 实例管理操作失败的契约错误类别。
 ///
@@ -724,7 +727,7 @@ mod tests {
     #[test]
     fn public_service_errors_serialize_as_snake_case() {
         let cases = [
-            (serde_json::to_string(&CronTaskServiceError::TaskNotFound), "\"task_not_found\""),
+            (serde_json::to_string(&AutomationServiceError::TaskRunning), "\"task_running\""),
             (serde_json::to_string(&InstanceServiceError::InvalidInput), "\"invalid_input\""),
             (serde_json::to_string(&ServerServiceError::InvalidState), "\"invalid_state\""),
             (
