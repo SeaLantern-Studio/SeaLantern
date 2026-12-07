@@ -214,24 +214,42 @@ const visibleTasks = computed(() => {
       ];
       return texts.join("\n").toLowerCase().includes(query);
     })
-    .toSorted((a, b) => {
-      if (a.enabled !== b.enabled) return a.enabled ? -1 : 1;
-      const left = a.next_run_at ? Date.parse(a.next_run_at) : Number.POSITIVE_INFINITY;
-      const right = b.next_run_at ? Date.parse(b.next_run_at) : Number.POSITIVE_INFINITY;
-      return left - right;
-    });
+    .toSorted(
+      (a, b) =>
+        (order.value.get(a.id) ?? Number.POSITIVE_INFINITY) -
+          (order.value.get(b.id) ?? Number.POSITIVE_INFINITY) || compareTasks(a, b),
+    );
 });
+
+/** 启用的在前，按下次执行时间排。 */
+function compareTasks(a: AutomationTask, b: AutomationTask): number {
+  if (a.enabled !== b.enabled) return a.enabled ? -1 : 1;
+  const left = a.next_run_at ? Date.parse(a.next_run_at) : Number.POSITIVE_INFINITY;
+  const right = b.next_run_at ? Date.parse(b.next_run_at) : Number.POSITIVE_INFINITY;
+  return left - right;
+}
+
+/**
+ * 列表顺序只在完整加载时排一次（进入页面、切换服务器、从编辑页回来）。
+ * 开关、立即执行和后台刷新都不挪动卡片，免得刚操作的那张卡片从鼠标下跑掉。
+ */
+const order = ref(new Map<string, number>());
+
+function resort() {
+  order.value = new Map(tasks.value.toSorted(compareTasks).map((task, index) => [task.id, index]));
+}
 
 const bounds = computed(() => rangeBounds(range.value, new Date(now.value)));
 
 // ---------------------------------------------------------------- 数据
 
-async function loadTasks(silent = false) {
+async function loadTasks(silent = false, reorder = !silent) {
   if (!serverId.value) return;
   if (!silent) loading.value = true;
   try {
     tasks.value = await automationApi.list(serverId.value);
     now.value = Date.now();
+    if (reorder) resort();
   } catch (error) {
     if (!silent) toast.error(`${i18n.t("automation.load_failed")}：${String(error)}`);
   } finally {
@@ -326,7 +344,7 @@ async function applyHighlight() {
   if (typeof id !== "string") return;
   router.replace({ name: "automation" });
   tab.value = "tasks";
-  await loadTasks(true);
+  await loadTasks(true, true);
   highlightId.value = id;
   await nextTick();
   document
@@ -368,7 +386,7 @@ onMounted(async () => {
 
 onActivated(() => {
   if (loaded.value) {
-    loadTasks(true);
+    loadTasks(true, true);
     loadRuns();
     applyHighlight();
   }

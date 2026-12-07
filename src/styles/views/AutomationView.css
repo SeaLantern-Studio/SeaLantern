@@ -783,6 +783,8 @@
   border: 1px solid var(--sl-border);
   border-radius: var(--sl-radius-full);
   font-size: var(--sl-font-size-xs);
+  /* 写死行高：可点的标签是 button，不继承行高，会比旁边的矮一截 */
+  line-height: 1.6;
   color: var(--sl-text-primary);
   white-space: nowrap;
 }
@@ -867,7 +869,9 @@ button.auto-chip.is-clickable:hover {
   gap: 2px;
 }
 
-.auto-danger-btn:hover {
+/* 删除类按钮悬停用红色；库的幽灵按钮悬停规则特异性较高，这里要叠满类名才压得过 */
+.cmz-button.cmz-button--ghost.auto-danger-btn:hover:not(:disabled) {
+  background-color: var(--sl-error-bg);
   color: var(--sl-error);
 }
 
