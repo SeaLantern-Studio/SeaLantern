@@ -8,7 +8,15 @@ import { CircleAlert, CircleCheck, Loader, SkipForward } from "lucide-vue-next";
 import { i18n } from "@language";
 import type { RunStep } from "@api/automation";
 import { eventLabel } from "./automationText";
-import { fullTime, isSkip, type RunRecord } from "./runText";
+import {
+  actionLabel,
+  errorText,
+  fullTime,
+  isSkip,
+  messageText,
+  stepPathText,
+  type RunRecord,
+} from "./runText";
 
 const props = defineProps<{ record: RunRecord | null }>();
 
@@ -125,7 +133,7 @@ const problem = computed(() => {
   if (!current.error) return null;
   return {
     heading: i18n.t("automation.run_detail_error"),
-    text: current.error,
+    text: errorText(current.error),
     hint: "",
     warning: false,
   };
@@ -201,11 +209,13 @@ function stepIcon(step: RunStep) {
           />
           <div class="auto-run-drawer-step-main">
             <div class="auto-run-drawer-step-line">
-              <span class="auto-run-drawer-step-path">{{ step.path }}</span>
-              <span class="auto-run-drawer-step-label">{{ step.label }}</span>
+              <span class="auto-run-drawer-step-path">{{ stepPathText(step.path) }}</span>
+              <span class="auto-run-drawer-step-label">{{ actionLabel(step.action) }}</span>
               <span class="auto-run-drawer-step-time">{{ stepTime(step.at) }}</span>
             </div>
-            <p v-if="step.message" class="auto-run-drawer-step-message">{{ step.message }}</p>
+            <p v-if="step.message" class="auto-run-drawer-step-message">
+              {{ messageText(step.message) }}
+            </p>
           </div>
         </li>
       </ol>

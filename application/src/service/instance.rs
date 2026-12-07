@@ -158,7 +158,7 @@ impl CoreInstanceService {
     ///
     /// 同目录冲突按信任状态区分：受信任实例占用、目录存在不可用文档或重复 id 组
     /// 时拒绝；裸目录与未标记/已忽略条目允许接管。接管沿用原文档的 id、别名、
-    /// 时间戳、定时任务与元数据，避免备份/日志等按 id 归属的资产变成孤儿。
+    /// 时间戳与元数据，避免备份/日志等按 id 归属的资产变成孤儿。
     async fn create_inner(&self, spec: InstanceSpec) -> Result<Instance, InstanceError> {
         // 全局互斥：接管分支用 update 覆盖既有文档，没有 create 的存在性检查兜底。
         let _ops = self.instance_ops.lock().await;
@@ -1027,10 +1027,9 @@ fn parse_dir_path(path: &str) -> Result<PathBuf, InstanceError> {
 
 /// 用 `current`（锁内最新文档）的运行期字段覆盖 `target` 的同名字段。
 ///
-/// 定时任务、最近启动时间与元数据快照由运行期写入；接管/回滚时若直接采用扫描
+/// 最近启动时间与元数据快照由运行期写入；接管/回滚时若直接采用扫描
 /// 快照，会把扫描之后发生的这些写入回退掉。
 fn keep_runtime_fields(target: &mut InstanceDocument, current: &mut InstanceDocument) {
-    target.cron = std::mem::take(&mut current.cron);
     target.last_started_at_unix_secs = current.last_started_at_unix_secs;
     target.server_metadata = current.server_metadata.take();
 }
@@ -1157,11 +1156,9 @@ mod tests {
     use sealantern_core::instance::{LocalLaunch, StartupMode};
     use sealantern_core::provisioning::ImportExistingServerRequest;
     use sealantern_feature::config::SettingsManager;
-    use sealantern_feature::config::instance::InstanceCronEntry;
     use sealantern_feature::config::instance::trust_instance;
 
     use sealantern_contract::InstanceServiceError;
-    use sealantern_contract::cron::CronTaskAction;
 
     use super::*;
 
@@ -1247,29 +1244,6 @@ mod tests {
         let created = service.create(spec).await.expect("create");
         assert_eq!(created.directory, dir);
 
-        // 挂一条定时任务：接管不得丢弃按目录归属的任务。
-        {
-            let mut store = DocumentStore::load(DocumentStore::path_for(&dir))
-                .await
-                .expect("load document");
-            store
-                .update(|document| {
-                    document.cron.push(InstanceCronEntry {
-                        id: "nightly".into(),
-                        name: "nightly restart".into(),
-                        cron_expression: "0 4 * * *".into(),
-                        action: CronTaskAction::Restart,
-                        enabled: true,
-                        last_run_at: None,
-                        next_run_at: None,
-                        last_error: None,
-                    });
-                    Ok(true)
-                })
-                .await
-                .expect("append cron task");
-        }
-
         service.delete(&created.id).await.expect("delete");
         assert!(service.list().await.expect("list").is_empty());
 
@@ -1297,13 +1271,6 @@ mod tests {
             .await
             .expect("reload document");
         assert_eq!(store.get().id, created.id);
-        // 逐字段核对：只看数量会漏掉「旧任务被另一个单条任务替换」的情况。
-        let cron = &store.get().cron;
-        assert_eq!(cron.len(), 1, "接管不得丢弃既有定时任务");
-        assert_eq!(cron[0].id, "nightly");
-        assert_eq!(cron[0].name, "nightly restart");
-        assert_eq!(cron[0].cron_expression, "0 4 * * *");
-        assert_eq!(cron[0].action, CronTaskAction::Restart);
 
         // 名单回到一致状态：信任、无 pending、无孤儿。
         let discovery = service.discovery().await.expect("discovery");

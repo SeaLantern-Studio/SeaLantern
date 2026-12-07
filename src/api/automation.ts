@@ -1,11 +1,11 @@
 /**
- * 自动任务的前端数据结构与接口。
+ * 自动任务的前端数据结构与接口，和后端 `sealantern_contract::automation` 一一对应。
  *
- * 这份结构同时是与后端约定的草稿：后端尚未实现，目前接口由
- * `automationMock.ts` 在内存中模拟，界面确定后再按这里的结构改后端。
+ * 给人看的文字不由后端生成：步骤带动作快照，错误带代码和参数，这里按界面语言翻译。
  */
 
-import { automationMock } from "@api/automationMock";
+import { invoke } from "@api/invoke";
+import { isBrowserEnv } from "@api/tauri";
 
 // ---------------------------------------------------------------------------
 // 触发方式
@@ -158,10 +158,25 @@ export interface AutomationTaskDraft {
   settings: AutomationSettings;
 }
 
+/** 后端给出的说明：代码加参数，前端按 `automation.msg_<code>` 翻译。 */
+export interface RunMessage {
+  code: string;
+  params: Record<string, string | number>;
+}
+
+/** 步骤在动作树里的位置，例如 `[3, "on_match", 1]` 是第 3 步“监听到了”分支的第 1 步。 */
+export type StepPathPart = number | "on_match" | "on_timeout";
+
+/** 执行失败的原因；`step` 为空时和具体步骤无关（例如软件退出）。 */
+export interface RunError {
+  step: StepPathPart[] | null;
+  message: RunMessage;
+}
+
 export interface AutomationTask extends AutomationTaskDraft {
   id: string;
   next_run_at: string | null;
-  last_run: { at: string; status: RunStatus; error: string | null } | null;
+  last_run: { at: string; status: RunStatus; error: RunError | null } | null;
   /** 上次查看之后没执行的触发次数，打开“未执行”列表后清零。 */
   skipped_unseen: number;
   /** 自动触发已经执行的次数，用来和 `settings.max_runs` 比较；修改次数或重新启用时清零。 */
@@ -170,19 +185,20 @@ export interface AutomationTask extends AutomationTaskDraft {
   running: {
     step: number;
     total: number;
-    label: string;
+    /** 正在执行的动作。 */
+    action: AutomationAction;
     /** 排在这一次后面等着执行的次数。 */
     queued: number;
   } | null;
 }
 
 export interface RunStep {
-  /** 例如「3 → 监听到了 → 1」。 */
-  path: string;
-  label: string;
+  path: StepPathPart[];
+  /** 执行时的动作（监听动作不带分支内容）。 */
+  action: AutomationAction;
   status: "succeeded" | "skipped" | "failed" | "running";
   at: string;
-  message: string | null;
+  message: RunMessage | null;
 }
 
 export interface AutomationRun {
@@ -205,73 +221,132 @@ export interface AutomationRun {
   started_at: string;
   finished_at: string | null;
   status: RunStatus;
-  error: string | null;
+  error: RunError | null;
   steps: RunStep[];
   /** 记录下来的控制台输出（按段）。 */
   recordings: string[][];
 }
 
+/** 任务的进度或状态变了，页面据此刷新。 */
+export interface AutomationChanged {
+  server_id: string;
+  task_id: string;
+}
+
+/** 订阅后端推送的事件；网页模式还没有推送通道，返回空操作。 */
+function subscribe<T>(event: string, handler: (payload: T) => void): () => void {
+  if (isBrowserEnv()) return () => {};
+  let unlisten: (() => void) | null = null;
+  let disposed = false;
+  void (async () => {
+    const { listen } = await import("@tauri-apps/api/event");
+    const stop = await listen<T>(event, (message) => handler(message.payload));
+    if (disposed) stop();
+    else unlisten = stop;
+  })();
+  return () => {
+    disposed = true;
+    unlisten?.();
+  };
+}
+
 export const automationApi = {
   list(serverId: string): Promise<AutomationTask[]> {
-    return automationMock.list(serverId);
+    return invoke("list_automation_tasks", { server_id: serverId });
   },
   get(id: string): Promise<AutomationTask | null> {
-    return automationMock.get(id);
+    return invoke("get_automation_task", { id });
   },
   create(draft: AutomationTaskDraft): Promise<AutomationTask> {
-    return automationMock.create(draft);
+    return invoke("create_automation_task", { draft });
   },
   update(id: string, draft: AutomationTaskDraft): Promise<AutomationTask> {
-    return automationMock.update(id, draft);
+    return invoke("update_automation_task", { id, draft });
   },
   delete(id: string): Promise<void> {
-    return automationMock.delete(id);
+    return invoke("delete_automation_task", { id });
   },
   setEnabled(id: string, enabled: boolean): Promise<AutomationTask> {
-    return automationMock.setEnabled(id, enabled);
+    return invoke("set_automation_task_enabled", { id, enabled });
   },
-  /** 立即执行；任务正在执行且设置了排队时加入队列。 */
+  /** 立即执行；任务正在执行时加入队列。 */
   run(id: string): Promise<"started" | "queued"> {
-    return automationMock.run(id);
+    return invoke("run_automation_task", { id });
   },
+  /** 取消正在执行的这一次，队列里的下一次接着开始。 */
   cancel(id: string): Promise<void> {
-    return automationMock.cancel(id);
+    return invoke("cancel_automation_run", { id });
   },
   /** 某个任务没执行的触发，从新到旧分页；`before` 传上一页最后一条的时间。 */
-  skippedTriggers(taskId: string, before: string | null, limit = 30): Promise<SkippedTriggerPage> {
-    return automationMock.skippedTriggers(taskId, before, limit);
+  skippedTriggers(
+    serverId: string,
+    taskId: string,
+    before: string | null,
+    limit = 30,
+  ): Promise<SkippedTriggerPage> {
+    return invoke("list_automation_skipped", {
+      server_id: serverId,
+      task_id: taskId,
+      before,
+      limit,
+    });
   },
   /** 某个服务器在一段时间内没执行的触发（包括已删除任务的），日程视图用。 */
   skippedBetween(serverId: string, from: Date, to: Date): Promise<SkippedTrigger[]> {
-    return automationMock.skippedBetween(serverId, from, to);
+    return invoke("list_automation_skipped_between", {
+      server_id: serverId,
+      from: from.toISOString(),
+      to: to.toISOString(),
+    });
   },
   /** 按编号取一次执行（包括已删除任务的），从提醒打开详情时用。 */
-  getRun(runId: string): Promise<AutomationRun | null> {
-    return automationMock.getRun(runId);
+  getRun(serverId: string, runId: string): Promise<AutomationRun | null> {
+    return invoke("get_automation_run", { server_id: serverId, run_id: runId });
   },
   /** 看过“未执行”列表后，把任务卡片上的未执行次数清零。 */
   markSkippedSeen(taskId: string): Promise<void> {
-    return automationMock.markSkippedSeen(taskId);
+    return invoke("mark_automation_skipped_seen", { id: taskId });
   },
   /** 订阅提醒，返回取消订阅的函数。 */
   onNotice(handler: (notice: AutomationNotice) => void): () => void {
-    return automationMock.onNotice(handler);
+    return subscribe("automation-notice", handler);
+  },
+  /** 订阅任务状态变化，返回取消订阅的函数。 */
+  onChanged(handler: (change: AutomationChanged) => void): () => void {
+    return subscribe("automation-changed", handler);
   },
   /** 正在执行和排队中的执行，按执行顺序。 */
   activeRuns(taskId: string): Promise<AutomationRun[]> {
-    return automationMock.activeRuns(taskId);
+    return invoke("list_automation_active_runs", { id: taskId });
   },
   /** 把排队中的执行移出队列，传 "all" 清空整个队列。 */
   dequeue(taskId: string, runIds: string[] | "all"): Promise<void> {
-    return automationMock.dequeue(taskId, runIds);
+    return invoke("dequeue_automation_runs", {
+      id: taskId,
+      run_ids: runIds === "all" ? null : runIds,
+    });
   },
   /** 某服务器在时间区间内的执行记录（含已删除任务的记录）。 */
   runs(serverId: string, from: Date, to: Date): Promise<AutomationRun[]> {
-    return automationMock.runs(serverId, from, to);
+    return invoke("list_automation_runs", {
+      server_id: serverId,
+      from: from.toISOString(),
+      to: to.toISOString(),
+    });
   },
   /** 某个任务的执行记录，从新到旧分页；`before` 传上一页最后一条的开始时间。 */
-  taskRuns(taskId: string, before: string | null, limit = 30): Promise<AutomationRunPage> {
-    return automationMock.taskRuns(taskId, before, limit);
+  taskRuns(
+    serverId: string,
+    taskId: string,
+    before: string | null,
+    limit = 30,
+  ): Promise<AutomationRunPage> {
+    return invoke("list_automation_task_runs", {
+      server_id: serverId,
+      task_id: taskId,
+      before,
+      limit,
+    });
   },
 };
 
@@ -310,7 +385,7 @@ export type AutomationNotice =
       run_id: string;
       /** 这次执行的开始时间，点开提醒时用它定位到这次执行。 */
       run_started_at: string;
-      error: string;
+      error: RunError;
     }
   | {
       kind: "skipped";

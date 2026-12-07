@@ -1,6 +1,6 @@
 //! 服务器扩展功能。
 
-pub mod cron_task;
+pub mod automation;
 pub mod database;
 pub mod log;
 

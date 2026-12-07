@@ -429,7 +429,7 @@ async function applyOpenQuery() {
 
 async function openDeletedRecord(runId: unknown, skipId: unknown, at: unknown) {
   if (typeof runId === "string") {
-    const record = await automationApi.getRun(runId);
+    const record = await automationApi.getRun(serverId.value, runId);
     if (record) openRecord(record);
     return;
   }
@@ -460,11 +460,30 @@ function startClock() {
     now.value = Date.now();
     loadTasks(true);
   }, 30_000);
+  watchChanges();
 }
 
 function stopClock() {
   if (timer) clearInterval(timer);
   timer = null;
+  stopChanges?.();
+  stopChanges = null;
+}
+
+// 后端推送任务状态变化时刷新；一次执行会连续推好几条，合并成一次刷新
+let stopChanges: (() => void) | null = null;
+let changeTimer: ReturnType<typeof setTimeout> | null = null;
+
+function watchChanges() {
+  stopChanges?.();
+  stopChanges = automationApi.onChanged((change) => {
+    if (change.server_id !== serverId.value || changeTimer) return;
+    changeTimer = setTimeout(() => {
+      changeTimer = null;
+      loadTasks(true);
+      loadRuns();
+    }, 300);
+  });
 }
 
 onMounted(async () => {

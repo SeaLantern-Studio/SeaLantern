@@ -1,0 +1,714 @@
+//! 自动任务服务的测试：用假的服务器跑真实的存储和执行流程。
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use async_trait::async_trait;
+use sealantern_contract::AutomationServiceError;
+use sealantern_contract::automation::{
+    AutomationAction, AutomationNotice, AutomationSettings, AutomationTaskDraft, AutomationTrigger,
+    RunNowOutcome, RunStatus, SkipReason, StepPathPart, StepStatus, WhenRunning, WhenUnmet,
+};
+use sealantern_contract::console::ConsoleLogLine;
+use sealantern_core::instance::{InstanceId, InstanceSpec, LocalLaunch, StartupMode};
+use sealantern_feature::config::SettingsManager;
+use sealantern_feature::config::instance::DocumentStore;
+use tokio::sync::broadcast;
+
+use super::engine::{Accepted, schedule_trigger};
+use super::{AutomationHost, CoreAutomationService, HostError};
+use crate::port::{AutomationService, DequeueTarget, InstanceService};
+use crate::service::{CoreInstanceService, CoreSettingsService, LogEvent};
+
+const SERVER: &str = "srv";
+
+/// 假的服务器：记下收到的命令，启动时可以自动输出启动完成。
+struct FakeHost {
+    running: std::sync::Mutex<HashMap<String, bool>>,
+    commands: std::sync::Mutex<Vec<String>>,
+    logs: broadcast::Sender<LogEvent>,
+    print_ready: bool,
+}
+
+impl FakeHost {
+    fn new(print_ready: bool) -> Self {
+        Self {
+            running: std::sync::Mutex::new(HashMap::new()),
+            commands: std::sync::Mutex::new(Vec::new()),
+            logs: broadcast::channel(16).0,
+            print_ready,
+        }
+    }
+
+    fn set_running(&self, running: bool) {
+        self.running.lock().unwrap().insert(SERVER.into(), running);
+    }
+
+    fn commands(&self) -> Vec<String> {
+        self.commands.lock().unwrap().clone()
+    }
+}
+
+#[async_trait]
+impl AutomationHost for FakeHost {
+    async fn is_running(&self, server_id: &str) -> Result<bool, HostError> {
+        Ok(self
+            .running
+            .lock()
+            .unwrap()
+            .get(server_id)
+            .copied()
+            .unwrap_or(false))
+    }
+
+    async fn start(&self, server_id: &str) -> Result<(), HostError> {
+        self.running.lock().unwrap().insert(server_id.into(), true);
+        if self.print_ready {
+            let logs = self.logs.clone();
+            let server_id = server_id.to_owned();
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                let _ = logs.send(LogEvent {
+                    instance_id: server_id,
+                    line: ConsoleLogLine {
+                        sequence: 1,
+                        timestamp: 0,
+                        source: "server".into(),
+                        line: "[Server thread/INFO]: Done (1.234s)! For help, type \"help\"".into(),
+                    },
+                });
+            });
+        }
+        Ok(())
+    }
+
+    async fn stop(&self, server_id: &str, _force_after: Option<Duration>) -> Result<(), HostError> {
+        self.running.lock().unwrap().insert(server_id.into(), false);
+        Ok(())
+    }
+
+    async fn restart(&self, server_id: &str) -> Result<(), HostError> {
+        self.start(server_id).await
+    }
+
+    async fn send_command(&self, _server_id: &str, command: &str) -> Result<(), HostError> {
+        self.commands.lock().unwrap().push(command.into());
+        Ok(())
+    }
+
+    fn subscribe_logs(&self) -> broadcast::Receiver<LogEvent> {
+        self.logs.subscribe()
+    }
+
+    async fn skip_keep(&self) -> u32 {
+        500
+    }
+}
+
+struct Fixture {
+    service: Arc<CoreAutomationService<FakeHost>>,
+    dir: PathBuf,
+    _root: TempRoot,
+}
+
+struct TempRoot(PathBuf);
+
+impl Drop for TempRoot {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+impl Fixture {
+    async fn new(print_ready: bool) -> Self {
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let root = std::env::temp_dir()
+            .join(format!("sealantern-automation-{}-{stamp}-{seq}", std::process::id()));
+        let manager = SettingsManager::load(root.join("settings.json"))
+            .await
+            .unwrap();
+        let settings = Arc::new(CoreSettingsService::with_manager(manager));
+        let instance = Arc::new(CoreInstanceService::new(settings));
+        let dir = root.join("instances").join(SERVER);
+        std::fs::create_dir_all(&dir).unwrap();
+        InstanceService::create(instance.as_ref(), spec(dir.clone()))
+            .await
+            .unwrap();
+        let service = CoreAutomationService::new(instance, FakeHost::new(print_ready));
+        Self { service, dir, _root: TempRoot(root) }
+    }
+
+    fn host(&self) -> &FakeHost {
+        &self.service.host
+    }
+
+    /// 等这个任务没有正在执行和排队的。
+    async fn settle(&self, task_id: &str) {
+        for _ in 0..500 {
+            if self.service.active_runs(task_id).await.unwrap().is_empty() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("task {task_id} did not finish");
+    }
+
+    /// 等第一步开始执行并写进数据库。
+    async fn first_step_started(&self, task_id: &str) {
+        for _ in 0..500 {
+            let page = self
+                .service
+                .task_runs(SERVER, task_id, None, 1)
+                .await
+                .unwrap();
+            if page.runs.first().is_some_and(|run| !run.steps.is_empty()) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("task {task_id} did not start");
+    }
+
+    async fn only_run(&self, task_id: &str) -> sealantern_contract::automation::AutomationRun {
+        let page = self
+            .service
+            .task_runs(SERVER, task_id, None, 10)
+            .await
+            .unwrap();
+        assert_eq!(page.runs.len(), 1, "expected exactly one run");
+        page.runs.into_iter().next().unwrap()
+    }
+}
+
+fn spec(directory: PathBuf) -> InstanceSpec {
+    let startup_target = directory.join("server.jar");
+    InstanceSpec {
+        id: InstanceId::new(SERVER).unwrap(),
+        name: "测试服".into(),
+        aliases: Vec::new(),
+        core_type: "paper".into(),
+        core_version: "1.20.4".into(),
+        game_version: "1.20.4".into(),
+        required_java: None,
+        directory,
+        port: 25565,
+        max_memory_mib: 1024,
+        min_memory_mib: 512,
+        created_at_unix_secs: 0,
+        last_started_at_unix_secs: None,
+        server_metadata: None,
+        launch: LocalLaunch {
+            startup_mode: StartupMode::Jar,
+            startup_target: Some(startup_target),
+            custom_command: None,
+            custom_executable: None,
+            custom_arguments: Vec::new(),
+            java_executable: None,
+            jvm_arguments: Vec::new(),
+        },
+    }
+}
+
+fn draft(actions: Vec<AutomationAction>) -> AutomationTaskDraft {
+    AutomationTaskDraft {
+        server_id: SERVER.into(),
+        name: "每日公告".into(),
+        icon: None,
+        icon_color: None,
+        enabled: true,
+        trigger: AutomationTrigger::Schedule { cron_expression: "0 0 4 * * *".into() },
+        actions,
+        settings: AutomationSettings::default(),
+    }
+}
+
+fn command(id: &str, text: &str, when_unmet: WhenUnmet) -> AutomationAction {
+    AutomationAction::Command {
+        id: id.into(),
+        text: text.into(),
+        when_unmet,
+    }
+}
+
+fn wait(id: &str, seconds: u32) -> AutomationAction {
+    AutomationAction::Wait { id: id.into(), seconds }
+}
+
+#[tokio::test]
+async fn tasks_are_written_to_the_instance_document() {
+    let fixture = Fixture::new(false).await;
+    let task = fixture
+        .service
+        .create(draft(vec![command("a1", "say hi", WhenUnmet::Skip)]))
+        .await
+        .unwrap();
+    assert!(task.next_run_at.is_some());
+
+    let document = DocumentStore::load(DocumentStore::path_for(&fixture.dir))
+        .await
+        .unwrap();
+    assert_eq!(document.get().automation.len(), 1);
+    assert_eq!(document.get().automation[0].name, "每日公告");
+
+    let mut changed = draft(vec![command("a1", "say bye", WhenUnmet::Skip)]);
+    changed.name = "  晚间公告 ".into();
+    let task = fixture.service.update(&task.id, changed).await.unwrap();
+    assert_eq!(task.draft.name, "晚间公告");
+
+    let listed = fixture.service.list(SERVER).await.unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].id, task.id);
+
+    fixture.service.delete(&task.id).await.unwrap();
+    assert!(fixture.service.list(SERVER).await.unwrap().is_empty());
+    let document = DocumentStore::load(DocumentStore::path_for(&fixture.dir))
+        .await
+        .unwrap();
+    assert!(document.get().automation.is_empty());
+}
+
+#[tokio::test]
+async fn invalid_tasks_are_rejected() {
+    let fixture = Fixture::new(false).await;
+    let error = fixture.service.create(draft(vec![])).await.unwrap_err();
+    assert_eq!(error, AutomationServiceError::InvalidInput);
+
+    let mut once = draft(vec![command("a1", "say hi", WhenUnmet::Skip)]);
+    once.trigger = AutomationTrigger::Schedule {
+        cron_expression: "0 0 4 1 1 * 2020".into(),
+    };
+    assert_eq!(
+        fixture.service.create(once.clone()).await.unwrap_err(),
+        AutomationServiceError::OncePassed
+    );
+
+    once.enabled = false;
+    let task = fixture.service.create(once).await.unwrap();
+    assert_eq!(task.draft.settings.max_runs, Some(1));
+    assert_eq!(
+        fixture
+            .service
+            .set_enabled(&task.id, true)
+            .await
+            .unwrap_err(),
+        AutomationServiceError::OncePassed
+    );
+
+    let mut other = draft(vec![command("a1", "say hi", WhenUnmet::Skip)]);
+    other.server_id = "missing".into();
+    assert_eq!(
+        fixture.service.create(other).await.unwrap_err(),
+        AutomationServiceError::ServerNotFound
+    );
+}
+
+#[tokio::test]
+async fn run_now_executes_commands_and_records_each_step() {
+    let fixture = Fixture::new(false).await;
+    fixture.host().set_running(true);
+    let task = fixture
+        .service
+        .create(draft(vec![command("a1", "/say 1\n\n  say 2  ", WhenUnmet::Fail)]))
+        .await
+        .unwrap();
+
+    assert_eq!(fixture.service.run_now(&task.id).await.unwrap(), RunNowOutcome::Started);
+    fixture.settle(&task.id).await;
+
+    assert_eq!(fixture.host().commands(), vec!["say 1", "say 2"]);
+    let run = fixture.only_run(&task.id).await;
+    assert_eq!(run.status, RunStatus::Succeeded);
+    assert_eq!(run.steps.len(), 1);
+    assert_eq!(run.steps[0].path, vec![StepPathPart::Index(1)]);
+    assert_eq!(run.steps[0].status, StepStatus::Succeeded);
+    assert!(run.finished_at.is_some());
+
+    // 手动执行不计入总执行次数
+    let task = fixture.service.get(&task.id).await.unwrap().unwrap();
+    assert_eq!(task.run_count, 0);
+    assert_eq!(task.last_run.unwrap().status, RunStatus::Succeeded);
+}
+
+#[tokio::test]
+async fn unmet_conditions_skip_or_fail_as_configured() {
+    let fixture = Fixture::new(false).await;
+    let task = fixture
+        .service
+        .create(draft(vec![
+            command("a1", "say 1", WhenUnmet::Skip),
+            command("a2", "say 2", WhenUnmet::Fail),
+            command("a3", "say 3", WhenUnmet::Skip),
+        ]))
+        .await
+        .unwrap();
+
+    fixture.service.run_now(&task.id).await.unwrap();
+    fixture.settle(&task.id).await;
+
+    let run = fixture.only_run(&task.id).await;
+    assert_eq!(run.status, RunStatus::Failed);
+    let error = run.error.unwrap();
+    assert_eq!(error.step, Some(vec![StepPathPart::Index(2)]));
+    assert_eq!(error.message.code, "server_not_running");
+    let statuses: Vec<_> = run.steps.iter().map(|step| step.status).collect();
+    assert_eq!(statuses, vec![StepStatus::Skipped, StepStatus::Failed]);
+    assert!(fixture.host().commands().is_empty());
+}
+
+#[tokio::test]
+async fn skipped_steps_mark_the_run_as_succeeded_with_skips() {
+    let fixture = Fixture::new(false).await;
+    let task = fixture
+        .service
+        .create(draft(vec![command("a1", "say 1", WhenUnmet::Skip)]))
+        .await
+        .unwrap();
+    fixture.service.run_now(&task.id).await.unwrap();
+    fixture.settle(&task.id).await;
+    assert_eq!(fixture.only_run(&task.id).await.status, RunStatus::SucceededWithSkips);
+}
+
+#[tokio::test]
+async fn manual_runs_queue_behind_the_active_one_and_can_be_removed() {
+    let fixture = Fixture::new(false).await;
+    let task = fixture
+        .service
+        .create(draft(vec![wait("w", 1)]))
+        .await
+        .unwrap();
+
+    assert_eq!(fixture.service.run_now(&task.id).await.unwrap(), RunNowOutcome::Started);
+    assert_eq!(fixture.service.run_now(&task.id).await.unwrap(), RunNowOutcome::Queued);
+    assert_eq!(fixture.service.run_now(&task.id).await.unwrap(), RunNowOutcome::Queued);
+
+    let active = fixture.service.active_runs(&task.id).await.unwrap();
+    assert_eq!(active.len(), 3);
+    assert_eq!(active[0].status, RunStatus::Running);
+    assert_eq!(active[1].status, RunStatus::Queued);
+    let viewed = fixture.service.get(&task.id).await.unwrap().unwrap();
+    assert_eq!(viewed.running.unwrap().queued, 2);
+
+    // 正在执行时不能删除
+    assert_eq!(
+        fixture.service.delete(&task.id).await.unwrap_err(),
+        AutomationServiceError::TaskRunning
+    );
+
+    fixture
+        .service
+        .dequeue(&task.id, DequeueTarget::Runs(vec![active[2].id.clone()]))
+        .await
+        .unwrap();
+    fixture.settle(&task.id).await;
+
+    let page = fixture
+        .service
+        .task_runs(SERVER, &task.id, None, 10)
+        .await
+        .unwrap();
+    assert_eq!(page.runs.len(), 2, "the removed run leaves no record");
+    assert!(
+        page.runs
+            .iter()
+            .all(|run| run.status == RunStatus::Succeeded)
+    );
+    assert!(page.runs.iter().any(|run| run.queued_at.is_some()));
+}
+
+#[tokio::test]
+async fn cancelling_stops_the_current_wait() {
+    let fixture = Fixture::new(false).await;
+    let task = fixture
+        .service
+        .create(draft(vec![wait("w", 3600), command("a2", "say never", WhenUnmet::Skip)]))
+        .await
+        .unwrap();
+    fixture.service.run_now(&task.id).await.unwrap();
+    fixture.first_step_started(&task.id).await;
+    fixture.service.cancel(&task.id).await.unwrap();
+    fixture.settle(&task.id).await;
+
+    let run = fixture.only_run(&task.id).await;
+    assert_eq!(run.status, RunStatus::Cancelled);
+    assert_eq!(run.steps.len(), 1);
+}
+
+#[tokio::test]
+async fn automatic_triggers_while_running_are_skipped_and_noticed_once() {
+    let fixture = Fixture::new(false).await;
+    let task = fixture
+        .service
+        .create(draft(vec![wait("w", 3600)]))
+        .await
+        .unwrap();
+    let mut notices = fixture.service.subscribe_notices();
+
+    assert_eq!(
+        fixture
+            .service
+            .trigger(&task.id, schedule_trigger(), false)
+            .await
+            .unwrap(),
+        Accepted::Started
+    );
+    assert_eq!(
+        fixture
+            .service
+            .trigger(&task.id, schedule_trigger(), false)
+            .await
+            .unwrap(),
+        Accepted::Skipped
+    );
+    assert_eq!(
+        fixture
+            .service
+            .trigger(&task.id, schedule_trigger(), false)
+            .await
+            .unwrap(),
+        Accepted::Skipped
+    );
+
+    let viewed = fixture.service.get(&task.id).await.unwrap().unwrap();
+    assert_eq!(viewed.skipped_unseen, 2);
+    assert_eq!(viewed.run_count, 1);
+    let skips = fixture
+        .service
+        .skipped_triggers(SERVER, &task.id, None, 10)
+        .await
+        .unwrap();
+    assert_eq!(skips.items.len(), 2);
+    assert_eq!(skips.items[0].reason, SkipReason::Running);
+
+    // 只在第一次没执行时提醒
+    assert!(matches!(notices.try_recv(), Ok(AutomationNotice::Skipped { .. })));
+    assert!(notices.try_recv().is_err());
+
+    fixture.service.mark_skipped_seen(&task.id).await.unwrap();
+    let viewed = fixture.service.get(&task.id).await.unwrap().unwrap();
+    assert_eq!(viewed.skipped_unseen, 0);
+
+    fixture.service.cancel(&task.id).await.unwrap();
+    fixture.settle(&task.id).await;
+}
+
+#[tokio::test]
+async fn queue_limit_and_rate_limit_apply_to_automatic_triggers() {
+    let fixture = Fixture::new(false).await;
+    let mut queued = draft(vec![wait("w", 3600)]);
+    queued.settings.when_running = WhenRunning::Queue;
+    queued.settings.queue_limit = 1;
+    queued.settings.rate_limit_per_minute = 3;
+    let task = fixture.service.create(queued).await.unwrap();
+
+    let mut results = Vec::new();
+    for _ in 0..4 {
+        results.push(
+            fixture
+                .service
+                .trigger(&task.id, schedule_trigger(), false)
+                .await
+                .unwrap(),
+        );
+    }
+    assert_eq!(
+        results,
+        vec![Accepted::Started, Accepted::Queued, Accepted::Skipped, Accepted::Skipped]
+    );
+
+    let skips = fixture
+        .service
+        .skipped_triggers(SERVER, &task.id, None, 10)
+        .await
+        .unwrap();
+    let reasons: Vec<_> = skips
+        .items
+        .iter()
+        .rev()
+        .map(|skip| (skip.reason, skip.limit))
+        .collect();
+    // 第三次排队已满；第四次时 60 秒内已接受 2 次，没到 3 次，仍是排队已满
+    assert_eq!(
+        reasons,
+        vec![(SkipReason::QueueFull, Some(1)), (SkipReason::QueueFull, Some(1))]
+    );
+
+    // 停用时排队的移出，正在执行的继续
+    fixture.service.set_enabled(&task.id, false).await.unwrap();
+    assert_eq!(fixture.service.active_runs(&task.id).await.unwrap().len(), 1);
+    assert_eq!(
+        fixture
+            .service
+            .trigger(&task.id, schedule_trigger(), false)
+            .await
+            .unwrap(),
+        Accepted::Ignored
+    );
+    fixture.service.cancel(&task.id).await.unwrap();
+    fixture.settle(&task.id).await;
+}
+
+#[tokio::test]
+async fn rate_limit_skips_triggers_beyond_the_per_minute_limit() {
+    let fixture = Fixture::new(false).await;
+    let mut quick = draft(vec![command("a1", "say hi", WhenUnmet::Skip)]);
+    quick.settings.rate_limit_per_minute = 2;
+    let task = fixture.service.create(quick).await.unwrap();
+
+    for expected in [Accepted::Started, Accepted::Started, Accepted::Skipped] {
+        assert_eq!(
+            fixture
+                .service
+                .trigger(&task.id, schedule_trigger(), false)
+                .await
+                .unwrap(),
+            expected
+        );
+        fixture.settle(&task.id).await;
+    }
+    let skips = fixture
+        .service
+        .skipped_triggers(SERVER, &task.id, None, 10)
+        .await
+        .unwrap();
+    assert_eq!(skips.items[0].reason, SkipReason::RateLimit);
+    assert_eq!(skips.items[0].limit, Some(2));
+
+    // 手动执行不受次数保护
+    assert_eq!(fixture.service.run_now(&task.id).await.unwrap(), RunNowOutcome::Started);
+    fixture.settle(&task.id).await;
+}
+
+#[tokio::test]
+async fn reaching_max_runs_disables_the_task() {
+    let fixture = Fixture::new(false).await;
+    let mut limited = draft(vec![command("a1", "say hi", WhenUnmet::Skip)]);
+    limited.settings.max_runs = Some(2);
+    let task = fixture.service.create(limited).await.unwrap();
+
+    for _ in 0..2 {
+        fixture
+            .service
+            .trigger(&task.id, schedule_trigger(), false)
+            .await
+            .unwrap();
+        fixture.settle(&task.id).await;
+    }
+    let viewed = fixture.service.get(&task.id).await.unwrap().unwrap();
+    assert!(!viewed.draft.enabled);
+    assert_eq!(viewed.run_count, 2);
+    assert!(viewed.next_run_at.is_none());
+    let document = DocumentStore::load(DocumentStore::path_for(&fixture.dir))
+        .await
+        .unwrap();
+    assert!(!document.get().automation[0].enabled);
+
+    // 重新启用后重新计数
+    let viewed = fixture.service.set_enabled(&task.id, true).await.unwrap();
+    assert_eq!(viewed.run_count, 0);
+}
+
+#[tokio::test]
+async fn start_waits_for_the_ready_line() {
+    let fixture = Fixture::new(true).await;
+    let task = fixture
+        .service
+        .create(draft(vec![
+            AutomationAction::Start {
+                id: "s".into(),
+                wait_ready: true,
+                timeout_seconds: 10,
+                when_unmet: WhenUnmet::Fail,
+            },
+            command("a2", "say ready", WhenUnmet::Fail),
+        ]))
+        .await
+        .unwrap();
+    fixture.service.run_now(&task.id).await.unwrap();
+    fixture.settle(&task.id).await;
+
+    let run = fixture.only_run(&task.id).await;
+    assert_eq!(run.status, RunStatus::Succeeded, "{run:?}");
+    assert_eq!(run.steps[0].message.as_ref().unwrap().code, "ready_in");
+    assert_eq!(fixture.host().commands(), vec!["say ready"]);
+}
+
+#[tokio::test]
+async fn end_action_finishes_the_run_early() {
+    let fixture = Fixture::new(false).await;
+    fixture.host().set_running(true);
+    let task = fixture
+        .service
+        .create(draft(vec![
+            AutomationAction::End { id: "e".into(), success: false },
+            command("a2", "say never", WhenUnmet::Fail),
+        ]))
+        .await
+        .unwrap();
+    let mut notices = fixture.service.subscribe_notices();
+    fixture.service.run_now(&task.id).await.unwrap();
+    fixture.settle(&task.id).await;
+
+    let run = fixture.only_run(&task.id).await;
+    assert_eq!(run.status, RunStatus::Failed);
+    assert_eq!(run.error.unwrap().message.code, "ended_as_failed");
+    assert!(fixture.host().commands().is_empty());
+    assert!(matches!(notices.try_recv(), Ok(AutomationNotice::Failed { .. })));
+}
+
+#[tokio::test]
+async fn deleted_tasks_keep_their_records() {
+    let fixture = Fixture::new(false).await;
+    fixture.host().set_running(true);
+    let task = fixture
+        .service
+        .create(draft(vec![command("a1", "say hi", WhenUnmet::Skip)]))
+        .await
+        .unwrap();
+    fixture.service.run_now(&task.id).await.unwrap();
+    fixture.settle(&task.id).await;
+    let run_id = fixture.only_run(&task.id).await.id;
+
+    fixture.service.delete(&task.id).await.unwrap();
+    let run = fixture
+        .service
+        .get_run(SERVER, &run_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(run.task_deleted);
+    assert_eq!(fixture.service.get(&task.id).await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn unfinished_runs_are_marked_interrupted_on_recovery() {
+    let fixture = Fixture::new(false).await;
+    let task = fixture
+        .service
+        .create(draft(vec![wait("w", 3600)]))
+        .await
+        .unwrap();
+    fixture.service.run_now(&task.id).await.unwrap();
+    fixture.first_step_started(&task.id).await;
+
+    // 模拟软件退出后重新启动：新的服务读同一份数据
+    let instance = fixture.service.instance.clone();
+    let restarted = CoreAutomationService::new(instance, FakeHost::new(false));
+    restarted.recover().await;
+    let page = restarted
+        .task_runs(SERVER, &task.id, None, 10)
+        .await
+        .unwrap();
+    assert_eq!(page.runs.len(), 1);
+    assert_eq!(page.runs[0].status, RunStatus::Interrupted);
+    assert_eq!(page.runs[0].error.as_ref().unwrap().message.code, "interrupted");
+
+    fixture.service.cancel(&task.id).await.unwrap();
+    fixture.settle(&task.id).await;
+}

@@ -312,11 +312,13 @@ fn is_not_found(error: &sealantern_infra::fs::FsError) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use sealantern_contract::cron::CronTaskAction;
+    use sealantern_contract::automation::{
+        AutomationAction, AutomationSettings, AutomationTrigger,
+    };
     use sealantern_core::instance::StartupMode;
 
     use super::*;
-    use crate::config::instance::{CoreSpec, InstanceCronEntry, MemorySpec, StartupSpec};
+    use crate::config::instance::{AutomationTaskEntry, CoreSpec, MemorySpec, StartupSpec};
     use sealantern_core::instance::InstanceId;
 
     fn fixture_document(id: &str) -> InstanceDocument {
@@ -337,7 +339,7 @@ mod tests {
                 port: 25565,
                 ..StartupSpec::default()
             },
-            cron: Vec::new(),
+            automation: Vec::new(),
             server_metadata: None,
             created_at_unix_secs: Some(1_700_000_000),
             last_started_at_unix_secs: None,
@@ -555,27 +557,33 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn cron_entries_inside_a_document_round_trip() {
+    async fn automation_entries_inside_a_document_round_trip() {
         let root = tempfile::tempdir().expect("temporary directory should be created");
         let dir = layout_with(root.path()).instances_dir().join("crony");
         let mut document = fixture_document("crony");
-        document.cron.push(InstanceCronEntry {
+        document.automation.push(AutomationTaskEntry {
             id: "t1".to_string(),
             name: "Restart".to_string(),
-            cron_expression: "0 0 4 * * *".to_string(),
-            action: CronTaskAction::Restart,
+            icon: None,
+            icon_color: None,
             enabled: true,
-            last_run_at: None,
-            next_run_at: None,
-            last_error: None,
+            trigger: AutomationTrigger::Schedule {
+                cron_expression: "0 0 4 * * *".to_string(),
+            },
+            actions: vec![AutomationAction::Restart {
+                id: "a1".to_string(),
+                wait_ready: true,
+                timeout_seconds: 300,
+            }],
+            settings: AutomationSettings::default(),
         });
         write_document(&dir, &document).await;
 
         let report = discover(&layout_with(root.path()), &InstanceRegistrySection::default()).await;
 
         assert_eq!(report.instances.len(), 1);
-        assert_eq!(report.instances[0].document.cron.len(), 1);
-        assert_eq!(report.instances[0].document.cron[0].id, "t1");
+        assert_eq!(report.instances[0].document.automation.len(), 1);
+        assert_eq!(report.instances[0].document.automation[0].id, "t1");
     }
 
     #[test]

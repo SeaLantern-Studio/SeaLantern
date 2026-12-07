@@ -3,6 +3,7 @@
 // 左侧竖向 tabbar 使用 cmzya 0.6.2 的 scrollSpy 联动:点击滚动到区块,滚动更新指示
 import { ref, computed, onMounted, onUnmounted, onActivated, onDeactivated } from "vue";
 import AppearanceCard from "@components/views/paint/AppearanceCard.vue";
+import AutomationSettingsCard from "@components/views/settings/AutomationSettingsCard.vue";
 import ConsoleSettingsCard from "@components/views/settings/ConsoleSettingsCard.vue";
 import GeneralSettingsCard from "@components/views/settings/GeneralSettingsCard.vue";
 import ServerDefaultsCard from "@components/views/settings/ServerDefaultsCard.vue";
@@ -41,6 +42,9 @@ const consoleFontSize = ref("13");
 const consoleFontFamily = ref("");
 const consoleLetterSpacing = ref("0");
 const maxLogLines = ref("5000");
+const skipKeep = ref("500");
+/** 和后端的上限一致。 */
+const SKIP_KEEP_MAX = 100_000;
 const bgOpacity = ref("0.3");
 const bgBlur = ref("0");
 const bgBrightness = ref("1.0");
@@ -87,6 +91,7 @@ const sectionTabs = computed(() => [
   { key: "appearance", label: i18n.t("settings.appearance") },
   { key: "console", label: i18n.t("settings.console") },
   { key: "server", label: i18n.t("settings.server_defaults") },
+  { key: "automation", label: i18n.t("settings.automation") },
   { key: "network", label: i18n.t("settings.network") },
   { key: "developer", label: i18n.t("settings.developer_mode") },
   { key: "actions", label: i18n.t("settings.actions") },
@@ -126,6 +131,7 @@ function syncLocalValues(s: AppSettings) {
   consoleFontFamily.value = s.console_font_family || "";
   consoleLetterSpacing.value = String(s.console_letter_spacing ?? 0);
   maxLogLines.value = String(s.max_log_lines);
+  skipKeep.value = String(s.automation_skip_keep ?? 500);
   bgOpacity.value = String(s.background_opacity);
   bgBlur.value = String(s.background_blur);
   bgBrightness.value = String(s.background_brightness);
@@ -312,6 +318,10 @@ async function saveSettings() {
   settings.value.console_font_family = consoleFontFamily.value;
   settings.value.console_letter_spacing = parseInt(consoleLetterSpacing.value) || 0;
   settings.value.max_log_lines = parseInt(maxLogLines.value) || 5000;
+  settings.value.automation_skip_keep = Math.min(
+    Math.max(parseInt(skipKeep.value) || 500, 1),
+    SKIP_KEEP_MAX,
+  );
   settings.value.background_opacity = parseFloat(bgOpacity.value) || 0.3;
   settings.value.background_blur = parseInt(bgBlur.value) || 0;
   settings.value.background_brightness = parseFloat(bgBrightness.value) || 1.0;
@@ -506,6 +516,10 @@ async function handleImport(json: string) {
             @browseJavaPath="handleBrowseJavaPath"
             @browseRunPath="handleBrowseRunPath"
           />
+        </section>
+
+        <section data-settings-section="automation" class="settings-section">
+          <AutomationSettingsCard v-model:skip-keep="skipKeep" @change="markChanged" />
         </section>
 
         <section data-settings-section="network" class="settings-section">

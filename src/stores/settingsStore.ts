@@ -60,6 +60,7 @@ const defaultSettings: AppSettings = {
   console_font_family: "",
   console_letter_spacing: 0,
   max_log_lines: 5000,
+  automation_skip_keep: 500,
   cached_java_list: [],
   background_image: "",
   background_opacity: 0.3,

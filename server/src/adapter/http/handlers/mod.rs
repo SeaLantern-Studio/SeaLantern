@@ -2,8 +2,8 @@
 //!
 //! handler 只做传输层薄转发：解析请求 → 调用应用层服务 → 收敛错误。
 
+pub mod automation;
 pub mod console;
-pub mod cron;
 pub mod download;
 pub mod instance;
 pub mod map;
@@ -13,11 +13,14 @@ pub mod settings;
 pub mod system;
 pub mod update;
 
-pub use console::console_logs;
-pub use cron::{
-    create_cron_task, delete_cron_task, list_cron_tasks, run_cron_task, set_cron_task_enabled,
-    update_cron_task,
+pub use automation::{
+    automation_active_runs, automation_run, automation_runs, automation_skipped,
+    automation_skipped_between, automation_task, automation_task_runs, automation_tasks,
+    cancel_automation_run, create_automation_task, delete_automation_task, dequeue_automation_runs,
+    mark_automation_skipped_seen, run_automation_task, set_automation_task_enabled,
+    update_automation_task,
 };
+pub use console::console_logs;
 pub use download::{
     cancel_download, clear_download, create_download, list_downloads, query_download,
 };

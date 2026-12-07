@@ -15,8 +15,54 @@ import {
   SkipForward,
 } from "lucide-vue-next";
 import { i18n } from "@language";
-import type { AutomationRun, RunStatus, SkipReason, SkippedTrigger } from "@api/automation";
-import { eventLabel } from "./automationText";
+import type {
+  AutomationAction,
+  AutomationRun,
+  RunError,
+  RunMessage,
+  RunStatus,
+  SkipReason,
+  SkippedTrigger,
+  StepPathPart,
+} from "@api/automation";
+import { actionKindLabel, describeAction, eventLabel } from "./automationText";
+
+/** 动作的一句话名称：类型加内容，例如“发送命令：say hi”。 */
+export function actionLabel(action: AutomationAction): string {
+  const kind = actionKindLabel(action.kind);
+  const detail = describeAction(action);
+  return detail ? i18n.t("automation.step_label", { kind, detail }) : kind;
+}
+
+/** 步骤位置，例如“3 → 成功 → 1”。 */
+export function stepPathText(path: StepPathPart[]): string {
+  return path
+    .map((part) =>
+      part === "on_match"
+        ? i18n.t("automation.branch_match")
+        : part === "on_timeout"
+          ? i18n.t("automation.branch_timeout")
+          : String(part),
+    )
+    .join(" → ");
+}
+
+/** 后端给的说明代码翻成当前语言；新代码还没有译文时直接显示代码。 */
+export function messageText(message: RunMessage): string {
+  const key = `automation.msg_${message.code}`;
+  return i18n.te(key) ? i18n.t(key, message.params) : message.code;
+}
+
+/** 失败原因，带上是第几步。 */
+export function errorText(error: RunError): string {
+  const reason = messageText(error.message);
+  if (!error.step || error.step.length === 0) return reason;
+  const step =
+    error.step.length === 1
+      ? i18n.t("automation.step_n", { n: error.step[0] })
+      : stepPathText(error.step);
+  return i18n.t("automation.error_at_step", { step, reason });
+}
 
 /** 执行结果，加上日程视图里还没到时间的“计划中”和触发了但没执行的“未执行”。 */
 export type EntryStatus = RunStatus | "planned" | "skipped";
@@ -98,12 +144,12 @@ export const RUN_STATUS_TONE: Record<RunStatus, string> = {
 export function describeRun(run: AutomationRun, withEvent = true): string {
   if (run.status === "missed") return i18n.t("automation.detail_missed");
   if (run.status === "queued" && withEvent) return i18n.t("automation.detail_queued");
-  if (run.error) return run.error;
+  if (run.error) return errorText(run.error);
   const skipped = run.steps.find((step) => step.status === "skipped");
   if (skipped)
     return i18n.t("automation.detail_skipped", {
-      label: skipped.label,
-      reason: skipped.message ?? "",
+      label: actionLabel(skipped.action),
+      reason: skipped.message ? messageText(skipped.message) : "",
     });
   if (run.trigger.kind === "manual") return i18n.t("automation.detail_manual");
   const vars = Object.entries(run.trigger.variables);
