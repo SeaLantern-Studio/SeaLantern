@@ -72,6 +72,34 @@ test("generated expressions round-trip back to the same local form", () => {
   }
 });
 
+test("one-time runs carry the year and shift across midnight, month and year", () => {
+  const newYear = form({ kind: "once", date: "2027-01-01", time: "04:00" });
+  assert.equal(buildExpression(newYear, SHANGHAI), "0 0 20 31 12 * 2026");
+  const eve = form({ kind: "once", date: "2026-12-31", time: "22:30" });
+  assert.equal(buildExpression(eve, NEW_YORK), "0 30 3 1 1 * 2027");
+  for (const offset of [SHANGHAI, NEW_YORK, KOLKATA, 0]) {
+    for (const original of [
+      newYear,
+      eve,
+      form({ kind: "once", date: "2028-02-29", time: "00:05" }),
+    ]) {
+      const parsed = parseExpression(buildExpression(original, offset), offset);
+      assert.equal(parsed.kind, "once", `${original.date} @ ${offset}`);
+      assert.equal(parsed.date, original.date);
+      assert.equal(parsed.time, original.time);
+    }
+  }
+});
+
+test("one-time runs validate the date and only preview a future time", () => {
+  assert.equal(validateSchedule(form({ kind: "once", date: "2026-02-30" })), "date");
+  assert.equal(validateSchedule(form({ kind: "once", date: "2026-12-24", time: "24:00" })), "time");
+  const once = form({ kind: "once", date: "2026-12-24", time: "20:00" });
+  const before = new Date(2026, 11, 24, 19, 0);
+  assert.equal(previewNextRun(once, before)?.getTime(), new Date(2026, 11, 24, 20, 0).getTime());
+  assert.equal(previewNextRun(once, new Date(2026, 11, 24, 20, 1)), null);
+});
+
 test("unrecognised expressions stay custom and are kept verbatim", () => {
   for (const expression of [
     "0 0 4 1 * *",

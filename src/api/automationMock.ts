@@ -48,6 +48,7 @@ function settings(patch: Partial<AutomationSettings> = {}): AutomationSettings {
     max_depth: 3,
     listen_max_seconds: 3600,
     keep_runs: null,
+    max_runs: null,
     ...patch,
   };
 }
@@ -83,6 +84,7 @@ function seedTasks(serverId: string): AutomationTask[] {
     intervalMinutes: 30,
     minute: 0,
     time: "04:00",
+    date: "",
     weekdays: [],
     expression: "",
   });
@@ -91,7 +93,26 @@ function seedTasks(serverId: string): AutomationTask[] {
     intervalMinutes: 30,
     minute: 0,
     time: "05:00",
+    date: "",
     weekdays: [1, 4],
+    expression: "",
+  });
+  const newYear = buildExpression({
+    kind: "once",
+    intervalMinutes: 30,
+    minute: 0,
+    time: "23:59",
+    date: `${new Date().getFullYear()}-12-31`,
+    weekdays: [],
+    expression: "",
+  });
+  const evening = buildExpression({
+    kind: "daily",
+    intervalMinutes: 30,
+    minute: 0,
+    time: "20:00",
+    date: "",
+    weekdays: [],
     expression: "",
   });
   const every30 = buildExpression({
@@ -99,6 +120,7 @@ function seedTasks(serverId: string): AutomationTask[] {
     intervalMinutes: 30,
     minute: 0,
     time: "00:00",
+    date: "",
     weekdays: [],
     expression: "",
   });
@@ -139,7 +161,7 @@ function seedTasks(serverId: string): AutomationTask[] {
       ],
       settings: settings({ catch_up: true, catch_up_limit: 1 }),
       last_run: { at: "", status: "succeeded_with_skips", error: null },
-      running: { step: 2, total: 5, label: "等待 300 秒" },
+      running: { step: 2, total: 5, label: "等待 300 秒", queued: 0 },
     },
     {
       server_id: serverId,
@@ -149,9 +171,11 @@ function seedTasks(serverId: string): AutomationTask[] {
       enabled: true,
       trigger: { kind: "event", ...matcher({ event: "player_join" }) },
       actions: [
+        act("wait", { seconds: 3 }),
         act("command", { text: 'tellraw {player} "欢迎回来，{player}！"', when_unmet: "fail" }),
       ],
       settings: settings({ when_running: "queue" }),
+      running: { step: 1, total: 2, label: "等待 3 秒", queued: 2 },
       last_run: { at: "", status: "succeeded", error: null },
     },
     {
@@ -203,10 +227,40 @@ function seedTasks(serverId: string): AutomationTask[] {
       settings: settings(),
       last_run: null,
     },
+    {
+      server_id: serverId,
+      name: "跨年祝福",
+      icon: "party-popper",
+      icon_color: "pink",
+      enabled: true,
+      trigger: { kind: "schedule", cron_expression: newYear },
+      actions: [act("command", { text: "say 新年快乐！感谢大家这一年的陪伴", when_unmet: "skip" })],
+      settings: settings({ max_runs: 1 }),
+      last_run: null,
+    },
+    {
+      server_id: serverId,
+      name: "开服活动公告",
+      icon: "megaphone",
+      icon_color: "orange",
+      // 每天一次、共 7 次，已经播完自动停用
+      enabled: false,
+      trigger: { kind: "schedule", cron_expression: evening },
+      actions: [
+        act("command", {
+          text: "say 开服活动进行中：每日登录可领取礼包，输入 /kit daily 领取",
+          when_unmet: "skip",
+        }),
+      ],
+      settings: settings({ max_runs: 7 }),
+      last_run: { at: "", status: "succeeded", error: null },
+      run_count: 7,
+    },
   ];
 
   return drafts.map((draft) => ({
     rate_limited: 0,
+    run_count: 0,
     running: null,
     last_run: null,
     ...draft,
@@ -232,6 +286,7 @@ function makeRun(
     task_name: task.name,
     task_deleted: false,
     trigger,
+    queued_at: null,
     started_at: at.toISOString(),
     finished_at: finished?.toISOString() ?? null,
     status,
@@ -240,6 +295,48 @@ function makeRun(
     recordings: [],
     ...extra,
   };
+}
+
+/** 进服欢迎的一次执行：等 3 秒再发欢迎语；queuedFor 大于 0 时表示先排了这么久的队。 */
+function welcomeRun(
+  task: { id: string; name: string },
+  start: Date,
+  player: string,
+  queuedFor: number,
+): AutomationRun {
+  const text = `发送命令：tellraw ${player} "欢迎回来，${player}！"`;
+  const sent = new Date(start.getTime() + 3_000);
+  return makeRun(
+    task,
+    start,
+    "succeeded",
+    { kind: "event", event: "player_join", variables: { player } },
+    {
+      queued_at: queuedFor > 0 ? new Date(start.getTime() - queuedFor).toISOString() : null,
+      finished_at: new Date(sent.getTime() + 150).toISOString(),
+      steps: [
+        {
+          path: "1",
+          label: "等待 3 秒",
+          status: "succeeded",
+          at: start.toISOString(),
+          message: null,
+        },
+        { path: "2", label: text, status: "succeeded", at: sent.toISOString(), message: null },
+      ],
+    },
+  );
+}
+
+/** 还在队列里等着的一次触发。 */
+function queuedRun(task: { id: string; name: string }, at: Date, player: string): AutomationRun {
+  return makeRun(
+    task,
+    at,
+    "queued",
+    { kind: "event", event: "player_join", variables: { player } },
+    { queued_at: at.toISOString(), finished_at: null },
+  );
 }
 
 function seedRuns(tasks: AutomationTask[], seed: number): AutomationRun[] {
@@ -362,25 +459,8 @@ function seedRuns(tasks: AutomationTask[], seed: number): AutomationRun[] {
       const at = new Date(base.getTime() + (9 + random() * 14) * 3_600_000);
       if (at > now) continue;
       const player = PLAYERS[Math.floor(random() * PLAYERS.length)];
-      runs.push(
-        makeRun(
-          welcome,
-          at,
-          "succeeded",
-          { kind: "event", event: "player_join", variables: { player } },
-          {
-            steps: [
-              {
-                path: "1",
-                label: `发送命令：tellraw ${player} "欢迎回来，${player}！"`,
-                status: "succeeded",
-                at: at.toISOString(),
-                message: null,
-              },
-            ],
-          },
-        ),
-      );
+      const queuedFor = random() < 0.2 ? 1_000 + Math.floor(random() * 5_000) : 0;
+      runs.push(welcomeRun(welcome, at, player, queuedFor));
     }
     if (random() < 0.5) {
       const at = new Date(base.getTime() + (12 + random() * 10) * 3_600_000);
@@ -437,6 +517,40 @@ function seedRuns(tasks: AutomationTask[], seed: number): AutomationRun[] {
     ),
   );
 
+  // 进服欢迎现在正在执行，后面还排着两次
+  const current = new Date(now.getTime() - 2_000);
+  runs.push({
+    ...welcomeRun(welcome, current, "Alex", 0),
+    status: "running",
+    finished_at: null,
+    steps: [
+      {
+        path: "1",
+        label: "等待 3 秒",
+        status: "running",
+        at: current.toISOString(),
+        message: null,
+      },
+    ],
+  });
+  for (const [offset, player] of [
+    [1_200, "Steve"],
+    [600, "小明"],
+  ] as const) {
+    const at = new Date(now.getTime() - offset);
+    runs.push(queuedRun(welcome, at, player));
+  }
+
+  // 开服活动公告：前 7 天每晚 20:00 播一次，播满后自动停用
+  const announce = tasks.find((task) => task.name === "开服活动公告");
+  if (announce) {
+    for (let day = 7; day >= 1; day -= 1) {
+      const at = new Date(now.getTime() - day * DAY);
+      at.setHours(20, 0, 0, 0);
+      runs.push(makeRun(announce, at, "succeeded", { kind: "schedule", variables: {} }));
+    }
+  }
+
   // 已删除任务留下的记录
   const deleted = { id: "task-deleted", name: "周末活动公告" };
   for (let day = 2; day < 14; day += 7) {
@@ -462,7 +576,9 @@ function ensureServer(serverId: string): AutomationTask[] {
     tasks = seedTasks(serverId);
     const runs = seedRuns(tasks, serverId.length * 7919 + 17);
     for (const task of tasks) {
-      const last = runs.findLast((run) => run.task_id === task.id && run.status !== "missed");
+      const last = runs.findLast(
+        (run) => run.task_id === task.id && !["missed", "running", "queued"].includes(run.status),
+      );
       if (task.last_run && last) task.last_run = { ...task.last_run, at: last.started_at };
       else task.last_run = null;
     }
@@ -470,6 +586,11 @@ function ensureServer(serverId: string): AutomationTask[] {
     runsByServer.set(serverId, runs);
   }
   return tasks;
+}
+
+/** 执行顺序：正在执行的排最前，排队的按进入队列的先后。 */
+function executionOrder(run: AutomationRun): number {
+  return run.status === "running" ? 0 : Date.parse(run.queued_at ?? run.started_at);
 }
 
 function findTask(id: string): AutomationTask {
@@ -500,6 +621,7 @@ export const automationMock = {
       next_run_at: nextRun(draft.trigger, draft.enabled),
       last_run: null,
       rate_limited: 0,
+      run_count: 0,
       running: null,
     };
     ensureServer(draft.server_id).push(task);
@@ -508,8 +630,12 @@ export const automationMock = {
 
   update(id: string, draft: AutomationTaskDraft): Promise<AutomationTask> {
     const task = findTask(id);
+    // 修改了执行次数上限，或者在编辑页重新启用，都重新计数
+    const recount =
+      task.settings.max_runs !== draft.settings.max_runs || (draft.enabled && !task.enabled);
     Object.assign(task, structuredClone(draft), {
       next_run_at: nextRun(draft.trigger, draft.enabled),
+      run_count: recount ? 0 : task.run_count,
     });
     return delay(task);
   },
@@ -528,24 +654,92 @@ export const automationMock = {
 
   setEnabled(id: string, enabled: boolean): Promise<AutomationTask> {
     const task = findTask(id);
+    // 重新启用后重新计数
+    if (enabled && !task.enabled) task.run_count = 0;
     task.enabled = enabled;
     task.next_run_at = nextRun(task.trigger, enabled);
     return delay(task);
   },
 
-  run(id: string): Promise<void> {
+  run(id: string): Promise<"started" | "queued"> {
     const task = findTask(id);
     const now = new Date();
-    runsByServer
-      .get(task.server_id)
-      ?.push(makeRun(task, now, "succeeded", { kind: "manual", variables: {} }));
+    const runs = runsByServer.get(task.server_id);
+    if (task.running) {
+      task.running.queued += 1;
+      runs?.push(
+        makeRun(
+          task,
+          now,
+          "queued",
+          { kind: "manual", variables: {} },
+          { queued_at: now.toISOString(), finished_at: null },
+        ),
+      );
+      return delay("queued", 300);
+    }
+    runs?.push(makeRun(task, now, "succeeded", { kind: "manual", variables: {} }));
     task.last_run = { at: now.toISOString(), status: "succeeded", error: null };
-    return delay(undefined, 600);
+    return delay("started", 600);
   },
 
+  /** 取消正在执行的这一次；队列里还有的话，下一次接着开始。 */
   cancel(id: string): Promise<void> {
-    findTask(id).running = null;
+    const task = findTask(id);
+    const now = new Date().toISOString();
+    const runs = (runsByServer.get(task.server_id) ?? []).filter((run) => run.task_id === id);
+    const current = runs.find((run) => run.status === "running");
+    if (current) Object.assign(current, { status: "cancelled", finished_at: now });
+    const next = runs.find((run) => run.status === "queued");
+    if (task.running && next) {
+      // 模拟数据里每次执行的步骤都一样，沿用当前的步骤名
+      const label = task.running.label;
+      Object.assign(next, {
+        status: "running",
+        started_at: now,
+        steps: [{ path: "1", label, status: "running", at: now, message: null }],
+      });
+      task.running = { ...task.running, step: 1, queued: Math.max(0, task.running.queued - 1) };
+    } else {
+      task.running = null;
+    }
     return delay(undefined);
+  },
+
+  /** 正在执行的一次和排队中的几次，按执行顺序。 */
+  activeRuns(taskId: string): Promise<AutomationRun[]> {
+    const task = findTask(taskId);
+    const runs = (runsByServer.get(task.server_id) ?? []).filter(
+      (run) => run.task_id === taskId && (run.status === "running" || run.status === "queued"),
+    );
+    return delay(
+      runs.toSorted((a, b) => executionOrder(a) - executionOrder(b)),
+      120,
+    );
+  },
+
+  /** 把排队中的几次移出队列；它们没有开始过，不留记录。 */
+  dequeue(taskId: string, runIds: string[] | "all"): Promise<void> {
+    const task = findTask(taskId);
+    const runs = runsByServer.get(task.server_id) ?? [];
+    const removed = new Set(
+      runs
+        .filter(
+          (run) =>
+            run.task_id === taskId &&
+            run.status === "queued" &&
+            (runIds === "all" || runIds.includes(run.id)),
+        )
+        .map((run) => run.id),
+    );
+    runsByServer.set(
+      task.server_id,
+      runs.filter((run) => !removed.has(run.id)),
+    );
+    if (task.running) {
+      task.running = { ...task.running, queued: Math.max(0, task.running.queued - removed.size) };
+    }
+    return delay(undefined, 200);
   },
 
   runs(serverId: string, from: Date, to: Date): Promise<AutomationRun[]> {

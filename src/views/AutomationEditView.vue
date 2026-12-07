@@ -23,6 +23,7 @@ import {
 import {
   buildExpression,
   defaultScheduleForm,
+  onceAt,
   parseExpression,
   validateSchedule,
   type ScheduleForm,
@@ -96,12 +97,18 @@ function fill(next: FormState) {
 
 // ---------------------------------------------------------------- 模板
 
-type TemplateKey = "safe_backup" | "daily_restart" | "crash_restart";
-const TEMPLATES: TemplateKey[] = ["safe_backup", "daily_restart", "crash_restart"];
+type TemplateKey = "safe_backup" | "daily_restart" | "crash_restart" | "player_welcome";
+const TEMPLATES: TemplateKey[] = [
+  "safe_backup",
+  "daily_restart",
+  "crash_restart",
+  "player_welcome",
+];
 const TEMPLATE_ICONS: Record<TemplateKey, string> = {
   safe_backup: "archive",
   daily_restart: "rotate-cw",
   crash_restart: "heart-pulse",
+  player_welcome: "hand",
 };
 
 function command(text: string): AutomationAction {
@@ -128,6 +135,18 @@ function applyTemplate(key: TemplateKey) {
       createAction("wait"),
       createAction("restart"),
     ];
+  } else if (key === "player_welcome") {
+    next.triggerKind = "event";
+    next.matcher = { event: "player_join", players: [], keyword: "", pattern: "" };
+    // 等玩家加载完再发，不然消息会被进服时的刷屏盖掉
+    next.actions = [
+      { ...(createAction("wait") as Extract<AutomationAction, { kind: "wait" }>), seconds: 3 },
+      command(i18n.t("automation.template_welcome_say")),
+    ];
+    // 几个人同时进服时排队依次欢迎，不漏掉任何人
+    next.settings.when_running = "queue";
+    next.settings.queue_limit = 20;
+    next.settings.rate_limit_per_minute = 30;
   } else {
     next.triggerKind = "event";
     next.matcher = { event: "server_crashed", players: [], keyword: "", pattern: "" };
@@ -234,10 +253,32 @@ watch(
   () => (expressionTouched.value = false),
 );
 
+/** 启用中的单次任务，时间已经过去就不会再执行了。 */
+const oncePassed = computed(() => {
+  if (form.triggerKind !== "schedule" || form.schedule.kind !== "once" || !form.enabled) {
+    return false;
+  }
+  const at = onceAt(form.schedule);
+  return at !== null && at.getTime() <= Date.now();
+});
+
+const isOnce = computed(() => form.triggerKind === "schedule" && form.schedule.kind === "once");
+
+// 单次执行只会执行一次，总执行次数固定为 1；换回周期时恢复原来的设置
+let maxRunsBeforeOnce: number | null = null;
+watch(isOnce, (once, was) => {
+  if (once) {
+    if (form.settings.max_runs !== 1) maxRunsBeforeOnce = form.settings.max_runs;
+    form.settings.max_runs = 1;
+  } else if (was) {
+    form.settings.max_runs = maxRunsBeforeOnce;
+  }
+});
+
 const scheduleErrors = computed(() => {
   if (form.triggerKind !== "schedule") return {};
   const error = validateSchedule(form.schedule);
-  if (!error) return {};
+  if (!error) return oncePassed.value ? { time: i18n.t("cron.error_past") } : {};
   if (error === "expression") {
     if (!form.schedule.expression.trim()) {
       return submitted.value ? { expression: i18n.t("cron.error_expression_required") } : {};
@@ -305,6 +346,7 @@ function hasProblems(): boolean {
     !form.name.trim() ||
     form.actions.length === 0 ||
     (form.triggerKind === "schedule" && validateSchedule(form.schedule) !== null) ||
+    oncePassed.value ||
     (form.triggerKind === "event" &&
       form.matcher.event === "custom" &&
       !form.matcher.pattern.trim()) ||
@@ -567,6 +609,7 @@ watch(
             v-if="advancedOpen"
             :settings="form.settings"
             :is-schedule="form.triggerKind === 'schedule'"
+            :is-once="isOnce"
           />
         </section>
       </template>

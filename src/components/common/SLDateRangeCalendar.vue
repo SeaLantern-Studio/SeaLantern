@@ -4,6 +4,8 @@
  * 选结束日期时悬停会预览区间。日期用 YYYY-MM-DD 字符串表示，含首尾两天。
  *
  * `months` 设为 2 时并排显示相邻两个月，左边的月份带“上个月”，右边的带“下个月”。
+ * `single` 时只选一天（from 和 to 相同），点一下就选定并触发 `pick`；
+ * `min` 之前的日期不能选。
  */
 import { computed, ref, watch } from "vue";
 import { ChevronLeft, ChevronRight } from "lucide-vue-next";
@@ -12,10 +14,15 @@ import { i18n } from "@language";
 const from = defineModel<string>("from", { required: true });
 const to = defineModel<string>("to", { required: true });
 
-const props = withDefaults(defineProps<{ weekStartsOn?: 0 | 1; months?: 1 | 2 }>(), {
-  weekStartsOn: 1,
-  months: 1,
-});
+const props = withDefaults(
+  defineProps<{ weekStartsOn?: 0 | 1; months?: 1 | 2; single?: boolean; min?: string }>(),
+  { weekStartsOn: 1, months: 1, single: false, min: "" },
+);
+
+const emit = defineEmits<{
+  /** single 模式下选定了一天。 */
+  pick: [key: string];
+}>();
 
 const pad = (value: number) => String(value).padStart(2, "0");
 const toKey = (date: Date) =>
@@ -98,6 +105,13 @@ const span = computed(() => {
 });
 
 function select(key: string) {
+  if (props.min && key < props.min) return;
+  if (props.single) {
+    from.value = key;
+    to.value = key;
+    emit("pick", key);
+    return;
+  }
   if (!picking.value) {
     picking.value = true;
     from.value = key;
@@ -122,6 +136,7 @@ function dayClass(cell: { key: string; outside: boolean; edgeStart: boolean; edg
     "is-hidden": cell.outside && props.months > 1,
     "is-outside": cell.outside,
     "is-today": cell.key === todayKey,
+    "is-disabled": !!props.min && cell.key < props.min,
     "is-in-range": inSpan,
     "is-start": cell.key === start,
     "is-end": cell.key === end,
@@ -175,6 +190,7 @@ defineExpose({
           :class="dayClass(cell)"
           :tabindex="cell.outside && months > 1 ? -1 : 0"
           :aria-pressed="cell.key === span[0] || cell.key === span[1]"
+          :disabled="!!min && cell.key < min"
           @click="select(cell.key)"
           @mouseenter="hovered = cell.key"
         >
@@ -286,6 +302,16 @@ defineExpose({
 
 .sl-calendar-day.is-outside {
   color: var(--sl-text-tertiary);
+}
+
+.sl-calendar-day.is-disabled {
+  color: var(--sl-text-tertiary);
+  opacity: 0.45;
+  cursor: default;
+}
+
+.sl-calendar-day.is-disabled:hover > span {
+  background: transparent;
 }
 
 .sl-calendar-day.is-hidden {

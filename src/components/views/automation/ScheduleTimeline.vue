@@ -139,6 +139,7 @@ function worst(statuses: EntryStatus[]): EntryStatus {
     "missed",
     "succeeded_with_skips",
     "running",
+    "queued",
   ] as const) {
     if (statuses.includes(status)) return status;
   }

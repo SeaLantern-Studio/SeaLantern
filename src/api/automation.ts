@@ -105,6 +105,11 @@ export interface AutomationSettings {
   listen_max_seconds: number;
   /** 只保留最近 N 次执行记录，null 表示不限。 */
   keep_runs: number | null;
+  /**
+   * 自动触发最多执行几次，满了之后任务自动停用；null 表示不限。
+   * 手动执行不计入；修改次数或重新启用后重新计数。
+   */
+  max_runs: number | null;
 }
 
 export function defaultAutomationSettings(): AutomationSettings {
@@ -118,6 +123,7 @@ export function defaultAutomationSettings(): AutomationSettings {
     max_depth: 3,
     listen_max_seconds: 3600,
     keep_runs: null,
+    max_runs: null,
   };
 }
 
@@ -126,6 +132,8 @@ export function defaultAutomationSettings(): AutomationSettings {
 // ---------------------------------------------------------------------------
 
 export type RunStatus =
+  /** 触发时上一次还没执行完，按“排队等待”设置在队列里等着。 */
+  | "queued"
   | "running"
   | "succeeded"
   | "succeeded_with_skips"
@@ -153,8 +161,16 @@ export interface AutomationTask extends AutomationTaskDraft {
   last_run: { at: string; status: RunStatus; error: string | null } | null;
   /** 被次数保护拦截的累计次数。 */
   rate_limited: number;
+  /** 自动触发已经执行的次数，用来和 `settings.max_runs` 比较；修改次数或重新启用时清零。 */
+  run_count: number;
   /** 正在执行时的进度。 */
-  running: { step: number; total: number; label: string } | null;
+  running: {
+    step: number;
+    total: number;
+    label: string;
+    /** 排在这一次后面等着执行的次数。 */
+    queued: number;
+  } | null;
 }
 
 export interface RunStep {
@@ -178,6 +194,11 @@ export interface AutomationRun {
     /** 触发时带来的变量，例如 { player: "Steve" }。 */
     variables: Record<string, string>;
   };
+  /**
+   * 排过队时是进入队列（触发）的时间，没排队为 null。
+   * 状态为 queued 时还没开始，started_at 和它相同。
+   */
+  queued_at: string | null;
   started_at: string;
   finished_at: string | null;
   status: RunStatus;
@@ -206,11 +227,20 @@ export const automationApi = {
   setEnabled(id: string, enabled: boolean): Promise<AutomationTask> {
     return automationMock.setEnabled(id, enabled);
   },
-  run(id: string): Promise<void> {
+  /** 立即执行；任务正在执行且设置了排队时加入队列。 */
+  run(id: string): Promise<"started" | "queued"> {
     return automationMock.run(id);
   },
   cancel(id: string): Promise<void> {
     return automationMock.cancel(id);
+  },
+  /** 正在执行和排队中的执行，按执行顺序。 */
+  activeRuns(taskId: string): Promise<AutomationRun[]> {
+    return automationMock.activeRuns(taskId);
+  },
+  /** 把排队中的执行移出队列，传 "all" 清空整个队列。 */
+  dequeue(taskId: string, runIds: string[] | "all"): Promise<void> {
+    return automationMock.dequeue(taskId, runIds);
   },
   /** 某服务器在时间区间内的执行记录（含已删除任务的记录）。 */
   runs(serverId: string, from: Date, to: Date): Promise<AutomationRun[]> {
