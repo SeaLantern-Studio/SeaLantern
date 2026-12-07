@@ -8,10 +8,13 @@
  * 星期统一写成 SUN..SAT：后端 `cron` crate 的数字星期以 1 表示周日，与常见
  * crontab（1 = 周一）不同，用名称可以避免歧义。
  *
+ * 单次执行用 `cron` crate 支持的第 7 段（年份）表示：`秒 分 时 日 月 * 年`，
+ * 到了那一刻执行一次，之后不会再匹配。
+ *
  * 本文件不依赖项目别名，供 `tests/*.mjs` 直接导入。
  */
 
-export type ScheduleKind = "interval" | "hourly" | "daily" | "weekly" | "custom";
+export type ScheduleKind = "once" | "interval" | "hourly" | "daily" | "weekly" | "custom";
 
 export interface ScheduleForm {
   kind: ScheduleKind;
@@ -19,8 +22,10 @@ export interface ScheduleForm {
   intervalMinutes: number;
   /** hourly：每小时的第几分钟（本地）。 */
   minute: number;
-  /** daily / weekly：本地时间 "HH:MM"。 */
+  /** once / daily / weekly：本地时间 "HH:MM"。 */
   time: string;
+  /** once：本地日期 "YYYY-MM-DD"。 */
+  date: string;
   /** weekly：本地星期，0 = 周日 … 6 = 周六。 */
   weekdays: number[];
   /** custom：用户输入的表达式（UTC）。 */
@@ -39,9 +44,43 @@ export function defaultScheduleForm(): ScheduleForm {
     intervalMinutes: 30,
     minute: 0,
     time: "04:00",
+    date: tomorrowKey(),
     weekdays: [1],
     expression: "",
   };
+}
+
+const pad = (value: number) => String(value).padStart(2, "0");
+
+/** 本地日期的 "YYYY-MM-DD"。 */
+export function toDateKey(date: Date): string {
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
+/** 单次执行默认选明天，避免一切换过来就是已经过去的时间。 */
+function tomorrowKey(): string {
+  const date = new Date();
+  date.setDate(date.getDate() + 1);
+  return toDateKey(date);
+}
+
+function parseDate(key: string): { year: number; month: number; day: number } | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(key.trim());
+  if (!match) return null;
+  const [year, month, day] = [Number(match[1]), Number(match[2]), Number(match[3])];
+  const check = new Date(year, month - 1, day);
+  if (check.getFullYear() !== year || check.getMonth() !== month - 1 || check.getDate() !== day) {
+    return null;
+  }
+  return { year, month, day };
+}
+
+/** 单次执行的时刻（本地时间），表单不完整时为 null。 */
+export function onceAt(form: ScheduleForm): Date | null {
+  const date = parseDate(form.date);
+  const time = parseTime(form.time);
+  if (!date || time === null) return null;
+  return new Date(date.year, date.month - 1, date.day, Math.floor(time / 60), time % 60);
 }
 
 /** 当前本地时区相对 UTC 的偏移（分钟，UTC = 本地 + offset），与 `Date#getTimezoneOffset` 一致。 */
@@ -69,8 +108,13 @@ function formatTime(totalMinutes: number): string {
 }
 
 /** 表单校验：返回第一个问题对应的键，没有问题时返回 null。 */
-export function validateSchedule(form: ScheduleForm): "time" | "weekdays" | "expression" | null {
+export function validateSchedule(
+  form: ScheduleForm,
+): "date" | "time" | "weekdays" | "expression" | null {
   switch (form.kind) {
+    case "once":
+      if (parseDate(form.date) === null) return "date";
+      return parseTime(form.time) === null ? "time" : null;
     case "daily":
       return parseTime(form.time) === null ? "time" : null;
     case "weekly":
@@ -92,6 +136,15 @@ export function validateSchedule(form: ScheduleForm): "time" | "weekdays" | "exp
  */
 export function buildExpression(form: ScheduleForm, offset = currentTimezoneOffset()): string {
   switch (form.kind) {
+    case "once": {
+      const date = parseDate(form.date) ?? { year: 1970, month: 1, day: 1 };
+      const local = parseTime(form.time) ?? 0;
+      // 按给定偏移换算成 UTC，用 Date.UTC 处理跨日、跨月、跨年
+      const utc = new Date(
+        Date.UTC(date.year, date.month - 1, date.day, 0, local) + offset * 60_000,
+      );
+      return `0 ${utc.getUTCMinutes()} ${utc.getUTCHours()} ${utc.getUTCDate()} ${utc.getUTCMonth() + 1} * ${utc.getUTCFullYear()}`;
+    }
     case "interval":
       return `0 */${form.intervalMinutes} * * * *`;
     case "hourly":
@@ -142,6 +195,7 @@ export function parseExpression(
 ): ScheduleForm {
   const form: ScheduleForm = { ...defaultScheduleForm(), kind: "custom", expression };
   const fields = expression.trim().split(/\s+/);
+  if (fields.length === 7) return parseOnce(fields, offset) ?? form;
   if (fields.length === 5) fields.unshift("0");
   if (fields.length !== 6) return form;
 
@@ -181,6 +235,23 @@ export function parseExpression(
   return { ...form, kind: "weekly", time, weekdays, expression: "" };
 }
 
+/** 识别 `0 分 时 日 月 * 年` 形式的单次执行，换算回本地日期和时间。 */
+function parseOnce(fields: string[], offset: number): ScheduleForm | null {
+  const [second, minuteField, hourField, dayField, monthField, dayOfWeek, yearField] = fields;
+  if (second !== "0" || dayOfWeek !== "*" || !/^\d{4}$/.test(yearField)) return null;
+  const minute = parseInteger(minuteField, 59);
+  const hour = parseInteger(hourField, 23);
+  const day = parseInteger(dayField, 31);
+  const month = parseInteger(monthField, 12);
+  if (minute === null || hour === null || !day || !month) return null;
+  const local = new Date(
+    Date.UTC(Number(yearField), month - 1, day, hour, minute) - offset * 60_000,
+  );
+  const date = `${local.getUTCFullYear()}-${pad(local.getUTCMonth() + 1)}-${pad(local.getUTCDate())}`;
+  const time = `${pad(local.getUTCHours())}:${pad(local.getUTCMinutes())}`;
+  return { ...defaultScheduleForm(), kind: "once", date, time };
+}
+
 function matchesLocal(form: ScheduleForm, date: Date): boolean {
   const minutes = date.getHours() * 60 + date.getMinutes();
   switch (form.kind) {
@@ -192,6 +263,8 @@ function matchesLocal(form: ScheduleForm, date: Date): boolean {
       return minutes === parseTime(form.time);
     case "weekly":
       return minutes === parseTime(form.time) && form.weekdays.includes(date.getDay());
+    case "once":
+      return date.getTime() === onceAt(form)?.getTime();
     case "custom":
       return false;
   }
@@ -204,6 +277,10 @@ function matchesLocal(form: ScheduleForm, date: Date): boolean {
  */
 export function previewNextRun(form: ScheduleForm, now = new Date()): Date | null {
   if (form.kind === "custom" || validateSchedule(form) !== null) return null;
+  if (form.kind === "once") {
+    const at = onceAt(form);
+    return at && at > now ? at : null;
+  }
   const candidate = new Date(now);
   candidate.setSeconds(0, 0);
   for (let step = 0; step < 8 * MINUTES_PER_DAY; step += 1) {
@@ -220,6 +297,10 @@ export function previewNextRun(form: ScheduleForm, now = new Date()): Date | nul
  */
 export function occurrencesBetween(form: ScheduleForm, from: Date, to: Date, limit = 2000): Date[] {
   if (form.kind === "custom" || validateSchedule(form) !== null) return [];
+  if (form.kind === "once") {
+    const at = onceAt(form);
+    return at && at >= from && at < to ? [at] : [];
+  }
   const result: Date[] = [];
   const candidate = new Date(from);
   candidate.setSeconds(0, 0);

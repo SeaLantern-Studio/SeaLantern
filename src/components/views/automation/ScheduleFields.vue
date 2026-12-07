@@ -1,25 +1,33 @@
 <script setup lang="ts">
 /** 定时触发的表单行（嵌在编辑页的两列表单网格里）。 */
-import { computed } from "vue";
-import { CalendarClock } from "lucide-vue-next";
+import { computed, ref } from "vue";
+import { CalendarClock, CalendarDays, ChevronDown } from "lucide-vue-next";
 import { i18n } from "@language";
 import {
   INTERVAL_OPTIONS,
   previewNextRun,
+  toDateKey,
   validateSchedule,
   type ScheduleForm,
   type ScheduleKind,
 } from "@utils/cronSchedule";
-import { describeSchedule, formatDateTime } from "@components/views/cron/scheduleText";
+import {
+  describeSchedule,
+  formatDateTime,
+  formatLongDate,
+} from "@components/views/cron/scheduleText";
+import SLPopover from "@components/common/SLPopover.vue";
+import SLDateRangeCalendar from "@components/common/SLDateRangeCalendar.vue";
+import SLTimeInput from "@components/common/SLTimeInput.vue";
 
 const props = defineProps<{
   schedule: ScheduleForm;
-  errors: Partial<Record<"time" | "weekdays" | "expression", string>>;
+  errors: Partial<Record<"date" | "time" | "weekdays" | "expression", string>>;
 }>();
 
 const emit = defineEmits<{ expressionBlur: [] }>();
 
-const KINDS: ScheduleKind[] = ["interval", "hourly", "daily", "weekly", "custom"];
+const KINDS: ScheduleKind[] = ["interval", "hourly", "daily", "weekly", "once", "custom"];
 const kindTabs = computed(() =>
   KINDS.map((kind) => ({ key: kind, label: i18n.t(`cron.kind_${kind}`) })),
 );
@@ -28,18 +36,19 @@ const kindTabs = computed(() =>
 const weekdayOrder = [1, 2, 3, 4, 5, 6, 0];
 
 const pad = (value: number) => String(value).padStart(2, "0");
-const hourOptions = Array.from({ length: 24 }, (_, h) => ({ value: pad(h), label: pad(h) }));
-const minuteOptions = Array.from({ length: 60 }, (_, m) => ({ value: pad(m), label: pad(m) }));
 const intervalOptions = INTERVAL_OPTIONS.map((n) => ({ value: n, label: String(n) }));
 const hourlyMinuteOptions = Array.from({ length: 60 }, (_, m) => ({ value: m, label: pad(m) }));
 
-const timeHour = computed({
-  get: () => props.schedule.time.split(":")[0] ?? "00",
-  set: (value: string) => (props.schedule.time = `${value}:${timeMinute.value}`),
+/** 单次执行的日期：日历只有一个日期，from 和 to 都指向它。 */
+const dateOpen = ref(false);
+const todayKey = toDateKey(new Date());
+const dateModel = computed({
+  get: () => props.schedule.date,
+  set: (value: string) => (props.schedule.date = value),
 });
-const timeMinute = computed({
-  get: () => props.schedule.time.split(":")[1] ?? "00",
-  set: (value: string) => (props.schedule.time = `${timeHour.value}:${value}`),
+const dateLabel = computed(() => {
+  const [year, month, day] = props.schedule.date.split("-").map(Number);
+  return year && month && day ? formatLongDate(new Date(year, month - 1, day)) : "";
 });
 
 function toggleWeekday(day: number) {
@@ -101,7 +110,39 @@ const preview = computed(() => {
     </div>
   </div>
 
-  <template v-else-if="schedule.kind === 'daily' || schedule.kind === 'weekly'">
+  <template
+    v-else-if="schedule.kind === 'daily' || schedule.kind === 'weekly' || schedule.kind === 'once'"
+  >
+    <div v-if="schedule.kind === 'once'" class="auto-field">
+      <span class="auto-field-label">{{ i18n.t("cron.date") }}</span>
+      <div class="auto-field-control">
+        <SLPopover v-model:open="dateOpen">
+          <template #trigger="{ toggle }">
+            <button
+              type="button"
+              class="auto-date-trigger"
+              :class="{ 'is-open': dateOpen }"
+              :aria-expanded="dateOpen"
+              @click="toggle"
+            >
+              <CalendarDays :size="15" class="auto-date-trigger-icon" />
+              <span class="auto-date-trigger-text">{{ dateLabel }}</span>
+              <ChevronDown :size="15" class="auto-date-trigger-chevron" />
+            </button>
+          </template>
+          <div class="auto-date-panel">
+            <SLDateRangeCalendar
+              v-model:from="dateModel"
+              v-model:to="dateModel"
+              single
+              :min="todayKey"
+              @pick="dateOpen = false"
+            />
+          </div>
+        </SLPopover>
+        <p v-if="errors.date" class="auto-error">{{ errors.date }}</p>
+      </div>
+    </div>
     <div v-if="schedule.kind === 'weekly'" class="auto-field">
       <span class="auto-field-label">{{ i18n.t("cron.weekdays") }}</span>
       <div class="auto-field-control">
@@ -124,23 +165,7 @@ const preview = computed(() => {
     <div class="auto-field">
       <span class="auto-field-label">{{ i18n.t("cron.time_at") }}</span>
       <div class="auto-field-control">
-        <div class="auto-inline">
-          <cmz-select
-            :model-value="timeHour"
-            :options="hourOptions"
-            max-height="220px"
-            class="auto-select-narrow"
-            @update:model-value="(v: string | number) => (timeHour = String(v))"
-          />
-          <span class="auto-time-colon">:</span>
-          <cmz-select
-            :model-value="timeMinute"
-            :options="minuteOptions"
-            max-height="220px"
-            class="auto-select-narrow"
-            @update:model-value="(v: string | number) => (timeMinute = String(v))"
-          />
-        </div>
+        <SLTimeInput v-model="schedule.time" :invalid="!!errors.time" />
         <p v-if="errors.time" class="auto-error">{{ errors.time }}</p>
       </div>
     </div>

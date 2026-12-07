@@ -290,8 +290,12 @@ async function toggleEnabled(task: AutomationTask, enabled: boolean) {
 async function runNow(task: AutomationTask) {
   busyId.value = task.id;
   try {
-    await automationApi.run(task.id);
-    toast.success(i18n.t("automation.run_started", { name: task.name }));
+    const result = await automationApi.run(task.id);
+    toast.success(
+      i18n.t(result === "queued" ? "automation.run_queued" : "automation.run_started", {
+        name: task.name,
+      }),
+    );
     await loadTasks(true);
   } finally {
     busyId.value = null;
@@ -506,6 +510,7 @@ onDeactivated(() => {
           @remove="deleteTarget = task"
           @history="openHistory(task)"
           @open-last="openHistory(task, true)"
+          @open-queue="openHistory(task)"
         />
       </ul>
     </template>
@@ -531,6 +536,7 @@ onDeactivated(() => {
       :focus-at="historyFocusAt"
       :now="now"
       scope=".app-content"
+      @changed="loadTasks(true)"
     />
 
     <SLConfirmDialog

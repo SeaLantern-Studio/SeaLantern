@@ -7,6 +7,7 @@ import {
   CircleDashed,
   CircleSlash,
   Hand,
+  Hourglass,
   Loader,
   SkipForward,
 } from "lucide-vue-next";
@@ -18,6 +19,7 @@ import { eventLabel } from "./automationText";
 export type EntryStatus = RunStatus | "planned";
 
 export const RUN_STATUS_ICONS: Record<EntryStatus, Component> = {
+  queued: Hourglass,
   running: Loader,
   succeeded: CircleCheck,
   succeeded_with_skips: SkipForward,
@@ -30,6 +32,7 @@ export const RUN_STATUS_ICONS: Record<EntryStatus, Component> = {
 
 /** 结果标签的颜色，和任务卡片上的一致。 */
 export const RUN_STATUS_TONE: Record<RunStatus, string> = {
+  queued: "is-muted",
   running: "is-running",
   succeeded: "is-success",
   succeeded_with_skips: "is-warning",
@@ -45,6 +48,7 @@ export const RUN_STATUS_TONE: Record<RunStatus, string> = {
  */
 export function describeRun(run: AutomationRun, withEvent = true): string {
   if (run.status === "missed") return i18n.t("automation.detail_missed");
+  if (run.status === "queued" && withEvent) return i18n.t("automation.detail_queued");
   if (run.error) return run.error;
   const skipped = run.steps.find((step) => step.status === "skipped");
   if (skipped)

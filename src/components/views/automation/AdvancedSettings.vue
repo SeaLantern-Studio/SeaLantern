@@ -4,7 +4,12 @@ import { computed } from "vue";
 import { i18n } from "@language";
 import type { AutomationSettings } from "@api/automation";
 
-const props = defineProps<{ settings: AutomationSettings; isSchedule: boolean }>();
+const props = defineProps<{
+  settings: AutomationSettings;
+  isSchedule: boolean;
+  /** 单次执行：总执行次数固定为 1，不能改。 */
+  isOnce: boolean;
+}>();
 
 function clamp(value: string, min: number, max: number): number {
   const parsed = Math.round(Number(value));
@@ -21,6 +26,11 @@ const noticeOptions = computed(() => [
   { value: "page", label: i18n.t("automation.notice_page") },
   { value: "system", label: i18n.t("automation.notice_system") },
 ]);
+
+const runsLimited = computed({
+  get: () => props.settings.max_runs !== null,
+  set: (value: boolean) => (props.settings.max_runs = value ? 10 : null),
+});
 
 const keepLimited = computed({
   get: () => props.settings.keep_runs !== null,
@@ -78,6 +88,29 @@ const keepLimited = computed({
           :options="noticeOptions"
           class="auto-select-mid"
         />
+      </div>
+    </div>
+
+    <div class="auto-field">
+      <span class="auto-field-label">{{ i18n.t("automation.field_max_runs") }}</span>
+      <div class="auto-field-control">
+        <div class="auto-inline">
+          <cmz-switch v-model="runsLimited" :disabled="isOnce" />
+          <span v-if="!runsLimited">{{ i18n.t("automation.max_runs_unlimited") }}</span>
+          <template v-else>
+            <span>{{ i18n.t("automation.max_runs_prefix") }}</span>
+            <cmz-input
+              :model-value="String(settings.max_runs)"
+              type="number"
+              class="auto-input-number"
+              :disabled="isOnce"
+              @update:model-value="(v: string) => (settings.max_runs = clamp(v, 1, 100000))"
+            />
+            <span>{{ i18n.t("automation.max_runs_suffix") }}</span>
+          </template>
+        </div>
+        <p v-if="isOnce" class="auto-hint">{{ i18n.t("automation.max_runs_once_hint") }}</p>
+        <p v-else-if="runsLimited" class="auto-hint">{{ i18n.t("automation.max_runs_hint") }}</p>
       </div>
     </div>
 

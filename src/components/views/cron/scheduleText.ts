@@ -26,9 +26,26 @@ export function describeSchedule(form: ScheduleForm): string {
         days: describeWeekdays(form.weekdays),
         time: form.time,
       });
+    case "once": {
+      const [year, month, day] = form.date.split("-").map(Number);
+      return i18n.t("cron.summary_once", {
+        date: formatLongDate(new Date(year, month - 1, day)),
+        time: form.time,
+      });
+    }
     case "custom":
       return i18n.t("cron.summary_custom", { expr: form.expression });
   }
+}
+
+/** 完整日期，例如「2026年12月24日周四」；今年的日期省略年份。 */
+export function formatLongDate(date: Date): string {
+  return date.toLocaleDateString(i18n.getLocale(), {
+    year: date.getFullYear() === new Date().getFullYear() ? undefined : "numeric",
+    month: "long",
+    day: "numeric",
+    weekday: "short",
+  });
 }
 
 /** 绝对时间，例如「12月7日 周一 04:00」。 */

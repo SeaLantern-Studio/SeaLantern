@@ -1017,7 +1017,8 @@ button.auto-subrow:hover {
 }
 
 .is-missed .auto-row-status,
-.is-cancelled .auto-row-status {
+.is-cancelled .auto-row-status,
+.is-queued .auto-row-status {
   color: var(--sl-text-tertiary);
 }
 
@@ -1198,14 +1199,56 @@ button.auto-subrow {
 }
 
 .auto-runs-detail {
-  overflow: hidden;
+  display: flex;
+  align-items: center;
+  gap: var(--sl-space-sm);
+  min-width: 0;
   color: var(--sl-text-secondary);
+}
+
+.auto-runs-detail-text {
+  overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .auto-runs-item.is-failed .auto-runs-detail,
 .auto-runs-item.is-interrupted .auto-runs-detail {
+  color: var(--sl-error);
+}
+
+/* 执行队列：每行右侧带取消或移出按钮 */
+.auto-runs-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.auto-runs-row .auto-runs-item {
+  flex: 1;
+  min-width: 0;
+}
+
+.auto-runs-row-action {
+  flex-shrink: 0;
+  color: var(--sl-text-tertiary);
+}
+
+.auto-runs-step {
+  flex-shrink: 0;
+  font-size: var(--sl-font-size-xs);
+  color: var(--sl-text-tertiary);
+  white-space: nowrap;
+}
+
+/* 标题行左右各缩进了 sl-space-sm，按钮往右抵消掉，和下面每行的叉号右边对齐 */
+.auto-runs-queue-clear {
+  align-self: center;
+  margin: -4px calc(-1 * var(--sl-space-sm)) -4px auto;
+}
+
+/* 文字按钮平时就是红字，和只在悬停时变红的图标按钮区分开：一眼能看出是批量清除 */
+.cmz-button.cmz-button--ghost.auto-runs-queue-clear:not(:disabled) {
   color: var(--sl-error);
 }
 
@@ -1518,6 +1561,12 @@ button.auto-subrow {
   color: var(--sl-text-secondary);
 }
 
+/* 输入框前后的短文字不换行，宽度不够时让下拉框收窄 */
+.auto-inline > span {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
 .auto-field-control.auto-inline {
   flex-direction: row;
 }
@@ -1549,6 +1598,53 @@ button.auto-subrow {
 .auto-input-number {
   flex: 0 0 96px;
   width: 96px;
+}
+
+/* 单次执行的日期按钮，外观和下拉框一致 */
+.auto-date-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sl-space-sm);
+  width: 240px;
+  height: 36px;
+  padding: 0 12px;
+  border: 1px solid var(--sl-border);
+  border-radius: var(--sl-radius-md);
+  background: var(--sl-surface);
+  font: inherit;
+  font-size: var(--sl-font-size-sm);
+  color: var(--sl-text-primary);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.15s ease;
+}
+
+.auto-date-trigger:hover,
+.auto-date-trigger.is-open {
+  border-color: var(--sl-primary);
+}
+
+.auto-date-trigger-icon,
+.auto-date-trigger-chevron {
+  flex-shrink: 0;
+  color: var(--sl-text-tertiary);
+}
+
+.auto-date-trigger-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.auto-date-trigger-chevron {
+  transition: transform 0.15s ease;
+}
+
+.auto-date-trigger.is-open .auto-date-trigger-chevron {
+  transform: rotate(180deg);
+}
+
+.auto-date-panel {
+  padding: var(--sl-space-md);
 }
 
 .auto-time-colon {
