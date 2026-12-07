@@ -1,16 +1,16 @@
 //! 应用层服务实现模块。
 //!
 //! 存放各类宿主能力的默认实现（如 [`CoreInstanceService`]、[`CoreSystemService`]、
-//! [`CoreServerService`]、[`CoreDownloadService`]、[`CoreCronTaskService`]、
+//! [`CoreServerService`]、[`CoreDownloadService`]、[`CoreAutomationService`]、
 //! [`CoreJavaService`]、[`CoreServerCatalogService`]、[`CoreProvisioningService`]、
 //! [`CoreOnlineTunnelService`]、[`CoreUpdateInstallService`]），实现
 //! `application::port` 的能力端口，由 `services` 装配层组装进应用服务容器。
 
+mod automation;
 mod backup;
 mod catalog;
 mod command_capture;
 mod console;
-mod cron;
 mod download;
 mod instance;
 mod java;
@@ -31,11 +31,13 @@ mod system;
 mod update;
 mod update_install;
 
+pub use automation::{
+    AutomationChanged, AutomationHost, CoreAutomationService, HostError, ServerHost,
+};
 pub use backup::CoreBackupService;
 pub use catalog::CoreServerCatalogService;
 pub use command_capture::{CaptureError, capture_command_output};
 pub use console::CoreConsoleService;
-pub use cron::CoreCronTaskService;
 pub use download::CoreDownloadService;
 pub use instance::CoreInstanceService;
 pub use java::CoreJavaService;

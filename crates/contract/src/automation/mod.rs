@@ -1,0 +1,579 @@
+//! 服务器自动任务契约模型。
+//!
+//! 一个自动任务由触发方式（定时或服务器事件）、按顺序执行的动作列表和执行规则组成。
+//! 字段与前端 `src/api/automation.ts` 一一对应，JSON 一律 snake_case。
+//!
+//! 给人看的文字（步骤名称、错误原因）不在这里生成：步骤带上执行时的动作快照，错误带
+//! 代码和参数，由前端按界面语言翻译。
+
+use std::collections::BTreeMap;
+
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+
+use crate::backup::BackupContentType;
+
+// ---------------------------------------------------------------------------
+// 触发方式
+// ---------------------------------------------------------------------------
+
+/// 可以触发任务或被“监听”动作等待的服务器事件。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AutomationEventKind {
+    /// 玩家进入服务器（日志）。
+    PlayerJoin,
+    /// 玩家离开服务器（日志）。
+    PlayerLeave,
+    /// 玩家登录（日志，带 IP 等信息的那一行）。
+    PlayerLogin,
+    /// 玩家聊天（日志）。
+    PlayerChat,
+    /// 玩家达成进度（日志）。
+    PlayerAdvancement,
+    /// 服务器启动完成（日志里的 `Done (...)!`）。
+    ServerReady,
+    /// 服务器卡顿（日志里的 `Can't keep up!`）。
+    ServerLag,
+    /// 服务器进程已启动（进程状态）。
+    ServerStarted,
+    /// 服务器进程正常停止（进程状态）。
+    ServerStopped,
+    /// 服务器进程异常退出（进程状态）。
+    ServerCrashed,
+    /// 用正则匹配任意一行日志。
+    Custom,
+}
+
+/// 事件匹配条件：触发方式和“监听”动作共用。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EventMatcher {
+    pub event: AutomationEventKind,
+    /// 只对这些玩家生效（空表示所有玩家），仅玩家类事件。
+    #[serde(default)]
+    pub players: Vec<String>,
+    /// 聊天消息需包含的关键词（空表示不限），仅聊天事件。
+    #[serde(default)]
+    pub keyword: String,
+    /// 自定义正则，匹配整行日志；命名分组即变量。仅 `custom`。
+    #[serde(default)]
+    pub pattern: String,
+}
+
+/// 任务的触发方式。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum AutomationTrigger {
+    /// 定时触发。`cron_expression` 按本机时区计算：6 段 cron、带年份的 7 段（单次），
+    /// 或 `@every Nm`（每天从 0:00 起每 N 分钟）。
+    Schedule { cron_expression: String },
+    /// 服务器事件触发。
+    Event(EventMatcher),
+}
+
+// ---------------------------------------------------------------------------
+// 动作
+// ---------------------------------------------------------------------------
+
+/// 条件不满足时（例如启动时服务器已在运行）的处理方式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WhenUnmet {
+    Fail,
+    Skip,
+}
+
+/// 备份时服务器正在运行的处理方式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BackupWhenRunning {
+    Skip,
+    Fail,
+    /// 先停服，备份后再启动。
+    StopAndResume,
+}
+
+/// 任务里的一个动作。`id` 由前端生成，用来在执行记录里对应到动作。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum AutomationAction {
+    /// 向控制台发送命令，`text` 一行一条，按顺序发送。
+    Command {
+        id: String,
+        text: String,
+        when_unmet: WhenUnmet,
+    },
+    Wait {
+        id: String,
+        seconds: u32,
+    },
+    Start {
+        id: String,
+        wait_ready: bool,
+        timeout_seconds: u32,
+        when_unmet: WhenUnmet,
+    },
+    /// `force_after_seconds` 为空时不强制结束。
+    Stop {
+        id: String,
+        force_after_seconds: Option<u32>,
+        when_unmet: WhenUnmet,
+    },
+    Restart {
+        id: String,
+        wait_ready: bool,
+        timeout_seconds: u32,
+    },
+    Backup {
+        id: String,
+        contents: Vec<BackupContentType>,
+        when_running: BackupWhenRunning,
+    },
+    Notify {
+        id: String,
+        title: String,
+        message: String,
+    },
+    /// 等待某个事件，匹配到或超时后分别执行对应分支。
+    Listen {
+        id: String,
+        matcher: EventMatcher,
+        timeout_seconds: u32,
+        on_match: Vec<AutomationAction>,
+        on_timeout: Vec<AutomationAction>,
+    },
+    RecordStart {
+        id: String,
+    },
+    RecordStop {
+        id: String,
+    },
+    /// 立即结束这次执行，`success` 决定记为成功还是失败。
+    End {
+        id: String,
+        success: bool,
+    },
+}
+
+impl AutomationAction {
+    pub fn id(&self) -> &str {
+        match self {
+            Self::Command { id, .. }
+            | Self::Wait { id, .. }
+            | Self::Start { id, .. }
+            | Self::Stop { id, .. }
+            | Self::Restart { id, .. }
+            | Self::Backup { id, .. }
+            | Self::Notify { id, .. }
+            | Self::Listen { id, .. }
+            | Self::RecordStart { id }
+            | Self::RecordStop { id }
+            | Self::End { id, .. } => id,
+        }
+    }
+
+    /// 执行记录里的动作快照：监听的分支只看各自的步骤，这里清空，避免整棵树重复存。
+    pub fn snapshot(&self) -> Self {
+        match self {
+            Self::Listen { id, matcher, timeout_seconds, .. } => Self::Listen {
+                id: id.clone(),
+                matcher: matcher.clone(),
+                timeout_seconds: *timeout_seconds,
+                on_match: Vec::new(),
+                on_timeout: Vec::new(),
+            },
+            other => other.clone(),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 执行规则
+// ---------------------------------------------------------------------------
+
+/// 任务正在执行时又被触发的处理方式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WhenRunning {
+    Skip,
+    Queue,
+}
+
+/// 有触发没执行时的提醒方式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SkipNotice {
+    Page,
+    System,
+}
+
+/// 执行失败时的提醒方式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FailureNotice {
+    Off,
+    Page,
+    System,
+}
+
+/// 任务的执行规则。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AutomationSettings {
+    pub when_running: WhenRunning,
+    pub queue_limit: u32,
+    /// 每分钟最多执行几次（按过去 60 秒滚动计算）。
+    pub rate_limit_per_minute: u32,
+    pub skip_notice: SkipNotice,
+    pub failure_notice: FailureNotice,
+    /// 软件未运行期间错过的定时触发是否补跑，以及最多补跑几次。
+    pub catch_up: bool,
+    pub catch_up_limit: u32,
+    /// 监听分支的最大嵌套层数。
+    pub max_depth: u32,
+    /// 监听动作的最长等待时间（秒）。
+    pub listen_max_seconds: u32,
+    /// 只保留最近 N 次执行记录，空表示不限。
+    pub keep_runs: Option<u32>,
+    /// 自动触发最多执行几次，满了之后任务自动停用；空表示不限。手动执行不计入。
+    pub max_runs: Option<u32>,
+}
+
+impl Default for AutomationSettings {
+    fn default() -> Self {
+        Self {
+            when_running: WhenRunning::Skip,
+            queue_limit: 5,
+            rate_limit_per_minute: 10,
+            skip_notice: SkipNotice::Page,
+            failure_notice: FailureNotice::Page,
+            catch_up: false,
+            catch_up_limit: 1,
+            max_depth: 3,
+            listen_max_seconds: 3600,
+            keep_runs: None,
+            max_runs: None,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 任务
+// ---------------------------------------------------------------------------
+
+/// 创建或修改任务时提交的内容。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AutomationTaskDraft {
+    pub server_id: String,
+    pub name: String,
+    /// 图标名，为空时按触发方式显示默认图标。
+    pub icon: Option<String>,
+    /// 图标颜色名，为空时跟随触发方式。
+    pub icon_color: Option<String>,
+    pub enabled: bool,
+    pub trigger: AutomationTrigger,
+    pub actions: Vec<AutomationAction>,
+    pub settings: AutomationSettings,
+}
+
+/// 执行的结果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunStatus {
+    /// 触发时上一次还没执行完，在队列里等着。
+    Queued,
+    Running,
+    Succeeded,
+    /// 成功，但有步骤因为条件不满足被跳过。
+    SucceededWithSkips,
+    Failed,
+    /// 被用户取消。
+    Cancelled,
+    /// 执行中软件退出。
+    Interrupted,
+    /// 软件没在运行，错过了定时触发且没有补跑。
+    Missed,
+}
+
+impl RunStatus {
+    /// 已经结束（不会再变）。
+    pub const fn is_finished(self) -> bool {
+        !matches!(self, Self::Queued | Self::Running)
+    }
+}
+
+/// 交给前端翻译的一句话：`code` 对应文案，`params` 填进占位符。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunMessage {
+    pub code: String,
+    #[serde(default)]
+    pub params: BTreeMap<String, String>,
+}
+
+impl RunMessage {
+    pub fn new(code: impl Into<String>) -> Self {
+        Self {
+            code: code.into(),
+            params: BTreeMap::new(),
+        }
+    }
+
+    pub fn with(mut self, key: impl Into<String>, value: impl ToString) -> Self {
+        self.params.insert(key.into(), value.to_string());
+        self
+    }
+}
+
+/// 监听动作的分支。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ListenBranch {
+    OnMatch,
+    OnTimeout,
+}
+
+/// 步骤路径的一段：第几步（从 1 起），或进入了监听的哪个分支。
+///
+/// 例如 `[3, "on_match", 1]` 是第 3 步监听到之后分支里的第 1 步。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum StepPathPart {
+    Index(u32),
+    Branch(ListenBranch),
+}
+
+/// 执行失败的原因：哪一步（不属于某一步时为空）、为什么。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunError {
+    pub step: Option<Vec<StepPathPart>>,
+    pub message: RunMessage,
+}
+
+/// 卡片上显示的上一次执行。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LastRun {
+    pub at: DateTime<Utc>,
+    pub status: RunStatus,
+    pub error: Option<RunError>,
+}
+
+/// 正在执行时的进度。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunningState {
+    /// 顶层的第几步（从 1 起）和总步数。
+    pub step: u32,
+    pub total: u32,
+    /// 正在执行的动作（快照）。
+    pub action: AutomationAction,
+    /// 排在这一次后面等着执行的次数。
+    pub queued: u32,
+}
+
+/// 任务的完整状态。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AutomationTask {
+    pub id: String,
+    #[serde(flatten)]
+    pub draft: AutomationTaskDraft,
+    pub next_run_at: Option<DateTime<Utc>>,
+    pub last_run: Option<LastRun>,
+    /// 上次查看之后没执行的触发次数，打开“未执行”列表后清零。
+    pub skipped_unseen: u32,
+    /// 自动触发已经执行的次数，和 `settings.max_runs` 比较；修改次数或重新启用时清零。
+    pub run_count: u32,
+    pub running: Option<RunningState>,
+}
+
+// ---------------------------------------------------------------------------
+// 执行记录
+// ---------------------------------------------------------------------------
+
+/// 这次执行是怎么被触发的。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunTriggerKind {
+    Schedule,
+    Event,
+    Manual,
+}
+
+/// 触发信息。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunTrigger {
+    pub kind: RunTriggerKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event: Option<AutomationEventKind>,
+    /// 触发时带来的变量，例如 `{ "player": "Steve" }`。
+    #[serde(default)]
+    pub variables: BTreeMap<String, String>,
+}
+
+/// 步骤的结果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StepStatus {
+    Succeeded,
+    Skipped,
+    Failed,
+    Running,
+}
+
+/// 执行过的一个步骤。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunStep {
+    pub path: Vec<StepPathPart>,
+    /// 执行时的动作快照（任务之后被修改也不影响记录）。
+    pub action: AutomationAction,
+    pub status: StepStatus,
+    pub at: DateTime<Utc>,
+    pub message: Option<RunMessage>,
+}
+
+/// 一次执行。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AutomationRun {
+    pub id: String,
+    pub task_id: String,
+    pub task_name: String,
+    /// 任务已被删除，记录仍保留。
+    pub task_deleted: bool,
+    pub trigger: RunTrigger,
+    /// 排过队时是进入队列的时间，没排队为空。状态为 queued 时 `started_at` 和它相同。
+    pub queued_at: Option<DateTime<Utc>>,
+    pub started_at: DateTime<Utc>,
+    pub finished_at: Option<DateTime<Utc>>,
+    pub status: RunStatus,
+    pub error: Option<RunError>,
+    pub steps: Vec<RunStep>,
+    /// 记录下来的控制台输出（按段）。
+    pub recordings: Vec<Vec<String>>,
+}
+
+/// 触发了但没执行的原因。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SkipReason {
+    /// 次数保护拦截。
+    RateLimit,
+    /// 正在执行，设置为跳过。
+    Running,
+    /// 排队已满。
+    QueueFull,
+}
+
+/// 一次没执行的触发。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkippedTrigger {
+    pub id: String,
+    pub task_id: String,
+    pub task_name: String,
+    pub task_deleted: bool,
+    pub at: DateTime<Utc>,
+    pub reason: SkipReason,
+    /// 当时生效的上限：次数保护是每分钟次数，排队已满是排队条数；执行中跳过为空。
+    pub limit: Option<u32>,
+    pub trigger: RunTrigger,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AutomationRunPage {
+    pub runs: Vec<AutomationRun>,
+    pub has_more: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkippedTriggerPage {
+    pub items: Vec<SkippedTrigger>,
+    pub has_more: bool,
+}
+
+/// 手动执行的结果：立即开始，或加入了队列。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunNowOutcome {
+    Started,
+    Queued,
+}
+
+/// 执行失败或没执行时发给前端的提醒。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum AutomationNotice {
+    Failed {
+        server_id: String,
+        task_id: String,
+        task_name: String,
+        run_id: String,
+        run_started_at: DateTime<Utc>,
+        error: RunError,
+    },
+    Skipped {
+        server_id: String,
+        task_id: String,
+        task_name: String,
+        skip: SkippedTrigger,
+    },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn actions_and_triggers_match_the_frontend_shape() {
+        let action: AutomationAction = serde_json::from_value(serde_json::json!({
+            "kind": "listen",
+            "id": "a1",
+            "matcher": { "event": "player_chat", "players": [], "keyword": "hi", "pattern": "" },
+            "timeout_seconds": 60,
+            "on_match": [{ "kind": "command", "id": "a2", "text": "say hi", "when_unmet": "skip" }],
+            "on_timeout": []
+        }))
+        .expect("listen action");
+        assert!(
+            matches!(&action, AutomationAction::Listen { on_match, .. } if on_match.len() == 1)
+        );
+
+        let trigger: AutomationTrigger = serde_json::from_value(serde_json::json!({
+            "kind": "event", "event": "custom", "players": [], "keyword": "", "pattern": "x"
+        }))
+        .expect("event trigger");
+        assert!(
+            matches!(trigger, AutomationTrigger::Event(EventMatcher { pattern, .. }) if pattern == "x")
+        );
+    }
+
+    #[test]
+    fn step_paths_mix_numbers_and_branches() {
+        let path = vec![
+            StepPathPart::Index(3),
+            StepPathPart::Branch(ListenBranch::OnMatch),
+            StepPathPart::Index(1),
+        ];
+        assert_eq!(serde_json::to_value(&path).unwrap(), serde_json::json!([3, "on_match", 1]));
+    }
+
+    #[test]
+    fn task_flattens_the_draft() {
+        let task = AutomationTask {
+            id: "t1".into(),
+            draft: AutomationTaskDraft {
+                server_id: "s1".into(),
+                name: "n".into(),
+                icon: None,
+                icon_color: None,
+                enabled: true,
+                trigger: AutomationTrigger::Schedule { cron_expression: "0 0 4 * * *".into() },
+                actions: vec![],
+                settings: AutomationSettings::default(),
+            },
+            next_run_at: None,
+            last_run: None,
+            skipped_unseen: 0,
+            run_count: 0,
+            running: None,
+        };
+        let value = serde_json::to_value(&task).unwrap();
+        assert_eq!(value["server_id"], "s1");
+        assert_eq!(value["trigger"]["cron_expression"], "0 0 4 * * *");
+    }
+}

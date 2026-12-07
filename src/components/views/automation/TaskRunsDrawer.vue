@@ -28,6 +28,7 @@ import {
   clock,
   dayDate,
   dayName,
+  actionLabel,
   describeRun,
   fullTime,
 } from "./runText";
@@ -65,7 +66,7 @@ async function load(reset: boolean) {
   loading.value = true;
   try {
     const before = reset ? null : (runs.value.at(-1)?.started_at ?? null);
-    const page = await automationApi.taskRuns(task.id, before);
+    const page = await automationApi.taskRuns(task.server_id, task.id, before);
     if (current !== token) return;
     runs.value = reset ? page.runs : [...runs.value, ...page.runs];
     hasMore.value = page.has_more;
@@ -107,7 +108,7 @@ async function loadSkipped(reset: boolean) {
   skippedLoading.value = true;
   try {
     const before = reset ? null : (skipped.value.at(-1)?.at ?? null);
-    const page = await automationApi.skippedTriggers(task.id, before);
+    const page = await automationApi.skippedTriggers(task.server_id, task.id, before);
     if (current !== skippedToken) return;
     skipped.value = reset ? page.items : [...skipped.value, ...page.items];
     skippedHasMore.value = page.has_more;
@@ -161,7 +162,7 @@ watch(open, async (value) => {
 watch(
   () => {
     const running = props.task?.running;
-    return running ? `${running.step}/${running.label}/${running.queued}` : "";
+    return running ? `${running.step}/${running.action.id}/${running.queued}` : "";
   },
   () => {
     if (open.value) loadActive();
@@ -205,7 +206,7 @@ const runningStep = computed(() => {
   return i18n.t("automation.running_step", {
     step: running.step,
     total: running.total,
-    label: running.label,
+    label: actionLabel(running.action),
   });
 });
 

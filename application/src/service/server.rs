@@ -441,7 +441,7 @@ impl ServerService for CoreServerService {
     async fn stop(&self, id: &InstanceId) -> Result<(), ServerServiceError> {
         let _guard = self.lock_lifecycle(id).await?;
         self.find_instance(id).await?;
-        self.stop_unlocked(id).await
+        self.stop_unlocked(id, Some(STOP_GRACEFUL_TIMEOUT)).await
     }
 
     async fn force_stop(&self, id: &InstanceId) -> Result<(), ServerServiceError> {
@@ -577,14 +577,31 @@ impl CoreServerService {
         Ok(())
     }
 
-    async fn stop_unlocked(&self, id: &InstanceId) -> Result<(), ServerServiceError> {
+    /// 优雅停止，`force_after` 后还没退出就强制结束；为空时一直等到进程自己退出。
+    ///
+    /// 自动任务的“停止服务器”动作用它，强制等待时间由任务设置决定。
+    pub async fn stop_with_timeout(
+        &self,
+        id: &InstanceId,
+        force_after: Option<Duration>,
+    ) -> Result<(), ServerServiceError> {
+        let _guard = self.lock_lifecycle(id).await?;
+        self.find_instance(id).await?;
+        self.stop_unlocked(id, force_after).await
+    }
+
+    async fn stop_unlocked(
+        &self,
+        id: &InstanceId,
+        force_after: Option<Duration>,
+    ) -> Result<(), ServerServiceError> {
         let id_str = id.as_str().to_string();
 
         // 优雅停止：向控制台发送 stop，等待退出。
         self.send_command_inner(id, "stop").await?;
         self.mark_stopping(&id_str);
 
-        let deadline = Instant::now() + STOP_GRACEFUL_TIMEOUT;
+        let deadline = force_after.map(|timeout| Instant::now() + timeout);
         loop {
             // 单次锁内完成"判断退出 → 移除 → 取出日志管线"，避免重复取锁。
             let recorder = {
@@ -609,7 +626,7 @@ impl CoreServerService {
                 recorder.shutdown().await;
                 return Ok(());
             }
-            if Instant::now() >= deadline {
+            if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
                 break;
             }
             tokio::time::sleep(POLL_INTERVAL).await;

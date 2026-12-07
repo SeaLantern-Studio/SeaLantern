@@ -24,6 +24,7 @@ import { formatDateTime, formatRelative } from "@components/views/cron/scheduleT
 import { ACTION_ICONS, actionKindLabel, describeTrigger } from "./automationText";
 import SLTooltip from "@components/common/SLTooltip.vue";
 import TaskIcon from "./TaskIcon.vue";
+import { actionLabel, errorText } from "./runText";
 
 const props = defineProps<{
   task: AutomationTask;
@@ -149,7 +150,7 @@ const runLabel = computed(() =>
               i18n.t("automation.running_step", {
                 step: task.running.step,
                 total: task.running.total,
-                label: task.running.label,
+                label: actionLabel(task.running.action),
               })
             }}
             <button type="button" class="auto-chip-action" @click="emit('cancel')">
@@ -209,7 +210,7 @@ const runLabel = computed(() =>
         <template v-if="lastRun">
           <cmz-tooltip
             v-if="lastRun.status === 'failed'"
-            :content="lastRun.error ?? fullTime(lastRun.at)"
+            :content="lastRun.error ? errorText(lastRun.error) : fullTime(lastRun.at)"
           >
             <button type="button" class="auto-chip is-error is-clickable" @click="emit('openLast')">
               <CircleAlert :size="12" />
