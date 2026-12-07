@@ -1,13 +1,13 @@
 //! 服务器日志数据库的存储、读取与批量写入。
 //!
-//! 按服务器目录持久化控制台日志：`store` 提供日志库初始化与增量读取，
-//! `writer` 提供高频输出场景下的批量写入。数据访问复用 `infra` 的
-//! [`SqliteDatabase`]，本模块不绑定任何宿主。
+//! 控制台日志存在实例数据库（[`crate::server::database`]）里：`store` 提供日志表
+//! 和增量读取，`writer` 提供高频输出场景下的批量写入。本模块不绑定任何宿主。
 
 mod store;
 mod writer;
 
-pub use store::{LOG_DATABASE_FILE, LogLine, open_log_database, read_logs};
+pub(crate) use store::MIGRATION;
+pub use store::{LogLine, read_logs};
 pub use writer::LogWriter;
 
 /// 日志来源。
