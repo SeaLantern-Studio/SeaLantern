@@ -241,9 +241,21 @@ export const automationApi = {
   skippedTriggers(taskId: string, before: string | null, limit = 30): Promise<SkippedTriggerPage> {
     return automationMock.skippedTriggers(taskId, before, limit);
   },
+  /** 某个服务器在一段时间内没执行的触发（包括已删除任务的），日程视图用。 */
+  skippedBetween(serverId: string, from: Date, to: Date): Promise<SkippedTrigger[]> {
+    return automationMock.skippedBetween(serverId, from, to);
+  },
+  /** 按编号取一次执行（包括已删除任务的），从提醒打开详情时用。 */
+  getRun(runId: string): Promise<AutomationRun | null> {
+    return automationMock.getRun(runId);
+  },
   /** 看过“未执行”列表后，把任务卡片上的未执行次数清零。 */
   markSkippedSeen(taskId: string): Promise<void> {
     return automationMock.markSkippedSeen(taskId);
+  },
+  /** 订阅提醒，返回取消订阅的函数。 */
+  onNotice(handler: (notice: AutomationNotice) => void): () => void {
+    return automationMock.onNotice(handler);
   },
   /** 正在执行和排队中的执行，按执行顺序。 */
   activeRuns(taskId: string): Promise<AutomationRun[]> {
@@ -270,8 +282,13 @@ export type SkipReason = "rate_limit" | "running" | "queue_full";
 export interface SkippedTrigger {
   id: string;
   task_id: string;
+  /** 和执行记录一样，任务删除后保留名字和记录，日程里还能查到。 */
+  task_name: string;
+  task_deleted: boolean;
   at: string;
   reason: SkipReason;
+  /** 当时生效的上限：次数保护是每分钟次数，队列已满是排队条数；执行中跳过为 null。 */
+  limit: number | null;
   trigger: AutomationRun["trigger"];
 }
 
@@ -279,6 +296,29 @@ export interface SkippedTriggerPage {
   items: SkippedTrigger[];
   has_more: boolean;
 }
+
+/**
+ * 执行失败或没执行时后端发来的提醒。后端按任务的提醒设置决定怎么提醒：
+ * 软件在前台或设置为页面提示时发给前端弹提示框，其余情况弹系统通知。
+ */
+export type AutomationNotice =
+  | {
+      kind: "failed";
+      server_id: string;
+      task_id: string;
+      task_name: string;
+      run_id: string;
+      /** 这次执行的开始时间，点开提醒时用它定位到这次执行。 */
+      run_started_at: string;
+      error: string;
+    }
+  | {
+      kind: "skipped";
+      server_id: string;
+      task_id: string;
+      task_name: string;
+      skip: SkippedTrigger;
+    };
 
 export interface AutomationRunPage {
   runs: AutomationRun[];

@@ -7,6 +7,7 @@
 
 import type {
   AutomationAction,
+  AutomationNotice,
   AutomationRun,
   AutomationRunPage,
   AutomationSettings,
@@ -604,6 +605,13 @@ function seedRuns(tasks: AutomationTask[], seed: number): AutomationRun[] {
   return runs.toSorted((a, b) => Date.parse(a.started_at) - Date.parse(b.started_at));
 }
 
+/** 没执行时生效的上限，记进记录里；之后改了设置也能看到当时的值。 */
+function skipLimit(task: AutomationTask, reason: SkippedTrigger["reason"]): number | null {
+  if (reason === "rate_limit") return task.settings.rate_limit_per_minute;
+  if (reason === "queue_full") return task.settings.queue_limit;
+  return null;
+}
+
 function chatTrigger(player: string): SkippedTrigger["trigger"] {
   return { kind: "event", event: "player_chat", variables: { player, message: "!在线" } };
 }
@@ -629,8 +637,11 @@ function seedSkipped(tasks: AutomationTask[]): SkippedTrigger[] {
     items.push({
       id: uid("skip"),
       task_id: task.id,
+      task_name: task.name,
+      task_deleted: false,
       at: new Date(now - ago).toISOString(),
       reason,
+      limit: skipLimit(task, reason),
       trigger,
     });
   for (const [ago, player] of [
@@ -667,6 +678,86 @@ function ensureServer(serverId: string): AutomationTask[] {
     skippedByServer.set(serverId, seedSkipped(tasks));
   }
   return tasks;
+}
+
+// ---------------------------------------------------------------- 提醒
+
+const noticeListeners = new Set<(notice: AutomationNotice) => void>();
+
+function emitNotice(notice: AutomationNotice) {
+  for (const listener of noticeListeners) listener(notice);
+}
+
+/** 失败提醒：同一个任务 1 分钟内只提醒第一次（真实实现由后端负责）。 */
+const lastFailureNotice = new Map<string, number>();
+
+function noticeFailure(task: AutomationTask, run: AutomationRun) {
+  if (task.settings.failure_notice === "off") return;
+  const now = Date.now();
+  if (now - (lastFailureNotice.get(task.id) ?? 0) < 60_000) return;
+  lastFailureNotice.set(task.id, now);
+  emitNotice({
+    kind: "failed",
+    server_id: task.server_id,
+    task_id: task.id,
+    task_name: task.name,
+    run_id: run.id,
+    run_started_at: run.started_at,
+    error: run.error ?? "",
+  });
+}
+
+/** 记一次没执行的触发。提醒只在第一次弹出，之后累计到卡片上，看过之后重新计。 */
+function recordSkip(
+  task: AutomationTask,
+  reason: SkippedTrigger["reason"],
+  trigger: SkippedTrigger["trigger"],
+) {
+  const skip: SkippedTrigger = {
+    id: uid("skip"),
+    task_id: task.id,
+    task_name: task.name,
+    task_deleted: false,
+    at: new Date().toISOString(),
+    reason,
+    limit: skipLimit(task, reason),
+    trigger,
+  };
+  skippedByServer.get(task.server_id)?.unshift(skip);
+  task.skipped_unseen += 1;
+  if (task.skipped_unseen === 1) {
+    emitNotice({
+      kind: "skipped",
+      server_id: task.server_id,
+      task_id: task.id,
+      task_name: task.name,
+      skip,
+    });
+  }
+}
+
+/**
+ * 开发时在控制台模拟一次没执行的触发：`__automationDemo.skip("进服欢迎")`。
+ * 聊天任务按次数保护拦截，进服任务按队列已满，其他任务按“正在执行，已跳过”。
+ * 卡片上已经有未看过的次数时只累计、不再提醒。
+ */
+if (import.meta.env.DEV && typeof window !== "undefined") {
+  Object.assign(window, {
+    __automationDemo: {
+      skip(name: string) {
+        const task = [...tasksByServer.values()].flat().find((item) => item.name.includes(name));
+        if (!task) return `没有找到任务：${name}`;
+        if (task.trigger.kind === "event" && task.trigger.event === "player_chat") {
+          recordSkip(task, "rate_limit", chatTrigger("Steve"));
+        } else if (task.trigger.kind === "event" && task.trigger.event === "player_join") {
+          recordSkip(task, "queue_full", joinTrigger("Steve"));
+        } else {
+          recordSkip(task, "running", { kind: "schedule", variables: {} });
+        }
+        return `已模拟：${task.name}`;
+      },
+    },
+  });
 }
 
 /** 执行顺序：正在执行的排最前，排队的按进入队列的先后。 */
@@ -725,9 +816,14 @@ export const automationMock = {
     for (const [serverId, tasks] of tasksByServer) {
       const index = tasks.findIndex((task) => task.id === id);
       if (index < 0) continue;
+      // 正在执行时界面上不能删除，后端也应拒绝
+      if (tasks[index].running) return Promise.reject(new Error("task is running"));
       tasks.splice(index, 1);
       for (const run of runsByServer.get(serverId) ?? []) {
         if (run.task_id === id) run.task_deleted = true;
+      }
+      for (const skip of skippedByServer.get(serverId) ?? []) {
+        if (skip.task_id === id) skip.task_deleted = true;
       }
     }
     return delay(undefined);
@@ -758,6 +854,27 @@ export const automationMock = {
         ),
       );
       return delay("queued", 300);
+    }
+    // 上一次失败的任务这次也会失败，用来演示失败提醒
+    if (task.last_run?.status === "failed") {
+      const error = task.last_run.error ?? "";
+      const run = makeRun(
+        task,
+        now,
+        "failed",
+        { kind: "manual", variables: {} },
+        {
+          error,
+          // 步骤沿用上一次失败的记录
+          steps: (runs ?? [])
+            .findLast((item) => item.task_id === task.id && item.status === "failed")
+            ?.steps.map((step) => ({ ...step, at: now.toISOString() })),
+        },
+      );
+      runs?.push(run);
+      task.last_run = { at: now.toISOString(), status: "failed", error };
+      setTimeout(() => noticeFailure(task, run), 1_500);
+      return delay("started", 600);
     }
     runs?.push(makeRun(task, now, "succeeded", { kind: "manual", variables: {} }));
     task.last_run = { at: now.toISOString(), status: "succeeded", error: null };
@@ -796,6 +913,25 @@ export const automationMock = {
       .flat()
       .filter((item) => item.task_id === taskId && (!before || item.at < before));
     return delay({ items: all.slice(0, limit), has_more: all.length > limit });
+  },
+
+  skippedBetween(serverId: string, from: Date, to: Date): Promise<SkippedTrigger[]> {
+    ensureServer(serverId);
+    const items = (skippedByServer.get(serverId) ?? []).filter((item) => {
+      const at = Date.parse(item.at);
+      return at >= from.getTime() && at < to.getTime();
+    });
+    return delay(items);
+  },
+
+  getRun(runId: string): Promise<AutomationRun | null> {
+    const run = [...runsByServer.values()].flat().find((item) => item.id === runId);
+    return delay(run ?? null);
+  },
+
+  onNotice(handler: (notice: AutomationNotice) => void): () => void {
+    noticeListeners.add(handler);
+    return () => noticeListeners.delete(handler);
   },
 
   markSkippedSeen(taskId: string): Promise<void> {
