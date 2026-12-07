@@ -1,0 +1,149 @@
+import type { Component } from "vue";
+import {
+  Archive,
+  Bell,
+  CircleStop,
+  Clock3,
+  Ear,
+  Flag,
+  Play,
+  RotateCcw,
+  SquareTerminal,
+  Video,
+  VideoOff,
+} from "lucide-vue-next";
+import { i18n } from "@language";
+import type {
+  AutomationAction,
+  AutomationActionKind,
+  AutomationEventKind,
+  AutomationTrigger,
+  EventMatcher,
+} from "@api/automation";
+import { parseExpression } from "@utils/cronSchedule";
+import { describeSchedule } from "@components/views/cron/scheduleText";
+
+/** 事件分组：编辑器的事件选择和筛选菜单共用。 */
+export const EVENT_GROUPS: { key: string; events: AutomationEventKind[] }[] = [
+  {
+    key: "player",
+    events: ["player_join", "player_leave", "player_login", "player_chat", "player_advancement"],
+  },
+  {
+    key: "server",
+    events: ["server_ready", "server_started", "server_stopped", "server_crashed", "server_lag"],
+  },
+  { key: "custom", events: ["custom"] },
+];
+
+export const PLAYER_EVENTS: AutomationEventKind[] = EVENT_GROUPS[0].events;
+
+/** 各事件可以在动作里使用的变量。 */
+export const EVENT_VARIABLES: Record<AutomationEventKind, string[]> = {
+  player_join: ["player"],
+  player_leave: ["player"],
+  player_login: ["player", "ip"],
+  player_chat: ["player", "message"],
+  player_advancement: ["player", "advancement"],
+  server_ready: ["seconds"],
+  server_lag: ["ms", "ticks"],
+  server_started: [],
+  server_stopped: [],
+  server_crashed: ["exit_code"],
+  custom: [],
+};
+
+export function eventLabel(event: AutomationEventKind): string {
+  return i18n.t(`automation.event_${event}`);
+}
+
+/** 事件匹配条件的描述，例如「玩家聊天，包含「!在线」」。 */
+export function describeMatcher(matcher: EventMatcher): string {
+  if (matcher.event === "custom") {
+    return i18n.t("automation.matcher_custom", { pattern: matcher.pattern });
+  }
+  let text = eventLabel(matcher.event);
+  if (matcher.event === "player_chat" && matcher.keyword) {
+    text = i18n.t("automation.matcher_keyword", { event: text, keyword: matcher.keyword });
+  }
+  if (PLAYER_EVENTS.includes(matcher.event) && matcher.players.length > 0) {
+    text = i18n.t("automation.matcher_players", {
+      event: text,
+      players: matcher.players.join("、"),
+    });
+  }
+  return text;
+}
+
+export function describeTrigger(trigger: AutomationTrigger): string {
+  if (trigger.kind === "schedule")
+    return describeSchedule(parseExpression(trigger.cron_expression));
+  return describeMatcher(trigger);
+}
+
+export const ACTION_ICONS: Record<AutomationActionKind, Component> = {
+  command: SquareTerminal,
+  wait: Clock3,
+  start: Play,
+  stop: CircleStop,
+  restart: RotateCcw,
+  backup: Archive,
+  notify: Bell,
+  listen: Ear,
+  record_start: Video,
+  record_stop: VideoOff,
+  end: Flag,
+};
+
+/** 编辑器「添加步骤」菜单里的顺序。 */
+export const ACTION_KINDS: AutomationActionKind[] = [
+  "command",
+  "wait",
+  "start",
+  "stop",
+  "restart",
+  "backup",
+  "listen",
+  "notify",
+  "record_start",
+  "record_stop",
+  "end",
+];
+
+export function actionKindLabel(kind: AutomationActionKind): string {
+  return i18n.t(`automation.action_${kind}`);
+}
+
+/** 一句话描述某个动作，用于步骤列表和任务卡片。 */
+export function describeAction(action: AutomationAction): string {
+  switch (action.kind) {
+    case "command": {
+      // 只显示第一条，多行时补省略号；超长的部分交给样式截断
+      const lines = action.text.split("\n").filter((line) => line.trim());
+      if (lines.length === 0) return i18n.t("automation.action_command_empty");
+      return lines.length === 1 ? lines[0] : `${lines[0]}…`;
+    }
+    case "wait":
+      return i18n.t("automation.wait_seconds", { n: action.seconds });
+    case "start":
+    case "restart":
+      return action.wait_ready ? i18n.t("automation.wait_ready_on") : "";
+    case "stop":
+      return action.force_after_seconds
+        ? i18n.t("automation.force_after", { n: action.force_after_seconds })
+        : "";
+    case "backup":
+      return action.contents.map((item) => i18n.t(`automation.backup_${item}`)).join("、");
+    case "notify":
+      return action.title;
+    case "listen":
+      return i18n.t("automation.listen_summary", {
+        n: action.timeout_seconds,
+        what: describeMatcher(action.matcher),
+      });
+    case "end":
+      return i18n.t(action.success ? "automation.end_success" : "automation.end_failure");
+    default:
+      return "";
+  }
+}
