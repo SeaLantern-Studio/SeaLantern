@@ -765,6 +765,18 @@ function executionOrder(run: AutomationRun): number {
   return run.status === "running" ? 0 : Date.parse(run.queued_at ?? run.started_at);
 }
 
+/** 停用时正在执行的那次照常执行完，排队的移出（它们还没开始，不留记录）。 */
+function dropQueue(task: AutomationTask) {
+  if (!task.running) return;
+  runsByServer.set(
+    task.server_id,
+    (runsByServer.get(task.server_id) ?? []).filter(
+      (run) => !(run.task_id === task.id && run.status === "queued"),
+    ),
+  );
+  task.running = { ...task.running, queued: 0 };
+}
+
 function findTask(id: string): AutomationTask {
   for (const tasks of tasksByServer.values()) {
     const task = tasks.find((item) => item.id === id);
@@ -805,6 +817,7 @@ export const automationMock = {
     // 修改了执行次数上限，或者在编辑页重新启用，都重新计数
     const recount =
       task.settings.max_runs !== draft.settings.max_runs || (draft.enabled && !task.enabled);
+    if (!draft.enabled) dropQueue(task);
     Object.assign(task, structuredClone(draft), {
       next_run_at: nextRun(draft.trigger, draft.enabled),
       run_count: recount ? 0 : task.run_count,
@@ -833,6 +846,7 @@ export const automationMock = {
     const task = findTask(id);
     // 重新启用后重新计数
     if (enabled && !task.enabled) task.run_count = 0;
+    if (!enabled) dropQueue(task);
     task.enabled = enabled;
     task.next_run_at = nextRun(task.trigger, enabled);
     return delay(task);
