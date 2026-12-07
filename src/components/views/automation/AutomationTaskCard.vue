@@ -169,7 +169,7 @@ const lastRun = computed(() => props.task.last_run);
         @update:model-value="(v: boolean) => emit('toggle', v)"
       />
       <div class="auto-card-actions">
-        <cmz-tooltip :content="i18n.t('automation.run_now')">
+        <cmz-tooltip :content="i18n.t('automation.run_now')" placement="bottom">
           <cmz-button
             variant="ghost"
             size="sm"
@@ -182,7 +182,7 @@ const lastRun = computed(() => props.task.last_run);
             <Play :size="15" />
           </cmz-button>
         </cmz-tooltip>
-        <cmz-tooltip :content="i18n.t('automation.runs_open')">
+        <cmz-tooltip :content="i18n.t('automation.runs_open')" placement="bottom">
           <cmz-button
             variant="ghost"
             size="sm"
@@ -193,7 +193,7 @@ const lastRun = computed(() => props.task.last_run);
             <History :size="15" />
           </cmz-button>
         </cmz-tooltip>
-        <cmz-tooltip :content="i18n.t('automation.edit')">
+        <cmz-tooltip :content="i18n.t('automation.edit')" placement="bottom">
           <cmz-button
             variant="ghost"
             size="sm"
@@ -204,7 +204,7 @@ const lastRun = computed(() => props.task.last_run);
             <Pencil :size="15" />
           </cmz-button>
         </cmz-tooltip>
-        <cmz-tooltip :content="i18n.t('automation.delete')">
+        <cmz-tooltip :content="i18n.t('automation.delete')" placement="bottom">
           <cmz-button
             variant="ghost"
             size="sm"
