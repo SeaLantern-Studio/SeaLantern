@@ -1,9 +1,8 @@
 /**
  * 定时任务的周期表单与 cron 表达式互转。
  *
- * 后端按 UTC 计算 cron（`crates/feature/src/server/cron_task/engine.rs`），而用户
- * 按本地时间思考。快捷模式下用户选择本地时间，这里换算成 UTC 表达式保存；读取时
- * 再换算回本地时间。无法识别的表达式归为「自定义」，原样按 UTC 展示。
+ * 表达式里的时间都是本机时间（运行软件的电脑的时区），后端也按本机时区计算，
+ * 不做 UTC 换算。无法识别的表达式归为「自定义」，原样展示。
  *
  * 星期统一写成 SUN..SAT：后端 `cron` crate 的数字星期以 1 表示周日，与常见
  * crontab（1 = 周一）不同，用名称可以避免歧义。
@@ -24,15 +23,15 @@ export interface ScheduleForm {
   kind: ScheduleKind;
   /** interval：每隔多少分钟，1 到 INTERVAL_MAX。 */
   intervalMinutes: number;
-  /** hourly：每小时的第几分钟（本地）。 */
+  /** hourly：每小时的第几分钟。 */
   minute: number;
-  /** once / daily / weekly：本地时间 "HH:MM"。 */
+  /** once / daily / weekly：本机时间 "HH:MM"。 */
   time: string;
-  /** once：本地日期 "YYYY-MM-DD"。 */
+  /** once：本机日期 "YYYY-MM-DD"。 */
   date: string;
-  /** weekly：本地星期，0 = 周日 … 6 = 周六。 */
+  /** weekly：星期，0 = 周日 … 6 = 周六。 */
   weekdays: number[];
-  /** custom：用户输入的表达式（UTC）。 */
+  /** custom：用户输入的表达式。 */
   expression: string;
 }
 
@@ -84,21 +83,12 @@ function parseDate(key: string): { year: number; month: number; day: number } | 
   return { year, month, day };
 }
 
-/** 单次执行的时刻（本地时间），表单不完整时为 null。 */
+/** 单次执行的时刻（本机时间），表单不完整时为 null。 */
 export function onceAt(form: ScheduleForm): Date | null {
   const date = parseDate(form.date);
   const time = parseTime(form.time);
   if (!date || time === null) return null;
   return new Date(date.year, date.month - 1, date.day, Math.floor(time / 60), time % 60);
-}
-
-/** 当前本地时区相对 UTC 的偏移（分钟，UTC = 本地 + offset），与 `Date#getTimezoneOffset` 一致。 */
-export function currentTimezoneOffset(): number {
-  return new Date().getTimezoneOffset();
-}
-
-function mod(value: number, divisor: number): number {
-  return ((value % divisor) + divisor) % divisor;
 }
 
 function parseTime(time: string): number | null {
@@ -149,38 +139,29 @@ export function validateSchedule(
 }
 
 /**
- * 由表单生成提交给后端的 6 段 UTC 表达式。
+ * 由表单生成提交给后端的表达式（6 段，单次执行 7 段）。
  *
- * 调用前应先通过 `validateSchedule`；`offset` 默认取当前时区偏移。
+ * 调用前应先通过 `validateSchedule`。
  */
-export function buildExpression(form: ScheduleForm, offset = currentTimezoneOffset()): string {
+export function buildExpression(form: ScheduleForm): string {
   switch (form.kind) {
     case "once": {
       const date = parseDate(form.date) ?? { year: 1970, month: 1, day: 1 };
-      const local = parseTime(form.time) ?? 0;
-      // 按给定偏移换算成 UTC，用 Date.UTC 处理跨日、跨月、跨年
-      const utc = new Date(
-        Date.UTC(date.year, date.month - 1, date.day, 0, local) + offset * 60_000,
-      );
-      return `0 ${utc.getUTCMinutes()} ${utc.getUTCHours()} ${utc.getUTCDate()} ${utc.getUTCMonth() + 1} * ${utc.getUTCFullYear()}`;
+      const time = parseTime(form.time) ?? 0;
+      return `0 ${time % 60} ${Math.floor(time / 60)} ${date.day} ${date.month} * ${date.year}`;
     }
     case "interval":
       return cronInterval(form.intervalMinutes)
         ? `0 */${form.intervalMinutes} * * * *`
         : `@every ${form.intervalMinutes}m`;
     case "hourly":
-      return `0 ${mod(form.minute + offset, 60)} * * * *`;
+      return `0 ${form.minute} * * * *`;
     case "daily":
     case "weekly": {
-      const local = parseTime(form.time) ?? 0;
-      const utcTotal = local + offset;
-      const dayShift = Math.floor(utcTotal / MINUTES_PER_DAY);
-      const utc = mod(utcTotal, MINUTES_PER_DAY);
-      const base = `0 ${utc % 60} ${Math.floor(utc / 60)} * *`;
+      const time = parseTime(form.time) ?? 0;
+      const base = `0 ${time % 60} ${Math.floor(time / 60)} * *`;
       if (form.kind === "daily") return `${base} *`;
-      const days = [...new Set(form.weekdays.map((day) => mod(day + dayShift, 7)))].toSorted(
-        (a, b) => a - b,
-      );
+      const days = [...new Set(form.weekdays)].toSorted((a, b) => a - b);
       return `${base} ${days.map((day) => DAY_NAMES[day]).join(",")}`;
     }
     case "custom":
@@ -205,15 +186,12 @@ function parseDayList(field: string): number[] | null {
 }
 
 /**
- * 把后端保存的 UTC 表达式还原成表单。
+ * 把后端保存的表达式还原成表单。
  *
  * 只识别本模块生成的几种形状，其余一律返回 custom，避免把用户手写的表达式
  * 错误地改写。
  */
-export function parseExpression(
-  expression: string,
-  offset = currentTimezoneOffset(),
-): ScheduleForm {
+export function parseExpression(expression: string): ScheduleForm {
   const form: ScheduleForm = { ...defaultScheduleForm(), kind: "custom", expression };
   const every = /^@every (\d{1,4})m$/.exec(expression.trim());
   if (every) {
@@ -224,7 +202,7 @@ export function parseExpression(
     return form;
   }
   const fields = expression.trim().split(/\s+/);
-  if (fields.length === 7) return parseOnce(fields, offset) ?? form;
+  if (fields.length === 7) return parseOnce(fields) ?? form;
   if (fields.length === 5) fields.unshift("0");
   if (fields.length !== 6) return form;
 
@@ -240,32 +218,28 @@ export function parseExpression(
     return form;
   }
 
-  const utcMinute = parseInteger(minuteField, 59);
-  if (utcMinute === null) return form;
+  const minute = parseInteger(minuteField, 59);
+  if (minute === null) return form;
 
   if (hourField === "*" && dayOfWeek === "*") {
-    return { ...form, kind: "hourly", minute: mod(utcMinute - offset, 60), expression: "" };
+    return { ...form, kind: "hourly", minute, expression: "" };
   }
 
-  const utcHour = parseInteger(hourField, 23);
-  if (utcHour === null) return form;
-  const localTotal = utcHour * 60 + utcMinute - offset;
-  const dayShift = Math.floor(localTotal / MINUTES_PER_DAY);
-  const time = formatTime(mod(localTotal, MINUTES_PER_DAY));
+  const hour = parseInteger(hourField, 23);
+  if (hour === null) return form;
+  const time = formatTime(hour * 60 + minute);
 
   if (dayOfWeek === "*") {
     return { ...form, kind: "daily", time, expression: "" };
   }
-  const utcDays = parseDayList(dayOfWeek);
-  if (!utcDays) return form;
-  const weekdays = [...new Set(utcDays.map((day) => mod(day + dayShift, 7)))].toSorted(
-    (a, b) => a - b,
-  );
+  const days = parseDayList(dayOfWeek);
+  if (!days) return form;
+  const weekdays = [...new Set(days)].toSorted((a, b) => a - b);
   return { ...form, kind: "weekly", time, weekdays, expression: "" };
 }
 
-/** 识别 `0 分 时 日 月 * 年` 形式的单次执行，换算回本地日期和时间。 */
-function parseOnce(fields: string[], offset: number): ScheduleForm | null {
+/** 识别 `0 分 时 日 月 * 年` 形式的单次执行。 */
+function parseOnce(fields: string[]): ScheduleForm | null {
   const [second, minuteField, hourField, dayField, monthField, dayOfWeek, yearField] = fields;
   if (second !== "0" || dayOfWeek !== "*" || !/^\d{4}$/.test(yearField)) return null;
   const minute = parseInteger(minuteField, 59);
@@ -273,12 +247,14 @@ function parseOnce(fields: string[], offset: number): ScheduleForm | null {
   const day = parseInteger(dayField, 31);
   const month = parseInteger(monthField, 12);
   if (minute === null || hour === null || !day || !month) return null;
-  const local = new Date(
-    Date.UTC(Number(yearField), month - 1, day, hour, minute) - offset * 60_000,
-  );
-  const date = `${local.getUTCFullYear()}-${pad(local.getUTCMonth() + 1)}-${pad(local.getUTCDate())}`;
-  const time = `${pad(local.getUTCHours())}:${pad(local.getUTCMinutes())}`;
-  return { ...defaultScheduleForm(), kind: "once", date, time };
+  const date = `${yearField}-${pad(month)}-${pad(day)}`;
+  const parsed = {
+    ...defaultScheduleForm(),
+    kind: "once" as const,
+    date,
+    time: formatTime(hour * 60 + minute),
+  };
+  return parseDate(date) ? parsed : null;
 }
 
 function matchesLocal(form: ScheduleForm, date: Date): boolean {
@@ -301,7 +277,7 @@ function matchesLocal(form: ScheduleForm, date: Date): boolean {
 }
 
 /**
- * 预估快捷模式的下一次执行时间（本地时间），供编辑弹窗预览。
+ * 预估快捷模式的下一次执行时间（本机时间），供编辑弹窗预览。
  *
  * 自定义表达式不在前端解析，返回 null；保存后以后端的 `next_run_at` 为准。
  */
@@ -321,7 +297,7 @@ export function previewNextRun(form: ScheduleForm, now = new Date()): Date | nul
 }
 
 /**
- * 列出快捷模式在 [from, to) 区间内的所有执行时间（本地时间），供日程视图推算计划。
+ * 列出快捷模式在 [from, to) 区间内的所有执行时间（本机时间），供日程视图推算计划。
  *
  * 自定义表达式不在前端解析，返回空数组；`limit` 防止高频任务在长区间里算出过多条目。
  */
