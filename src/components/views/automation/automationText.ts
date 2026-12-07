@@ -19,6 +19,7 @@ import type {
   AutomationEventKind,
   AutomationTrigger,
   EventMatcher,
+  SkippedTrigger,
 } from "@api/automation";
 import { parseExpression } from "@utils/cronSchedule";
 import { describeSchedule } from "@components/views/cron/scheduleText";
@@ -146,4 +147,11 @@ export function describeAction(action: AutomationAction): string {
     default:
       return "";
   }
+}
+
+/** 没执行的那次是什么触发的：手动、定时，或事件带的内容（玩家名、聊天内容等）。 */
+export function skippedTrigger(item: SkippedTrigger): string {
+  if (item.trigger.kind === "manual") return i18n.t("automation.detail_manual");
+  if (item.trigger.kind === "schedule") return i18n.t("automation.skip_trigger_schedule");
+  return Object.values(item.trigger.variables).join("，");
 }

@@ -6,17 +6,20 @@ import {
   CircleCheck,
   CircleDashed,
   CircleSlash,
+  CircleSlash2,
   Hand,
   Hourglass,
+  ListX,
   Loader,
+  ShieldAlert,
   SkipForward,
 } from "lucide-vue-next";
 import { i18n } from "@language";
-import type { AutomationRun, RunStatus } from "@api/automation";
+import type { AutomationRun, RunStatus, SkipReason, SkippedTrigger } from "@api/automation";
 import { eventLabel } from "./automationText";
 
-/** 执行结果，加上日程视图里还没到时间的“计划中”。 */
-export type EntryStatus = RunStatus | "planned";
+/** 执行结果，加上日程视图里还没到时间的“计划中”和触发了但没执行的“未执行”。 */
+export type EntryStatus = RunStatus | "planned" | "skipped";
 
 export const RUN_STATUS_ICONS: Record<EntryStatus, Component> = {
   queued: Hourglass,
@@ -28,7 +31,53 @@ export const RUN_STATUS_ICONS: Record<EntryStatus, Component> = {
   interrupted: Ban,
   missed: CircleSlash,
   planned: CircleDashed,
+  skipped: CircleSlash2,
 };
+
+/** 一条记录：一次执行，或一次触发了但没执行。详情抽屉、日程和记录列表都按记录处理。 */
+export type RunRecord = AutomationRun | SkippedTrigger;
+
+export function isSkip(record: RunRecord): record is SkippedTrigger {
+  return "reason" in record;
+}
+
+/** 记录的时间和结果，详情抽屉标题、列表行共用。 */
+export function recordHead(record: RunRecord) {
+  if (isSkip(record)) {
+    return {
+      at: record.at,
+      status: "skipped" as EntryStatus,
+      tone: "is-warning",
+      label: i18n.t("automation.status_skipped"),
+      taskName: record.task_name,
+      deleted: record.task_deleted,
+    };
+  }
+  return {
+    at: record.started_at,
+    status: record.status as EntryStatus,
+    tone: RUN_STATUS_TONE[record.status],
+    label: i18n.t(`automation.status_${record.status}`),
+    taskName: record.task_name,
+    deleted: record.task_deleted,
+  };
+}
+
+/** 没执行的原因，记录抽屉的“未执行”标签页和日程视图共用。 */
+export const SKIP_REASON_ICONS: Record<SkipReason, Component> = {
+  rate_limit: ShieldAlert,
+  running: SkipForward,
+  // 不用沙漏：日程里“排队中”就是沙漏，两者会挨在一起
+  queue_full: ListX,
+};
+
+/** 一次没执行的触发的一句话说明：原因，事件触发时再带上事件内容。 */
+export function describeSkip(item: SkippedTrigger): string {
+  const reason = i18n.t(`automation.skip_reason_${item.reason}`);
+  if (item.trigger.kind !== "event") return reason;
+  const values = Object.values(item.trigger.variables).join("，");
+  return values ? `${reason}：${values}` : reason;
+}
 
 /** 结果标签的颜色，和任务卡片上的一致。 */
 export const RUN_STATUS_TONE: Record<RunStatus, string> = {

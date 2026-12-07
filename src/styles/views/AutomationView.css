@@ -1009,7 +1009,8 @@ button.auto-subrow:hover {
 
 .is-succeeded_with_skips > .auto-row-status,
 .is-succeeded_with_skips .auto-row-status,
-.is-skipped > .auto-row-status {
+.is-skipped > .auto-row-status,
+.auto-row.is-skipped .auto-row-status {
   color: var(--sl-warning);
 }
 
@@ -1219,16 +1220,7 @@ button.auto-subrow {
   margin-bottom: var(--sl-space-md);
 }
 
-/* 未执行的记录没有详情，不可点 */
-.auto-runs-item.is-static {
-  cursor: default;
-}
-
-.auto-runs-item.is-static:hover {
-  background: transparent;
-}
-
-.auto-runs-item.is-static .auto-row-status {
+.auto-runs-item.is-skipped .auto-row-status {
   color: var(--sl-warning);
 }
 
@@ -1354,6 +1346,12 @@ button.auto-subrow {
   font-size: var(--sl-font-size-sm);
   color: var(--sl-error);
   overflow-wrap: anywhere;
+}
+
+/* 没执行的原因不是错误，用警告色 */
+.auto-run-drawer-error.is-warning {
+  background: color-mix(in srgb, var(--sl-warning) 10%, transparent);
+  color: var(--sl-text-primary);
 }
 
 .auto-run-drawer-steps {

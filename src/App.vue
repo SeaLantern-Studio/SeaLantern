@@ -16,6 +16,7 @@ import { isBrowserEnv } from "@api/tauri";
 import { desktopApi } from "@api/desktop";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { enqueueAppearanceApply } from "@utils/appearance";
+import { useAutomationNotices } from "@components/views/automation/automationNotice";
 
 // 主题/字体/开发者模式的应用统一由 AppLayout 负责,App.vue 仅加载设置并派发更新事件
 
@@ -53,6 +54,7 @@ const pluginStore = usePluginStore();
 const contextMenuStore = useContextMenuStore();
 const serverStore = useServerStore();
 const toast = useToast();
+useAutomationNotices();
 
 interface ServerStartFallbackEventPayload {
   serverId: string;

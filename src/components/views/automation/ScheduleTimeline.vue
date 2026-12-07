@@ -1,35 +1,41 @@
 <script setup lang="ts">
 /**
- * 日程视图：按天列出区间内已经执行的（执行记录）和计划中的（定时任务推算）任务。
- * 同一天里执行次数很多的任务合并成一行，点开再看每一次；点某一次执行会打开详情抽屉。
+ * 日程视图：按天列出区间内已经执行的（执行记录）、触发了但没执行的（未执行记录）
+ * 和计划中的（定时任务推算）任务。任务删除后它的执行和未执行记录仍然列出。
+ * 合并：同一天里次数很多的任务合并成一行；同一任务、同一结果连续出现的也合并成一行。
+ * 合并行点开再看每一次；点某一条记录打开详情抽屉。
  */
-import { computed, ref, watch } from "vue";
+import { computed, ref, watch, type Component } from "vue";
 import { ChevronRight, CircleAlert } from "lucide-vue-next";
 import { i18n } from "@language";
-import type { AutomationRun, AutomationTask } from "@api/automation";
+import type { AutomationRun, AutomationTask, SkippedTrigger } from "@api/automation";
 import { occurrencesBetween, parseExpression } from "@utils/cronSchedule";
 import {
   RUN_STATUS_ICONS as STATUS_ICONS,
+  SKIP_REASON_ICONS,
   clock,
   dayDate as formatDayDate,
   dayName as formatDayName,
   describeRun,
+  describeSkip,
   type EntryStatus,
+  type RunRecord,
 } from "./runText";
 
 const props = defineProps<{
   tasks: AutomationTask[];
   runs: AutomationRun[];
+  skipped: SkippedTrigger[];
   from: Date;
   to: Date;
   now: number;
   filters: Record<string, string[]>;
   search: string;
-  /** 详情抽屉里正在看的那次执行，对应的行高亮。 */
-  selectedRunId: string | null;
+  /** 详情抽屉里正在看的那次执行或未执行，对应的行高亮。 */
+  selectedId: string | null;
 }>();
 
-const emit = defineEmits<{ open: [run: AutomationRun] }>();
+const emit = defineEmits<{ open: [record: RunRecord] }>();
 
 interface Entry {
   key: string;
@@ -40,6 +46,7 @@ interface Entry {
   status: EntryStatus;
   detail: string;
   run: AutomationRun | null;
+  skip: SkippedTrigger | null;
 }
 
 interface Row {
@@ -75,7 +82,22 @@ const entries = computed<Entry[]>(() => {
     status: run.status,
     detail: describeRun(run),
     run,
+    skip: null,
   }));
+
+  for (const skip of props.skipped) {
+    list.push({
+      key: skip.id,
+      at: new Date(skip.at),
+      taskId: skip.task_id,
+      taskName: skip.task_name,
+      deleted: skip.task_deleted,
+      status: "skipped",
+      detail: describeSkip(skip),
+      run: null,
+      skip,
+    });
+  }
 
   const futureFrom = new Date(Math.max(props.from.getTime(), props.now));
   if (futureFrom < props.to) {
@@ -92,6 +114,7 @@ const entries = computed<Entry[]>(() => {
           status: "planned",
           detail: "",
           run: null,
+          skip: null,
         });
       }
     }
@@ -100,9 +123,10 @@ const entries = computed<Entry[]>(() => {
 });
 
 const triggerOf = (entry: Entry): string => {
-  if (!entry.run) return "schedule";
-  if (entry.run.trigger.kind === "event") return entry.run.trigger.event ?? "event";
-  return entry.run.trigger.kind;
+  const trigger = entry.run?.trigger ?? entry.skip?.trigger;
+  if (!trigger) return "schedule";
+  if (trigger.kind === "event") return trigger.event ?? "event";
+  return trigger.kind;
 };
 
 const filtered = computed(() => {
@@ -119,7 +143,7 @@ const filtered = computed(() => {
       const haystack = [
         entry.taskName,
         entry.detail,
-        ...Object.values(entry.run?.trigger.variables ?? {}),
+        ...Object.values((entry.run ?? entry.skip)?.trigger.variables ?? {}),
       ]
         .join(" ")
         .toLowerCase();
@@ -137,6 +161,7 @@ function worst(statuses: EntryStatus[]): EntryStatus {
     "failed",
     "interrupted",
     "missed",
+    "skipped",
     "succeeded_with_skips",
     "running",
     "queued",
@@ -144,6 +169,25 @@ function worst(statuses: EntryStatus[]): EntryStatus {
     if (statuses.includes(status)) return status;
   }
   return statuses.every((status) => status === "planned") ? "planned" : "succeeded";
+}
+
+/** 一行：单条记录（用记录自己的 key），或者合并的几条。 */
+function makeRow(key: string, items: Entry[]): Row {
+  const details = new Set(items.map((entry) => entry.detail));
+  return {
+    key: items.length === 1 ? items[0].key : key,
+    first: items[0].at,
+    last: items[items.length - 1].at,
+    taskName: items[0].taskName,
+    deleted: items[0].deleted,
+    // 结果都一样时（单条、连续合并）就是它；整天合并的取最需要注意的那个
+    status: items.every((entry) => entry.status === items[0].status)
+      ? items[0].status
+      : worst(items.map((entry) => entry.status)),
+    // 合并的几条说明都一样时照常显示，比如连续几次被同一个原因拦下
+    detail: details.size === 1 ? items[0].detail : "",
+    entries: items,
+  };
 }
 
 const groups = computed<DayGroup[]>(() => {
@@ -158,39 +202,32 @@ const groups = computed<DayGroup[]>(() => {
 
   return [...byDay.entries()]
     .map(([key, dayEntries]) => {
-      // 同一天同一任务次数太多时合并
+      // 同一天同一任务次数太多时，整天合并成一行
       const byTask = new Map<string, Entry[]>();
       for (const entry of dayEntries) {
         byTask.set(entry.taskId, [...(byTask.get(entry.taskId) ?? []), entry]);
       }
       const rows: Row[] = [];
+      const rest: Entry[] = [];
       for (const [taskId, taskEntries] of byTask) {
         if (taskEntries.length > MERGE_THRESHOLD) {
-          rows.push({
-            key: `${key}:${taskId}`,
-            first: taskEntries[0].at,
-            last: taskEntries[taskEntries.length - 1].at,
-            taskName: taskEntries[0].taskName,
-            deleted: taskEntries[0].deleted,
-            status: worst(taskEntries.map((entry) => entry.status)),
-            detail: "",
-            entries: taskEntries,
-          });
+          rows.push(makeRow(`${key}:${taskId}`, taskEntries));
         } else {
-          for (const entry of taskEntries) {
-            rows.push({
-              key: entry.key,
-              first: entry.at,
-              last: entry.at,
-              taskName: entry.taskName,
-              deleted: entry.deleted,
-              status: entry.status,
-              detail: entry.detail,
-              entries: [entry],
-            });
-          }
+          rest.push(...taskEntries);
         }
       }
+      // 其余的按时间排好，同一任务、同一结果连续出现的合并
+      let streak: Entry[] = [];
+      const flush = () => {
+        if (streak.length > 0) rows.push(makeRow(`${key}:${streak[0].key}`, streak));
+        streak = [];
+      };
+      for (const entry of rest.toSorted((a, b) => a.at.getTime() - b.at.getTime())) {
+        const prev = streak.at(-1);
+        if (prev && (prev.taskId !== entry.taskId || prev.status !== entry.status)) flush();
+        streak.push(entry);
+      }
+      flush();
       rows.sort((a, b) => a.first.getTime() - b.first.getTime());
       const date = rows[0]?.first ?? new Date(props.now);
       const nowIndex =
@@ -241,20 +278,33 @@ function toggleRow(key: string) {
   expandedRows.value = next;
 }
 
-/** 合并行点开列出每一次；单次执行点开详情抽屉；计划中的不能点。 */
+/** 合并行点开列出每一次；单次执行和未执行点开详情抽屉；计划中的不能点。 */
 function rowAction(row: Row): "expand" | "open" | null {
   if (row.entries.length > 1) return "expand";
-  return row.entries[0].run ? "open" : null;
+  return canOpen(row.entries[0]) ? "open" : null;
+}
+
+function canOpen(entry: Entry): boolean {
+  return !!(entry.run || entry.skip);
+}
+
+function openEntry(entry: Entry) {
+  const record = entry.run ?? entry.skip;
+  if (record) emit("open", record);
 }
 
 function onRowClick(row: Row) {
   const action = rowAction(row);
   if (action === "expand") toggleRow(row.key);
-  else if (action === "open" && row.entries[0].run) emit("open", row.entries[0].run);
+  else if (action === "open") openEntry(row.entries[0]);
+}
+
+function entrySelected(entry: Entry): boolean {
+  return canOpen(entry) && entry.key === props.selectedId;
 }
 
 function isSelected(row: Row): boolean {
-  return row.entries.length === 1 && row.entries[0].run?.id === props.selectedRunId;
+  return row.entries.length === 1 && entrySelected(row.entries[0]);
 }
 
 // ---- 文本 ----
@@ -272,6 +322,27 @@ function nowLabel(): string {
 
 function statusLabel(status: EntryStatus): string {
   return i18n.t(`automation.status_${status}`);
+}
+
+/** 未执行记录按原因显示图标和提示，其余按状态。 */
+function entryIcon(entry: Entry): Component {
+  return entry.skip ? SKIP_REASON_ICONS[entry.skip.reason] : STATUS_ICONS[entry.status];
+}
+
+/** 行里都是同一个原因的未执行时，返回这个原因（单条或连续合并）。 */
+function rowSkipReason(row: Row) {
+  const reason = row.entries[0].skip?.reason;
+  return reason && row.entries.every((entry) => entry.skip?.reason === reason) ? reason : null;
+}
+
+function rowIcon(row: Row): Component {
+  const reason = rowSkipReason(row);
+  return reason ? SKIP_REASON_ICONS[reason] : STATUS_ICONS[row.status];
+}
+
+function rowTip(row: Row): string {
+  const reason = rowSkipReason(row);
+  return reason ? i18n.t(`automation.skip_reason_${reason}`) : statusLabel(row.status);
 }
 </script>
 
@@ -325,11 +396,13 @@ function statusLabel(status: EntryStatus): string {
             >
               <span class="auto-row-time">
                 {{ clock(row.first)
-                }}<template v-if="row.entries.length > 1"> – {{ clock(row.last) }}</template>
+                }}<template v-if="clock(row.last) !== clock(row.first)">
+                  – {{ clock(row.last) }}</template
+                >
               </span>
-              <cmz-tooltip :content="statusLabel(row.status)">
+              <cmz-tooltip :content="rowTip(row)">
                 <component
-                  :is="STATUS_ICONS[row.status]"
+                  :is="rowIcon(row)"
                   :size="15"
                   class="auto-row-status"
                   :class="{ 'auto-spin': row.status === 'running' }"
@@ -357,17 +430,14 @@ function statusLabel(status: EntryStatus): string {
             <ol v-if="row.entries.length > 1 && expandedRows.has(row.key)" class="auto-subrows">
               <li v-for="entry in row.entries" :key="entry.key">
                 <component
-                  :is="entry.run ? 'button' : 'div'"
-                  :type="entry.run ? 'button' : undefined"
+                  :is="canOpen(entry) ? 'button' : 'div'"
+                  :type="canOpen(entry) ? 'button' : undefined"
                   class="auto-subrow"
-                  :class="[
-                    `is-${entry.status}`,
-                    { 'is-selected': entry.run && entry.run.id === selectedRunId },
-                  ]"
-                  @click="entry.run && emit('open', entry.run)"
+                  :class="[`is-${entry.status}`, { 'is-selected': entrySelected(entry) }]"
+                  @click="openEntry(entry)"
                 >
                   <span class="auto-row-time">{{ clock(entry.at) }}</span>
-                  <component :is="STATUS_ICONS[entry.status]" :size="14" class="auto-row-status" />
+                  <component :is="entryIcon(entry)" :size="14" class="auto-row-status" />
                   <span class="auto-row-detail">{{ entry.detail }}</span>
                 </component>
               </li>

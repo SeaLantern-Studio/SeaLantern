@@ -7,22 +7,24 @@
  * 第二个标签页“未执行”列出触发了但没执行的记录（次数保护拦截、执行中跳过、队列已满），
  * 打开后卡片上的未执行次数清零。
  */
-import { computed, ref, watch, type Component } from "vue";
-import { ArrowLeft, Hourglass, ShieldAlert, SkipForward, X } from "lucide-vue-next";
+import { computed, ref, watch } from "vue";
+import { ArrowLeft, X } from "lucide-vue-next";
 import { i18n } from "@language";
 import {
   automationApi,
   type AutomationRun,
   type AutomationTask,
-  type SkipReason,
   type SkippedTrigger,
 } from "@api/automation";
 import SLDrawer from "@components/common/SLDrawer.vue";
 import RunDetail from "./RunDetail.vue";
 import TaskIcon from "./TaskIcon.vue";
+import { skippedTrigger } from "./automationText";
 import {
   RUN_STATUS_ICONS,
-  RUN_STATUS_TONE,
+  SKIP_REASON_ICONS,
+  recordHead,
+  type RunRecord,
   clock,
   dayDate,
   dayName,
@@ -38,6 +40,8 @@ const props = defineProps<{
   scope?: string | HTMLElement | null;
   /** 打开时显示哪个标签页。 */
   tab?: "runs" | "skipped";
+  /** 打开时直接进入这次未执行的详情（按编号匹配），返回后是“未执行”列表。 */
+  focusSkipId?: string | null;
 }>();
 const open = defineModel<boolean>("open", { default: false });
 const emit = defineEmits<{
@@ -48,7 +52,9 @@ const emit = defineEmits<{
 const runs = ref<AutomationRun[]>([]);
 const hasMore = ref(false);
 const loading = ref(false);
-const selected = ref<AutomationRun | null>(null);
+/** 正在看详情的那条记录（一次执行或一次未执行）。 */
+const selected = ref<RunRecord | null>(null);
+const selectedHead = computed(() => (selected.value ? recordHead(selected.value) : null));
 /** 防止切换任务后，上一个任务的请求结果覆盖进来。 */
 let token = 0;
 
@@ -111,30 +117,28 @@ async function loadSkipped(reset: boolean) {
   }
 }
 
-// 切到“未执行”时加载，并把卡片上的未执行次数清零
-watch([tab, open], async ([value, isOpen]) => {
-  if (!isOpen || value !== "skipped") return;
+/** 打开时要直接进入的那次未执行；只在这次打开时用一次，之后切标签页不再跳进去。 */
+let pendingSkipFocus: string | null = null;
+
+/** 进入“未执行”：加载列表，并把卡片上的未执行次数清零。 */
+async function enterSkipped() {
   selected.value = null;
   if (!skippedLoaded) await loadSkipped(true);
+  if (pendingSkipFocus) {
+    selected.value = skipped.value.find((item) => item.id === pendingSkipFocus) ?? null;
+    pendingSkipFocus = null;
+  }
   if (props.task && props.task.skipped_unseen > 0) {
     await automationApi.markSkippedSeen(props.task.id);
     emit("changed");
   }
-});
-
-const SKIP_ICONS: Record<SkipReason, Component> = {
-  rate_limit: ShieldAlert,
-  running: SkipForward,
-  queue_full: Hourglass,
-};
-
-/** 没执行的那次是什么触发的：事件写变量，定时写“定时触发”。 */
-function skippedTrigger(item: SkippedTrigger): string {
-  if (item.trigger.kind === "manual") return i18n.t("automation.detail_manual");
-  if (item.trigger.kind === "schedule") return i18n.t("automation.skip_trigger_schedule");
-  return Object.values(item.trigger.variables).join("，");
 }
 
+watch(tab, (value) => {
+  if (open.value && value === "skipped") void enterSkipped();
+});
+
+// 每次打开先清空上一次的内容，再按要求的标签页加载
 watch(open, async (value) => {
   if (!value) return;
   runs.value = [];
@@ -142,7 +146,11 @@ watch(open, async (value) => {
   skipped.value = [];
   skippedLoaded = false;
   selected.value = null;
-  tab.value = props.tab ?? "runs";
+  pendingSkipFocus = props.focusSkipId ?? null;
+  const initial = props.tab ?? "runs";
+  // 标签页有变化时由上面的 watch 进入“未执行”；没变化（上次关闭时就停在这里）时直接进入
+  if (tab.value !== initial) tab.value = initial;
+  else if (initial === "skipped") void enterSkipped();
   await Promise.all([load(true), loadActive()]);
   if (props.focusAt) {
     selected.value = runs.value.find((run) => run.started_at === props.focusAt) ?? null;
@@ -243,12 +251,10 @@ const skippedDays = computed(() => groupByDay(skipped.value, (item) => item.at))
         >
           <ArrowLeft :size="16" />
         </cmz-button>
-        <div class="auto-run-drawer-title">
-          <span class="auto-run-drawer-name">{{ fullTime(selected.started_at) }}</span>
+        <div v-if="selectedHead" class="auto-run-drawer-title">
+          <span class="auto-run-drawer-name">{{ fullTime(selectedHead.at) }}</span>
           <div class="auto-run-drawer-tags">
-            <span class="auto-chip" :class="RUN_STATUS_TONE[selected.status]">
-              {{ i18n.t(`automation.status_${selected.status}`) }}
-            </span>
+            <span class="auto-chip" :class="selectedHead.tone">{{ selectedHead.label }}</span>
           </div>
         </div>
       </div>
@@ -260,7 +266,7 @@ const skippedDays = computed(() => groupByDay(skipped.value, (item) => item.at))
       </div>
     </template>
 
-    <RunDetail v-if="selected" :run="selected" />
+    <RunDetail v-if="selected" :record="selected" />
 
     <template v-else>
       <cmz-tab-bar
@@ -285,17 +291,23 @@ const skippedDays = computed(() => groupByDay(skipped.value, (item) => item.at))
               <span class="auto-day-date">{{ dayDate(day.date, now) }}</span>
             </h4>
             <ol class="auto-runs-list">
-              <li v-for="item in day.items" :key="item.id" class="auto-runs-item is-static">
-                <span class="auto-runs-time">{{ clock(new Date(item.at)) }}</span>
-                <component :is="SKIP_ICONS[item.reason]" :size="15" class="auto-row-status" />
-                <span class="auto-runs-detail">
-                  <span class="auto-runs-detail-text">{{
-                    i18n.t(`automation.skip_reason_${item.reason}`)
-                  }}</span>
-                  <span v-if="skippedTrigger(item)" class="auto-runs-step">{{
-                    skippedTrigger(item)
-                  }}</span>
-                </span>
+              <li v-for="item in day.items" :key="item.id">
+                <button type="button" class="auto-runs-item is-skipped" @click="selected = item">
+                  <span class="auto-runs-time">{{ clock(new Date(item.at)) }}</span>
+                  <component
+                    :is="SKIP_REASON_ICONS[item.reason]"
+                    :size="15"
+                    class="auto-row-status"
+                  />
+                  <span class="auto-runs-detail">
+                    <span class="auto-runs-detail-text">{{
+                      i18n.t(`automation.skip_reason_${item.reason}`)
+                    }}</span>
+                    <span v-if="skippedTrigger(item)" class="auto-runs-step">{{
+                      skippedTrigger(item)
+                    }}</span>
+                  </span>
+                </button>
               </li>
             </ol>
           </section>

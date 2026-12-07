@@ -321,18 +321,26 @@ const runLabel = computed(() =>
             <Copy :size="15" />
           </cmz-button>
         </cmz-tooltip>
-        <cmz-tooltip :content="i18n.t('automation.delete')" placement="bottom">
+        <!-- 正在执行（包括还有排队）时不能删除；按钮在最右边，提示框往左展开 -->
+        <SLTooltip
+          :content="
+            task.running ? i18n.t('automation.delete_running_hint') : i18n.t('automation.delete')
+          "
+          placement="bottom"
+          align="end"
+        >
           <cmz-button
             variant="ghost"
             size="sm"
             icon-only
             class="auto-danger-btn"
+            :disabled="!!task.running"
             :aria-label="i18n.t('automation.delete')"
             @click="emit('remove')"
           >
             <Trash2 :size="15" />
           </cmz-button>
-        </cmz-tooltip>
+        </SLTooltip>
       </div>
     </div>
   </li>
