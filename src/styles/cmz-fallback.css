@@ -131,6 +131,19 @@
   border-color: var(--sl-primary) !important;
 }
 
+/* 库的深色轨道底色规则和“选中”规则特异性相同、排在后面，会把选中的蓝色盖掉，
+   关闭高级材质时开关看起来像没打开。html 前缀多一级特异性，压过库的普通态和悬停态规则 */
+html[data-theme="dark"] .cmz-toggle--checked .cmz-toggle__switch-track {
+  background: var(--sl-primary);
+}
+
+html[data-theme="dark"]
+  .cmz-toggle:not(.cmz-toggle--disabled):not(.cmz-toggle--readonly).cmz-toggle--checked
+  .cmz-toggle__switch:hover
+  .cmz-toggle__switch-track {
+  background: var(--sl-primary-dark);
+}
+
 /* 复选框未选中态可见性:亮色下底色与描边同为 #e2e8f0(无轮廓),
    材质下底色又只剩 0.48 白,落在浅底浮层上直接糊没。
    用文字主色混出底与描边,随主题自动翻转 —— 亮底压深、暗底提亮。
