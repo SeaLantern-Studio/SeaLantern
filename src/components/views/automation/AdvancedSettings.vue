@@ -32,6 +32,12 @@ const runsLimited = computed({
   set: (value: boolean) => (props.settings.max_runs = value ? 10 : null),
 });
 
+const failureNoticeOptions = computed(() => [
+  { value: "off", label: i18n.t("automation.failure_notice_off") },
+  { value: "page", label: i18n.t("automation.failure_notice_page") },
+  { value: "system", label: i18n.t("automation.notice_system") },
+]);
+
 const keepLimited = computed({
   get: () => props.settings.keep_runs !== null,
   set: (value: boolean) => (props.settings.keep_runs = value ? 500 : null),
@@ -84,8 +90,19 @@ const keepLimited = computed({
       <span class="auto-field-label">{{ i18n.t("automation.field_notice") }}</span>
       <div class="auto-field-control">
         <cmz-select
-          v-model="settings.rate_limit_notice"
+          v-model="settings.skip_notice"
           :options="noticeOptions"
+          class="auto-select-mid"
+        />
+      </div>
+    </div>
+
+    <div class="auto-field">
+      <span class="auto-field-label">{{ i18n.t("automation.field_failure_notice") }}</span>
+      <div class="auto-field-control">
+        <cmz-select
+          v-model="settings.failure_notice"
+          :options="failureNoticeOptions"
           class="auto-select-mid"
         />
       </div>

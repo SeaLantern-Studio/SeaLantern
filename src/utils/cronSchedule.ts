@@ -11,6 +11,10 @@
  * 单次执行用 `cron` crate 支持的第 7 段（年份）表示：`秒 分 时 日 月 * 年`，
  * 到了那一刻执行一次，之后不会再匹配。
  *
+ * 每隔 N 分钟：N 能整除 60 时写成 `0 *\/N * * * *`；其余（如 45、90、120）cron 表达不了，
+ * 写成 `@every Nm`，含义是按本机时间每天从 0:00 起每隔 N 分钟执行一次（N 整除 1440 时
+ * 就是严格的每隔 N 分钟）。后端需要单独识别这种写法。
+ *
  * 本文件不依赖项目别名，供 `tests/*.mjs` 直接导入。
  */
 
@@ -18,7 +22,7 @@ export type ScheduleKind = "once" | "interval" | "hourly" | "daily" | "weekly" |
 
 export interface ScheduleForm {
   kind: ScheduleKind;
-  /** interval：每隔多少分钟，取值见 INTERVAL_OPTIONS。 */
+  /** interval：每隔多少分钟，1 到 INTERVAL_MAX。 */
   intervalMinutes: number;
   /** hourly：每小时的第几分钟（本地）。 */
   minute: number;
@@ -32,8 +36,13 @@ export interface ScheduleForm {
   expression: string;
 }
 
-/** 能整除 60 的间隔，保证 `*\/N` 在整点前后间隔均匀。 */
-export const INTERVAL_OPTIONS = [1, 2, 5, 10, 15, 20, 30] as const;
+/** 每隔多少分钟的上限：一天。 */
+export const INTERVAL_MAX = 1440;
+
+/** 能用 cron 的 `*\/N` 表达的间隔：整除 60，整点前后间隔才均匀。 */
+function cronInterval(minutes: number): boolean {
+  return minutes < 60 && 60 % minutes === 0;
+}
 
 const DAY_NAMES = ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"] as const;
 const MINUTES_PER_DAY = 1440;
@@ -110,8 +119,18 @@ function formatTime(totalMinutes: number): string {
 /** 表单校验：返回第一个问题对应的键，没有问题时返回 null。 */
 export function validateSchedule(
   form: ScheduleForm,
-): "date" | "time" | "weekdays" | "expression" | null {
+): "date" | "time" | "weekdays" | "expression" | "interval" | "minute" | null {
   switch (form.kind) {
+    case "interval":
+      return Number.isInteger(form.intervalMinutes) &&
+        form.intervalMinutes >= 1 &&
+        form.intervalMinutes <= INTERVAL_MAX
+        ? null
+        : "interval";
+    case "hourly":
+      return Number.isInteger(form.minute) && form.minute >= 0 && form.minute <= 59
+        ? null
+        : "minute";
     case "once":
       if (parseDate(form.date) === null) return "date";
       return parseTime(form.time) === null ? "time" : null;
@@ -146,7 +165,9 @@ export function buildExpression(form: ScheduleForm, offset = currentTimezoneOffs
       return `0 ${utc.getUTCMinutes()} ${utc.getUTCHours()} ${utc.getUTCDate()} ${utc.getUTCMonth() + 1} * ${utc.getUTCFullYear()}`;
     }
     case "interval":
-      return `0 */${form.intervalMinutes} * * * *`;
+      return cronInterval(form.intervalMinutes)
+        ? `0 */${form.intervalMinutes} * * * *`
+        : `@every ${form.intervalMinutes}m`;
     case "hourly":
       return `0 ${mod(form.minute + offset, 60)} * * * *`;
     case "daily":
@@ -194,6 +215,14 @@ export function parseExpression(
   offset = currentTimezoneOffset(),
 ): ScheduleForm {
   const form: ScheduleForm = { ...defaultScheduleForm(), kind: "custom", expression };
+  const every = /^@every (\d{1,4})m$/.exec(expression.trim());
+  if (every) {
+    const minutes = Number(every[1]);
+    if (minutes >= 1 && minutes <= INTERVAL_MAX) {
+      return { ...form, kind: "interval", intervalMinutes: minutes, expression: "" };
+    }
+    return form;
+  }
   const fields = expression.trim().split(/\s+/);
   if (fields.length === 7) return parseOnce(fields, offset) ?? form;
   if (fields.length === 5) fields.unshift("0");
@@ -205,7 +234,7 @@ export function parseExpression(
   const interval = /^\*\/(\d{1,2})$/.exec(minuteField);
   if (interval && hourField === "*" && dayOfWeek === "*") {
     const minutes = Number(interval[1]);
-    if ((INTERVAL_OPTIONS as readonly number[]).includes(minutes)) {
+    if (minutes >= 1 && cronInterval(minutes)) {
       return { ...form, kind: "interval", intervalMinutes: minutes, expression: "" };
     }
     return form;
@@ -256,7 +285,8 @@ function matchesLocal(form: ScheduleForm, date: Date): boolean {
   const minutes = date.getHours() * 60 + date.getMinutes();
   switch (form.kind) {
     case "interval":
-      return date.getMinutes() % form.intervalMinutes === 0;
+      // 每天从 0:00 起算；N 整除 60 时等同于 cron 的 *\/N
+      return minutes % form.intervalMinutes === 0;
     case "hourly":
       return date.getMinutes() === form.minute;
     case "daily":
