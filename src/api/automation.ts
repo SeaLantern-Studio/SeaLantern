@@ -94,8 +94,10 @@ export interface AutomationSettings {
   queue_limit: number;
   /** 每分钟最多执行几次（按过去 60 秒滚动计算）。 */
   rate_limit_per_minute: number;
-  /** 被次数保护拦截时的提醒方式。 */
-  rate_limit_notice: "page" | "system";
+  /** 有触发没执行（次数保护拦截、执行中跳过、队列已满）时的提醒方式。 */
+  skip_notice: "page" | "system";
+  /** 执行失败时的提醒方式。 */
+  failure_notice: "off" | "page" | "system";
   /** 软件未运行期间错过的定时触发是否补跑，以及最多补跑几次。 */
   catch_up: boolean;
   catch_up_limit: number;
@@ -117,7 +119,8 @@ export function defaultAutomationSettings(): AutomationSettings {
     when_running: "skip",
     queue_limit: 5,
     rate_limit_per_minute: 10,
-    rate_limit_notice: "page",
+    skip_notice: "page",
+    failure_notice: "page",
     catch_up: false,
     catch_up_limit: 1,
     max_depth: 3,
@@ -159,8 +162,8 @@ export interface AutomationTask extends AutomationTaskDraft {
   id: string;
   next_run_at: string | null;
   last_run: { at: string; status: RunStatus; error: string | null } | null;
-  /** 被次数保护拦截的累计次数。 */
-  rate_limited: number;
+  /** 上次查看之后没执行的触发次数，打开“未执行”列表后清零。 */
+  skipped_unseen: number;
   /** 自动触发已经执行的次数，用来和 `settings.max_runs` 比较；修改次数或重新启用时清零。 */
   run_count: number;
   /** 正在执行时的进度。 */
@@ -234,6 +237,14 @@ export const automationApi = {
   cancel(id: string): Promise<void> {
     return automationMock.cancel(id);
   },
+  /** 某个任务没执行的触发，从新到旧分页；`before` 传上一页最后一条的时间。 */
+  skippedTriggers(taskId: string, before: string | null, limit = 30): Promise<SkippedTriggerPage> {
+    return automationMock.skippedTriggers(taskId, before, limit);
+  },
+  /** 看过“未执行”列表后，把任务卡片上的未执行次数清零。 */
+  markSkippedSeen(taskId: string): Promise<void> {
+    return automationMock.markSkippedSeen(taskId);
+  },
   /** 正在执行和排队中的执行，按执行顺序。 */
   activeRuns(taskId: string): Promise<AutomationRun[]> {
     return automationMock.activeRuns(taskId);
@@ -251,6 +262,23 @@ export const automationApi = {
     return automationMock.taskRuns(taskId, before, limit);
   },
 };
+
+/** 触发了但没执行的原因：次数保护拦截、正在执行时跳过、排队已满。 */
+export type SkipReason = "rate_limit" | "running" | "queue_full";
+
+/** 一次没执行的触发。 */
+export interface SkippedTrigger {
+  id: string;
+  task_id: string;
+  at: string;
+  reason: SkipReason;
+  trigger: AutomationRun["trigger"];
+}
+
+export interface SkippedTriggerPage {
+  items: SkippedTrigger[];
+  has_more: boolean;
+}
 
 export interface AutomationRunPage {
   runs: AutomationRun[];
