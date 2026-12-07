@@ -1,5 +1,6 @@
 import { i18n } from "@language";
 import type { ScheduleForm } from "@utils/cronSchedule";
+import { zoneCity } from "@utils/zoneCities";
 
 const pad = (value: number) => String(value).padStart(2, "0");
 
@@ -81,4 +82,21 @@ export function formatRelative(date: Date, now = Date.now()): string {
     }
   }
   return formatter.format(0, "minute");
+}
+
+/** 时区偏移，例如 "UTC+8"、"UTC+5:30"、"UTC"，按给定时刻（夏令时会变）。 */
+function offsetLabel(at: Date): string {
+  const offset = -at.getTimezoneOffset();
+  if (offset === 0) return "UTC";
+  const sign = offset > 0 ? "+" : "-";
+  const hours = Math.floor(Math.abs(offset) / 60);
+  const minutes = Math.abs(offset) % 60;
+  return `UTC${sign}${hours}${minutes ? `:${pad(minutes)}` : ""}`;
+}
+
+/** 定时按哪里的时间算，例如“上海时间 UTC+8”；时区没有对应城市时只写偏移。 */
+export function zoneLabel(at = new Date()): string {
+  const offset = offsetLabel(at);
+  const city = zoneCity(Intl.DateTimeFormat().resolvedOptions().timeZone, i18n.getLocale());
+  return city ? i18n.t("cron.zone_city", { city, offset }) : offset;
 }
