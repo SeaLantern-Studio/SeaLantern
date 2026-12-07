@@ -12,6 +12,7 @@
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::process::ExitStatus;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -28,17 +29,22 @@ use sealantern_core::process::{
     WindowsConsoleEncoding, build_command,
 };
 use sealantern_feature::java::detect_java_installations;
-use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
+use sealantern_feature::server::automation::event::log_body;
+use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard, broadcast};
 
 use crate::error::ServerError;
 use crate::port::{InstanceService, ServerService, SettingsService};
 
-use super::{CoreInstanceService, CoreSettingsService, LogRecorder};
+use super::{CoreInstanceService, CoreSettingsService, LogRecorder, subscribe_log_events};
 
 /// 优雅停止时等待进程退出的最长时长。
 const STOP_GRACEFUL_TIMEOUT: Duration = Duration::from_secs(10);
 /// 状态轮询间隔。
 const POLL_INTERVAL: Duration = Duration::from_millis(200);
+/// 后台检查进程是否已经退出的间隔。
+const EXIT_WATCH_INTERVAL: Duration = Duration::from_secs(1);
+/// 管理员在游戏里执行 `/stop` 时服务端打出的那一行（异常退出时只有 `Stopping server`）。
+const STOP_COMMAND_BODY: &str = "Stopping the server";
 /// EULA 文件名（实例目录内）。
 const EULA_FILE_NAME: &str = "eula.txt";
 /// 自动同意 EULA 时写入的内容；与历史版本一致，无条件覆盖以修复 JVM
@@ -50,6 +56,31 @@ struct ManagedProcess {
     daemon: Daemon,
     terminal: Terminal,
     recorder: Option<LogRecorder>,
+}
+
+/// 服务器进程状态变化。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ServerLifecycleKind {
+    /// 进程已拉起。
+    Started,
+    /// 软件或管理员要求的停止（停止按钮、重启、`stop` 命令、游戏内 `/stop`）。
+    Stopped,
+    /// 没有人要求停止，进程自己退出了。
+    Crashed { exit_code: Option<i32> },
+}
+
+/// 某个服务器的进程状态变化。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerLifecycleEvent {
+    pub instance_id: String,
+    pub kind: ServerLifecycleKind,
+}
+
+/// 是不是让服务器停止的控制台命令。
+fn is_stop_command(command: &str) -> bool {
+    let command = command.trim();
+    let command = command.strip_prefix('/').unwrap_or(command);
+    command.eq_ignore_ascii_case("stop")
 }
 
 struct ServerRestartDriver<'a> {
@@ -120,6 +151,12 @@ pub struct CoreServerService {
     /// Java”的空列表）时填充，之后复用，避免每次启动都扫描文件系统。`spawn_blocking`
     /// 任务被取消或 panic（探测任务本身失败）时不写入缓存，下次启动可重试。
     java_installations: Mutex<Option<Vec<JavaInfo>>>,
+    /// 已经有人要求停止的实例，退出时据此区分正常停止和异常退出。
+    stop_requested: Mutex<HashSet<String>>,
+    /// 进程状态变化广播。
+    lifecycle: broadcast::Sender<ServerLifecycleEvent>,
+    /// 后台退出检查是否已启动。
+    exit_watcher: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
 impl CoreServerService {
@@ -136,6 +173,91 @@ impl CoreServerService {
             stopping: Mutex::new(HashSet::new()),
             lifecycle_locks: Mutex::new(HashMap::new()),
             java_installations: Mutex::new(None),
+            stop_requested: Mutex::new(HashSet::new()),
+            lifecycle: broadcast::channel(64).0,
+            exit_watcher: Mutex::new(None),
+        }
+    }
+
+    /// 订阅进程状态变化（启动、停止、异常退出）。
+    pub fn subscribe_lifecycle(&self) -> broadcast::Receiver<ServerLifecycleEvent> {
+        self.lifecycle.subscribe()
+    }
+
+    fn mark_stop_requested(&self, id: &str) {
+        if let Ok(mut requested) = self.stop_requested.lock() {
+            requested.insert(id.to_owned());
+        }
+    }
+
+    /// 进程从进程表移除后调用一次：有人要求过停止记为停止，否则记为异常退出。
+    fn note_exit(&self, id: &str, status: Option<ExitStatus>) {
+        let requested = self
+            .stop_requested
+            .lock()
+            .map(|mut requested| requested.remove(id))
+            .unwrap_or(false);
+        let kind = if requested {
+            ServerLifecycleKind::Stopped
+        } else {
+            ServerLifecycleKind::Crashed {
+                exit_code: status.and_then(|status| status.code()),
+            }
+        };
+        tracing::info!(
+            target: "sealantern.application.server",
+            instance_id = id,
+            kind = ?kind,
+            "server process exited"
+        );
+        let _ = self
+            .lifecycle
+            .send(ServerLifecycleEvent { instance_id: id.to_owned(), kind });
+    }
+
+    /// 启动后台退出检查：没有人查状态时也能及时发现进程退出。已经启动过时不重复启动。
+    pub fn start_exit_watcher(self: &Arc<Self>) {
+        let Ok(mut watcher) = self.exit_watcher.lock() else {
+            return;
+        };
+        if watcher.as_ref().is_some_and(|task| !task.is_finished()) {
+            return;
+        }
+        let service = Arc::downgrade(self);
+        let mut logs = subscribe_log_events();
+        *watcher = Some(tokio::spawn(async move {
+            let mut interval = tokio::time::interval(EXIT_WATCH_INTERVAL);
+            loop {
+                tokio::select! {
+                    _ = interval.tick() => {
+                        let Some(service) = service.upgrade() else { break };
+                        service.reap_exited();
+                    }
+                    event = logs.recv() => match event {
+                        Ok(event) if event.line.source == "server"
+                            && log_body(&event.line.line) == STOP_COMMAND_BODY =>
+                        {
+                            let Some(service) = service.upgrade() else { break };
+                            service.mark_stop_requested(&event.instance_id);
+                        }
+                        Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
+                        Err(broadcast::error::RecvError::Closed) => break,
+                    },
+                }
+            }
+        }));
+    }
+
+    /// 移除所有已经退出的进程。
+    fn reap_exited(&self) {
+        let ids: Vec<String> = match self.processes_lock() {
+            Ok(processes) => processes.keys().cloned().collect(),
+            Err(_) => return,
+        };
+        for id in ids {
+            if let Ok(recorder) = self.take_recorder_after_exit(&id) {
+                spawn_recorder_shutdown(recorder);
+            }
         }
     }
 
@@ -178,9 +300,12 @@ impl CoreServerService {
         id: &str,
     ) -> Result<Option<LogRecorder>, ServerServiceError> {
         let mut processes = self.processes_lock()?;
-        Ok(processes
-            .remove(id)
-            .and_then(|mut managed| managed.recorder.take()))
+        let Some(mut managed) = processes.remove(id) else {
+            return Ok(None);
+        };
+        drop(processes);
+        self.note_exit(id, None);
+        Ok(managed.recorder.take())
     }
 
     /// 若实例进程已退出，移除受管进程并取出日志管线；否则返回 `None`。
@@ -194,18 +319,16 @@ impl CoreServerService {
         let Some(managed) = processes.get_mut(id) else {
             return Ok(None);
         };
-        if managed
-            .daemon
-            .poll()
-            .map(|status| status.is_some())
-            .unwrap_or(true)
-        {
-            Ok(processes
-                .remove(id)
-                .and_then(|mut managed| managed.recorder.take()))
-        } else {
-            Ok(None)
-        }
+        // 轮询失败也按已退出处理，退出码未知
+        let status = match managed.daemon.poll() {
+            Ok(None) => return Ok(None),
+            Ok(Some(status)) => Some(status),
+            Err(_) => None,
+        };
+        let mut managed = processes.remove(id).expect("process entry checked above");
+        drop(processes);
+        self.note_exit(id, status);
+        Ok(managed.recorder.take())
     }
 
     /// 解析实例实际使用的 Java 可执行文件，缺失时探测本机 Java 并缓存结果。
@@ -492,6 +615,9 @@ impl CoreServerService {
                 return Err(error.into());
             }
         };
+        if let Ok(mut requested) = self.stop_requested.lock() {
+            requested.remove(&id_str);
+        }
         command.stdin(std::process::Stdio::piped());
         command.stdout(std::process::Stdio::piped());
         command.stderr(std::process::Stdio::piped());
@@ -573,6 +699,10 @@ impl CoreServerService {
 
         // 进程已成功拉起并注册，退出 Starting 状态（Starting 仅覆盖 spawn 竞态窗口）。
         self.clear_starting(&id_str);
+        let _ = self.lifecycle.send(ServerLifecycleEvent {
+            instance_id: id_str,
+            kind: ServerLifecycleKind::Started,
+        });
 
         Ok(())
     }
@@ -604,24 +734,13 @@ impl CoreServerService {
         let deadline = force_after.map(|timeout| Instant::now() + timeout);
         loop {
             // 单次锁内完成"判断退出 → 移除 → 取出日志管线"，避免重复取锁。
-            let recorder = {
-                let mut processes = self.processes_lock()?;
-                let exited = match processes.get_mut(&id_str) {
-                    Some(managed) => managed.daemon.poll().map(|s| s.is_some()).unwrap_or(true),
-                    None => {
-                        self.clear_stopping(&id_str);
-                        return Ok(());
-                    }
-                };
-                if exited {
-                    processes
-                        .remove(&id_str)
-                        .and_then(|mut managed| managed.recorder.take())
-                } else {
-                    None // 进程仍在运行。
-                }
-            };
-            if let Some(recorder) = recorder {
+            // 进程表里已经没有了：别处（状态查询、后台检查）已经收尾
+            let present = self.processes_lock()?.contains_key(&id_str);
+            if !present {
+                self.clear_stopping(&id_str);
+                return Ok(());
+            }
+            if let Some(recorder) = self.take_recorder_after_exit(&id_str)? {
                 self.clear_stopping(&id_str);
                 recorder.shutdown().await;
                 return Ok(());
@@ -653,12 +772,15 @@ impl CoreServerService {
     fn force_stop_unlocked(&self, id: &InstanceId) -> Result<(), ServerServiceError> {
         let id_str = id.as_str().to_string();
 
+        self.mark_stop_requested(&id_str);
         let mut processes = self.processes_lock()?;
         if let Some(mut managed) = processes.remove(&id_str) {
             if let Err(error) = managed.daemon.terminate_tree() {
                 processes.insert(id_str.clone(), managed);
                 return Err(ServerError::OperationFailed { source: Box::new(error) }.into());
             }
+            drop(processes);
+            self.note_exit(&id_str, None);
             let recorder = managed.recorder.take();
             spawn_recorder_shutdown(recorder);
         }
@@ -723,6 +845,10 @@ impl CoreServerService {
             .terminal
             .write_line(command)
             .map_err(|e| ServerError::OperationFailed { source: Box::new(e) })?;
+        drop(processes);
+        if is_stop_command(command) {
+            self.mark_stop_requested(&id_str);
+        }
         Ok(())
     }
 }
@@ -781,7 +907,10 @@ mod tests {
     use sealantern_core::instance::InstanceId;
     use sealantern_feature::config::SettingsManager;
 
-    use super::{CoreInstanceService, CoreServerService, CoreSettingsService};
+    use super::{
+        CoreInstanceService, CoreServerService, CoreSettingsService, ServerLifecycleKind,
+        is_stop_command,
+    };
 
     /// 生成互不冲突的临时设置根目录。
     ///
@@ -968,5 +1097,39 @@ mod tests {
             .expect("disabled eula write should be a no-op");
 
         assert!(!directory.join("eula.txt").exists());
+    }
+
+    #[tokio::test]
+    async fn exits_are_stopped_only_when_someone_asked() {
+        let root = test_root();
+        let (instances, settings) = test_services(&root).await;
+        let service = CoreServerService::new(instances, settings);
+        let mut events = service.subscribe_lifecycle();
+
+        service.note_exit("a", None);
+        assert_eq!(
+            events.try_recv().expect("event").kind,
+            ServerLifecycleKind::Crashed { exit_code: None }
+        );
+
+        // `stop` 命令、停止按钮、游戏内 /stop 都会先记下“要求停止”
+        service.mark_stop_requested("a");
+        service.note_exit("a", None);
+        assert_eq!(events.try_recv().expect("event").kind, ServerLifecycleKind::Stopped);
+
+        // 记下的要求只对下一次退出有效
+        service.note_exit("a", None);
+        assert!(matches!(
+            events.try_recv().expect("event").kind,
+            ServerLifecycleKind::Crashed { .. }
+        ));
+    }
+
+    #[test]
+    fn recognises_stop_commands() {
+        assert!(is_stop_command("stop"));
+        assert!(is_stop_command(" /STOP "));
+        assert!(!is_stop_command("stopsound @a"));
+        assert!(!is_stop_command("say stop"));
     }
 }

@@ -88,14 +88,12 @@ impl AppServices {
     pub fn from_inner(settings: Arc<CoreSettingsService>) -> Self {
         let instance = Arc::new(CoreInstanceService::new(settings.clone()));
         let server = Arc::new(CoreServerService::new(instance.clone(), settings.clone()));
+        let backup =
+            Arc::new(CoreBackupService::new(instance.clone(), server.clone(), settings.clone()));
         Self {
             inner: Arc::new(AppServicesInner {
                 background_started: AtomicBool::new(false),
-                backup: Arc::new(CoreBackupService::new(
-                    instance.clone(),
-                    server.clone(),
-                    settings.clone(),
-                )),
+                backup: backup.clone(),
                 download: Arc::new(CoreDownloadService::new()),
                 console: Arc::new(CoreConsoleService::new(instance.clone())),
                 automation: CoreAutomationService::new(
@@ -103,6 +101,7 @@ impl AppServices {
                     ServerHost {
                         server: server.clone(),
                         settings: settings.clone(),
+                        backup,
                     },
                 ),
                 system: Arc::new(CoreSystemService::new(
@@ -256,6 +255,7 @@ impl AppServices {
         }
         // 删除上次运行中断（崩溃或下载途中退出）时留下、超过一天没修改的下载临时文件。
         tokio::task::spawn_blocking(sealantern_infra::download::cleanup_stale_parts);
+        self.inner.server.start_exit_watcher();
         if self.inner.automation.start_scheduler().await {
             tracing::info!(
                 target: "sealantern.application.automation",

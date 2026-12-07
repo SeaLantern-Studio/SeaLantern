@@ -4,7 +4,7 @@
 //! （`sealantern_feature::server::automation`）。本模块负责：
 //!
 //! - 把所有受信任实例的任务读进内存，并在增删改时写回 `sl.json`；
-//! - 后台调度：每秒检查到期的定时任务；
+//! - 后台调度：每秒检查到期的定时任务，按控制台日志和进程状态触发事件任务；
 //! - 触发规则：次数保护、正在执行时跳过或排队、排队上限、总执行次数；
 //! - 执行动作、记录每一步、发提醒。
 //!
@@ -25,12 +25,14 @@ use chrono::{DateTime, Utc};
 use sealantern_contract::AutomationServiceError;
 use sealantern_contract::automation::{
     AutomationNotice, AutomationRun, AutomationRunPage, AutomationTask, AutomationTaskDraft,
-    AutomationTrigger, RunError, RunMessage, RunNowOutcome, RunStatus, RunningState,
+    AutomationTrigger, RunError, RunMessage, RunNowOutcome, RunStatus, RunTrigger, RunningState,
     SkippedTrigger, SkippedTriggerPage,
 };
 use sealantern_core::instance::InstanceId;
 use sealantern_feature::config::instance::{AutomationTaskEntry, DocumentStore};
-use sealantern_feature::server::automation::{DraftProblem, Schedule, normalize_draft, store};
+use sealantern_feature::server::automation::{
+    CompiledMatcher, DraftProblem, ParsedLine, Schedule, normalize_draft, store,
+};
 use sealantern_feature::server::{
     INSTANCE_DATABASE_FILE, InstanceDatabase, open_instance_database,
 };
@@ -40,7 +42,7 @@ pub use host::{AutomationHost, HostError, ServerHost};
 
 use crate::port::{AutomationService, DequeueTarget, InstanceService};
 
-use super::CoreInstanceService;
+use super::{CoreInstanceService, LogEvent, ServerLifecycleEvent};
 
 const TARGET: &str = "sealantern.application.automation";
 
@@ -71,6 +73,8 @@ struct Slot {
     dir: PathBuf,
     entry: AutomationTaskEntry,
     schedule: Option<Schedule>,
+    /// 事件任务编译好的匹配条件。
+    matcher: Option<CompiledMatcher>,
     next_due: Option<DateTime<Utc>>,
     active: Option<Active>,
     queue: VecDeque<AutomationRun>,
@@ -91,6 +95,7 @@ impl Slot {
             dir,
             entry,
             schedule: None,
+            matcher: None,
             next_due: None,
             active: None,
             queue: VecDeque::new(),
@@ -108,6 +113,10 @@ impl Slot {
                 Schedule::parse(cron_expression).ok()
             }
             AutomationTrigger::Event(_) => None,
+        };
+        self.matcher = match &self.entry.trigger {
+            AutomationTrigger::Event(matcher) => CompiledMatcher::new(matcher),
+            AutomationTrigger::Schedule { .. } => None,
         };
         self.next_due = match (&self.schedule, self.entry.enabled) {
             (Some(schedule), true) => schedule.next_after(now),
@@ -136,6 +145,7 @@ struct Runtime {
 struct SchedulerHandle {
     shutdown: watch::Sender<bool>,
     task: tokio::task::JoinHandle<()>,
+    events: tokio::task::JoinHandle<()>,
 }
 
 /// 自动任务服务。
@@ -374,6 +384,11 @@ impl<H: AutomationHost> CoreAutomationService<H> {
             return false;
         };
         let (shutdown, mut shutdown_rx) = watch::channel(false);
+        let events = {
+            let service = service.clone();
+            let shutdown_rx = shutdown_rx.clone();
+            tokio::spawn(async move { service.dispatch_events(shutdown_rx).await })
+        };
         let task = tokio::spawn(async move {
             service.recover().await;
             let mut ticks = 0u32;
@@ -391,7 +406,7 @@ impl<H: AutomationHost> CoreAutomationService<H> {
                 service.fire_due(Utc::now()).await;
             }
         });
-        *scheduler = Some(SchedulerHandle { shutdown, task });
+        *scheduler = Some(SchedulerHandle { shutdown, task, events });
         true
     }
 
@@ -402,7 +417,70 @@ impl<H: AutomationHost> CoreAutomationService<H> {
         };
         let _ = handle.shutdown.send(true);
         let _ = handle.task.await;
+        let _ = handle.events.await;
         true
+    }
+
+    /// 按控制台日志和进程状态触发事件任务，直到调度停止。
+    async fn dispatch_events(&self, mut shutdown: watch::Receiver<bool>) {
+        let mut logs = self.host.subscribe_logs();
+        let mut lifecycle = self.host.subscribe_lifecycle();
+        loop {
+            let triggered = tokio::select! {
+                _ = shutdown.changed() => break,
+                event = logs.recv() => match event {
+                    Ok(event) if event.line.source == "server" => self.log_matches(&event).await,
+                    Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Closed) => break,
+                },
+                event = lifecycle.recv() => match event {
+                    Ok(event) => self.lifecycle_matches(&event).await,
+                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Closed) => break,
+                },
+            };
+            for (task_id, trigger) in triggered {
+                if let Err(error) = self.trigger(&task_id, trigger, false).await {
+                    tracing::warn!(target: TARGET, task_id, error = %error, "event trigger failed");
+                }
+            }
+        }
+    }
+
+    /// 这一行日志触发的任务。
+    async fn log_matches(&self, event: &LogEvent) -> Vec<(String, RunTrigger)> {
+        let runtime = self.runtime.lock().await;
+        // 这台服务器没有日志事件任务时不解析
+        let mut parsed: Option<ParsedLine> = None;
+        runtime
+            .tasks
+            .iter()
+            .filter(|(_, slot)| slot.server_id == event.instance_id && slot.entry.enabled)
+            .filter_map(|(id, slot)| {
+                let matcher = slot
+                    .matcher
+                    .as_ref()
+                    .filter(|matcher| !matcher.is_state_event())?;
+                let line = parsed.get_or_insert_with(|| ParsedLine::new(&event.line.line));
+                let variables = matcher.match_line(line)?;
+                Some((id.clone(), engine::event_trigger(matcher.event(), variables)))
+            })
+            .collect()
+    }
+
+    /// 这次进程状态变化触发的任务。
+    async fn lifecycle_matches(&self, event: &ServerLifecycleEvent) -> Vec<(String, RunTrigger)> {
+        let (kind, variables) = engine::lifecycle_event(&event.kind);
+        let runtime = self.runtime.lock().await;
+        runtime
+            .tasks
+            .iter()
+            .filter(|(_, slot)| slot.server_id == event.instance_id && slot.entry.enabled)
+            .filter_map(|(id, slot)| {
+                let variables = slot.matcher.as_ref()?.match_state(kind, &variables)?;
+                Some((id.clone(), engine::event_trigger(kind, variables)))
+            })
+            .collect()
     }
 
     /// 启动时：读入任务，把上次退出时没执行完的记为中断。
