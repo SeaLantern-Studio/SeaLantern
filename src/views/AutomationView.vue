@@ -5,7 +5,12 @@ import { useToast } from "cmzya-modern-ui";
 import { CalendarClock, Plus, Search, SearchX, X } from "lucide-vue-next";
 import { i18n } from "@language";
 import { useServerStore } from "@stores/serverStore";
-import { automationApi, type AutomationRun, type AutomationTask } from "@api/automation";
+import {
+  automationApi,
+  type AutomationRun,
+  type AutomationTask,
+  type SkippedTrigger,
+} from "@api/automation";
 import SLConfirmDialog from "@components/common/SLConfirmDialog.vue";
 import AutomationTaskCard from "@components/views/automation/AutomationTaskCard.vue";
 import AutomationFilterMenu from "@components/views/automation/AutomationFilterMenu.vue";
@@ -21,6 +26,7 @@ import {
   eventLabel,
 } from "@components/views/automation/automationText";
 import { flatten } from "@components/views/automation/actionTree";
+import type { RunRecord } from "@components/views/automation/runText";
 import {
   defaultRange,
   rangeBounds,
@@ -47,16 +53,19 @@ const search = ref("");
 
 // ---- 执行记录详情抽屉 ----
 const detailOpen = ref(false);
-const detailRun = ref<AutomationRun | null>(null);
+/** 日程里点开的那条记录（一次执行或一次未执行）。 */
+const detailRecord = ref<RunRecord | null>(null);
 
 // ---- 单个任务的执行记录抽屉 ----
 const historyOpen = ref(false);
 const historyTaskId = ref<string | null>(null);
 /** 从“上次执行”标签打开时，直接进入那次执行的详情。 */
 const historyFocusAt = ref<string | null>(null);
+const historyFocusSkipId = ref<string | null>(null);
 
 const tasks = ref<AutomationTask[]>([]);
 const runs = ref<AutomationRun[]>([]);
+const skipped = ref<SkippedTrigger[]>([]);
 const loading = ref(false);
 const loaded = ref(false);
 const now = ref(Date.now());
@@ -122,7 +131,9 @@ const categories = computed<FilterCategory[]>(() => {
     ];
   }
   const deleted = new Map<string, string>();
-  for (const run of runs.value) if (run.task_deleted) deleted.set(run.task_id, run.task_name);
+  for (const item of [...runs.value, ...skipped.value]) {
+    if (item.task_deleted) deleted.set(item.task_id, item.task_name);
+  }
   return [
     {
       key: "tasks",
@@ -144,6 +155,7 @@ const categories = computed<FilterCategory[]>(() => {
         "succeeded_with_skips",
         "failed",
         "missed",
+        "skipped",
         "cancelled",
         "planned",
       ].map((value) => ({ value, label: i18n.t(`automation.status_${value}`) })),
@@ -260,7 +272,11 @@ async function loadTasks(silent = false, reorder = !silent) {
 
 async function loadRuns() {
   if (!serverId.value || tab.value !== "schedule") return;
-  runs.value = await automationApi.runs(serverId.value, bounds.value.from, bounds.value.to);
+  const { from, to } = bounds.value;
+  [runs.value, skipped.value] = await Promise.all([
+    automationApi.runs(serverId.value, from, to),
+    automationApi.skippedBetween(serverId.value, from, to),
+  ]);
 }
 
 watch([tab, () => range.value, serverId], () => loadRuns());
@@ -334,6 +350,7 @@ function openHistory(
 ) {
   historyTaskId.value = task.id;
   historyFocusAt.value = focusLast ? (task.last_run?.at ?? null) : null;
+  historyFocusSkipId.value = null;
   historyTab.value = drawerTab;
   historyOpen.value = true;
 }
@@ -343,8 +360,8 @@ function duplicateTask(task: AutomationTask) {
   router.push({ name: "automation-new", query: { from: task.id } });
 }
 
-function openRun(run: AutomationRun) {
-  detailRun.value = run;
+function openRecord(record: RunRecord) {
+  detailRecord.value = record;
   detailOpen.value = true;
 }
 
@@ -370,6 +387,61 @@ async function applyHighlight() {
     if (highlightId.value === id) highlightId.value = null;
   }, 1600);
 }
+
+/**
+ * 从提醒点“查看”过来：切到任务所在的服务器，打开提醒说的那条记录的详情。
+ * 任务还在时在任务的记录抽屉里打开（返回后是执行记录或“未执行”列表）；
+ * 任务已经删除时记录还在，直接用详情抽屉打开。
+ */
+async function applyOpenQuery() {
+  const { open, server, view, at, run, skip } = route.query;
+  if (typeof open !== "string") return;
+  router.replace({ name: "automation" });
+  if (typeof server === "string" && server !== serverId.value) {
+    serverStore.setCurrentServer(server);
+    await nextTick();
+  }
+  await loadTasks(true, true);
+  const task = tasks.value.find((item) => item.id === open);
+  if (!task) {
+    await openDeletedRecord(run, skip, at);
+    return;
+  }
+  tab.value = "tasks";
+  // 抽屉开着（比如刚从另一条提醒点进来）时先关掉，重新打开才会按新任务加载
+  if (historyOpen.value) {
+    historyOpen.value = false;
+    await nextTick();
+  }
+  openHistory(task, false, view === "skipped" ? "skipped" : "runs");
+  if (typeof run === "string" && typeof at === "string") historyFocusAt.value = at;
+  if (typeof skip === "string") historyFocusSkipId.value = skip;
+}
+
+async function openDeletedRecord(runId: unknown, skipId: unknown, at: unknown) {
+  if (typeof runId === "string") {
+    const record = await automationApi.getRun(runId);
+    if (record) openRecord(record);
+    return;
+  }
+  if (typeof skipId !== "string" || typeof at !== "string") return;
+  // 未执行记录按那一天取出来再找
+  const day = new Date(at);
+  day.setHours(0, 0, 0, 0);
+  const next = new Date(day);
+  next.setDate(day.getDate() + 1);
+  const items = await automationApi.skippedBetween(serverId.value, day, next);
+  const record = items.find((item) => item.id === skipId);
+  if (record) openRecord(record);
+}
+
+// 页面缓存着时从别处跳过来也会触发
+watch(
+  () => route.query.open,
+  (open) => {
+    if (open) applyOpenQuery();
+  },
+);
 
 let timer: ReturnType<typeof setInterval> | null = null;
 
@@ -397,6 +469,7 @@ onMounted(async () => {
   }
   await loadTasks();
   await applyHighlight();
+  await applyOpenQuery();
   startClock();
 });
 
@@ -533,21 +606,23 @@ onDeactivated(() => {
       v-else
       :tasks="tasks"
       :runs="runs"
+      :skipped="skipped"
       :from="bounds.from"
       :to="bounds.to"
       :now="now"
       :filters="runFilters"
       :search="search"
-      :selected-run-id="detailOpen ? (detailRun?.id ?? null) : null"
-      @open="openRun"
+      :selected-id="detailOpen ? (detailRecord?.id ?? null) : null"
+      @open="openRecord"
     />
 
     <!-- 抽屉只遮住内容区，侧边栏和顶栏照常可用 -->
-    <RunDetailDrawer v-model:open="detailOpen" :run="detailRun" scope=".app-content" />
+    <RunDetailDrawer v-model:open="detailOpen" :record="detailRecord" scope=".app-content" />
     <TaskRunsDrawer
       v-model:open="historyOpen"
       :task="historyTask"
       :focus-at="historyFocusAt"
+      :focus-skip-id="historyFocusSkipId"
       :tab="historyTab"
       :now="now"
       scope=".app-content"

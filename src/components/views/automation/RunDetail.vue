@@ -1,13 +1,20 @@
 <script setup lang="ts">
-/** 一次执行记录的完整详情：概要、触发变量、错误、步骤轨迹和记录的控制台输出。抽屉里用。 */
+/**
+ * 一条记录的完整详情：概要、触发变量、错误或原因、步骤轨迹和记录的控制台输出。抽屉里用。
+ * 记录可以是一次执行，也可以是一次没执行的触发（只有概要、变量和原因）。
+ */
 import { computed } from "vue";
 import { CircleAlert, CircleCheck, Loader, SkipForward } from "lucide-vue-next";
 import { i18n } from "@language";
-import type { AutomationRun, RunStep } from "@api/automation";
+import type { RunStep } from "@api/automation";
 import { eventLabel } from "./automationText";
-import { fullTime } from "./runText";
+import { fullTime, isSkip, type RunRecord } from "./runText";
 
-const props = defineProps<{ run: AutomationRun | null }>();
+const props = defineProps<{ record: RunRecord | null }>();
+
+/** 执行记录；没执行的触发时为 null。 */
+const run = computed(() => (props.record && !isSkip(props.record) ? props.record : null));
+const skip = computed(() => (props.record && isSkip(props.record) ? props.record : null));
 
 const STEP_ICONS = {
   succeeded: CircleCheck,
@@ -35,43 +42,53 @@ function duration(ms: number): string {
 }
 
 const summary = computed(() => {
-  const run = props.run;
-  if (!run) return [];
+  const record = props.record;
+  if (!record) return [];
   const trigger =
-    run.trigger.kind === "event" && run.trigger.event
-      ? eventLabel(run.trigger.event)
-      : i18n.t(`automation.trigger_${run.trigger.kind}`);
-  if (run.status === "missed") {
+    record.trigger.kind === "event" && record.trigger.event
+      ? eventLabel(record.trigger.event)
+      : i18n.t(`automation.trigger_${record.trigger.kind}`);
+  if (isSkip(record)) {
     return [
       { label: i18n.t("automation.run_detail_trigger"), value: trigger },
-      { label: i18n.t("automation.run_detail_planned_at"), value: fullTime(run.started_at) },
+      { label: i18n.t("automation.run_detail_triggered_at"), value: fullTime(record.at) },
     ];
   }
-  if (run.status === "queued") {
+  if (record.status === "missed") {
     return [
       { label: i18n.t("automation.run_detail_trigger"), value: trigger },
-      { label: i18n.t("automation.run_detail_triggered_at"), value: fullTime(run.started_at) },
+      { label: i18n.t("automation.run_detail_planned_at"), value: fullTime(record.started_at) },
+    ];
+  }
+  if (record.status === "queued") {
+    return [
+      { label: i18n.t("automation.run_detail_trigger"), value: trigger },
+      { label: i18n.t("automation.run_detail_triggered_at"), value: fullTime(record.started_at) },
       { label: i18n.t("automation.run_detail_started"), value: i18n.t("automation.detail_queued") },
     ];
   }
   const rows = [{ label: i18n.t("automation.run_detail_trigger"), value: trigger }];
   // 排过队的：分开写触发时间和真正开始的时间，再写排了多久
-  if (run.queued_at) {
+  if (record.queued_at) {
     rows.push(
-      { label: i18n.t("automation.run_detail_triggered_at"), value: fullTime(run.queued_at) },
+      { label: i18n.t("automation.run_detail_triggered_at"), value: fullTime(record.queued_at) },
       {
         label: i18n.t("automation.run_detail_queued_for"),
-        value: duration(new Date(run.started_at).getTime() - new Date(run.queued_at).getTime()),
+        value: duration(
+          new Date(record.started_at).getTime() - new Date(record.queued_at).getTime(),
+        ),
       },
     );
   }
-  rows.push({ label: i18n.t("automation.run_detail_started"), value: fullTime(run.started_at) });
-  if (run.finished_at) {
+  rows.push({ label: i18n.t("automation.run_detail_started"), value: fullTime(record.started_at) });
+  if (record.finished_at) {
     rows.push(
-      { label: i18n.t("automation.run_detail_finished"), value: fullTime(run.finished_at) },
+      { label: i18n.t("automation.run_detail_finished"), value: fullTime(record.finished_at) },
       {
         label: i18n.t("automation.run_detail_duration"),
-        value: duration(new Date(run.finished_at).getTime() - new Date(run.started_at).getTime()),
+        value: duration(
+          new Date(record.finished_at).getTime() - new Date(record.started_at).getTime(),
+        ),
       },
     );
   } else {
@@ -83,13 +100,35 @@ const summary = computed(() => {
   return rows;
 });
 
-const variables = computed(() => Object.entries(props.run?.trigger.variables ?? {}));
+const variables = computed(() => Object.entries(props.record?.trigger.variables ?? {}));
 
-const error = computed(() => {
-  const run = props.run;
-  if (!run) return null;
-  if (run.status === "missed") return i18n.t("automation.detail_missed");
-  return run.error;
+/** 失败的错误，或者错过、没执行的原因。原因用警告色，错误用红色。 */
+const problem = computed(() => {
+  if (skip.value) {
+    return {
+      heading: i18n.t("automation.run_detail_reason"),
+      text: i18n.t(`automation.skip_explain_${skip.value.reason}`, { n: skip.value.limit }),
+      hint: skip.value.task_deleted ? "" : i18n.t(`automation.skip_adjust_${skip.value.reason}`),
+      warning: true,
+    };
+  }
+  const current = run.value;
+  if (!current) return null;
+  if (current.status === "missed") {
+    return {
+      heading: i18n.t("automation.run_detail_reason"),
+      text: i18n.t("automation.detail_missed"),
+      hint: "",
+      warning: false,
+    };
+  }
+  if (!current.error) return null;
+  return {
+    heading: i18n.t("automation.run_detail_error"),
+    text: current.error,
+    hint: "",
+    warning: false,
+  };
 });
 
 /** 按日志级别给控制台行上色。 */
@@ -110,7 +149,7 @@ function stepIcon(step: RunStep) {
 </script>
 
 <template>
-  <div v-if="run" class="auto-run-drawer">
+  <div v-if="record" class="auto-run-drawer">
     <section class="auto-run-drawer-section">
       <h4 class="auto-run-drawer-heading">{{ i18n.t("automation.run_detail_summary") }}</h4>
       <dl class="auto-run-drawer-fields">
@@ -131,21 +170,16 @@ function stepIcon(step: RunStep) {
       </dl>
     </section>
 
-    <section v-if="error" class="auto-run-drawer-section">
-      <h4 class="auto-run-drawer-heading">
-        {{
-          i18n.t(
-            run.status === "missed"
-              ? "automation.run_detail_reason"
-              : "automation.run_detail_error",
-          )
-        }}
-      </h4>
-      <p class="auto-run-drawer-error">{{ error }}</p>
+    <section v-if="problem" class="auto-run-drawer-section">
+      <h4 class="auto-run-drawer-heading">{{ problem.heading }}</h4>
+      <p class="auto-run-drawer-error" :class="{ 'is-warning': problem.warning }">
+        {{ problem.text }}
+      </p>
+      <p v-if="problem.hint" class="auto-hint">{{ problem.hint }}</p>
     </section>
 
     <section
-      v-if="run.status !== 'missed' && run.status !== 'queued'"
+      v-if="run && run.status !== 'missed' && run.status !== 'queued'"
       class="auto-run-drawer-section"
     >
       <h4 class="auto-run-drawer-heading">{{ i18n.t("automation.run_detail_steps") }}</h4>
@@ -177,7 +211,7 @@ function stepIcon(step: RunStep) {
       </ol>
     </section>
 
-    <section v-if="run.recordings.length > 0" class="auto-run-drawer-section">
+    <section v-if="run && run.recordings.length > 0" class="auto-run-drawer-section">
       <h4 class="auto-run-drawer-heading">{{ i18n.t("automation.run_detail_recordings") }}</h4>
       <div v-for="(lines, segment) in run.recordings" :key="segment" class="auto-run-recording">
         <span v-if="run.recordings.length > 1" class="auto-hint">{{
