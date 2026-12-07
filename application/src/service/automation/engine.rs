@@ -7,15 +7,19 @@ use std::time::{Duration, Instant};
 use chrono::{DateTime, Utc};
 use sealantern_contract::AutomationServiceError;
 use sealantern_contract::automation::{
-    AutomationAction, AutomationNotice, AutomationRun, FailureNotice, RunError, RunMessage,
-    RunStatus, RunStep, RunTrigger, RunTriggerKind, RunningState, SkipReason, SkippedTrigger,
-    StepPathPart, StepStatus, WhenRunning, WhenUnmet,
+    AutomationAction, AutomationEventKind, AutomationNotice, AutomationRun, BackupWhenRunning,
+    EventMatcher, FailureNotice, ListenBranch, RunError, RunMessage, RunStatus, RunStep,
+    RunTrigger, RunTriggerKind, RunningState, SkipReason, SkippedTrigger, StepPathPart, StepStatus,
+    WhenRunning, WhenUnmet,
 };
 use sealantern_feature::server::InstanceDatabase;
+use sealantern_feature::server::automation::event::{
+    self as events, CompiledMatcher, EventVariables, ParsedLine,
+};
 use sealantern_feature::server::automation::store;
-use tokio::sync::{broadcast, watch};
+use tokio::sync::{broadcast, oneshot, watch};
 
-use crate::service::LogEvent;
+use crate::service::{LogEvent, ServerLifecycleEvent, ServerLifecycleKind};
 
 use super::{
     Active, AutomationHost, CoreAutomationService, FAILURE_NOTICE_INTERVAL, TARGET, is_failure,
@@ -26,6 +30,36 @@ use super::{
 const RATE_WINDOW: chrono::Duration = chrono::Duration::seconds(60);
 /// 等待启动完成时检查进程是否还在的间隔。
 const READY_PROCESS_CHECK: Duration = Duration::from_secs(2);
+/// 备份前停止服务器时，等多久没退出就强制结束。
+const BACKUP_STOP_FORCE_AFTER: Duration = Duration::from_secs(60);
+/// 一段记录最多保存的行数，超出的丢弃，避免长时间记录撑大数据库。
+const RECORDING_MAX_LINES: usize = 10_000;
+/// 结束记录时再收这么久还在路上的日志（日志落库后才广播，每 100 毫秒一批）。
+/// 不能更长：之后的动作产生的输出不该算进这段记录。
+const RECORDING_DRAIN: Duration = Duration::from_millis(200);
+
+/// 进程状态变化对应的事件和变量。
+pub(super) fn lifecycle_event(kind: &ServerLifecycleKind) -> (AutomationEventKind, EventVariables) {
+    match kind {
+        ServerLifecycleKind::Started => (AutomationEventKind::ServerStarted, EventVariables::new()),
+        ServerLifecycleKind::Stopped => (AutomationEventKind::ServerStopped, EventVariables::new()),
+        ServerLifecycleKind::Crashed { exit_code } => (
+            AutomationEventKind::ServerCrashed,
+            EventVariables::from([(
+                "exit_code".to_owned(),
+                exit_code.map(|code| code.to_string()).unwrap_or_default(),
+            )]),
+        ),
+    }
+}
+
+pub(super) fn event_trigger(event: AutomationEventKind, variables: EventVariables) -> RunTrigger {
+    RunTrigger {
+        kind: RunTriggerKind::Event,
+        event: Some(event),
+        variables,
+    }
+}
 
 /// 触发的结果。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -116,6 +150,55 @@ enum StepResult {
     Failed(RunMessage),
     End(bool),
     Cancelled,
+    /// 监听结束：匹配到时带上事件的变量，接着执行对应分支。
+    Listened(Option<EventVariables>, RunMessage),
+}
+
+/// 监听用的订阅。紧跟在发送命令后面的监听在命令发出前就订阅好。
+struct Subscriptions {
+    logs: broadcast::Receiver<LogEvent>,
+    lifecycle: broadcast::Receiver<ServerLifecycleEvent>,
+}
+
+/// 正在进行的一段记录。
+struct Recording {
+    stop: oneshot::Sender<()>,
+    task: tokio::task::JoinHandle<Vec<String>>,
+}
+
+impl Recording {
+    fn start(mut logs: broadcast::Receiver<LogEvent>, server_id: String) -> Self {
+        let (stop, mut stopped) = oneshot::channel();
+        let task = tokio::spawn(async move {
+            let mut lines = Vec::new();
+            let keep = |event: LogEvent, lines: &mut Vec<String>| {
+                if event.instance_id == server_id && lines.len() < RECORDING_MAX_LINES {
+                    lines.push(event.line.line);
+                }
+            };
+            loop {
+                tokio::select! {
+                    _ = &mut stopped => break,
+                    event = logs.recv() => match event {
+                        Ok(event) => keep(event, &mut lines),
+                        Err(broadcast::error::RecvError::Lagged(_)) => {}
+                        Err(broadcast::error::RecvError::Closed) => return lines,
+                    },
+                }
+            }
+            let drain_until = tokio::time::Instant::now() + RECORDING_DRAIN;
+            while let Ok(Ok(event)) = tokio::time::timeout_at(drain_until, logs.recv()).await {
+                keep(event, &mut lines);
+            }
+            lines
+        });
+        Self { stop, task }
+    }
+
+    async fn finish(self) -> Vec<String> {
+        let _ = self.stop.send(());
+        self.task.await.unwrap_or_default()
+    }
 }
 
 impl<H: AutomationHost> CoreAutomationService<H> {
@@ -332,9 +415,16 @@ impl<H: AutomationHost> CoreAutomationService<H> {
             cancel,
             skipped_any: false,
             total: actions.len() as u32,
+            early: None,
+            recording: None,
         };
         context.save(&mut run).await;
-        let flow = context.run_list(&mut run, &actions, &[]).await;
+        let variables = run.trigger.variables.clone();
+        let flow = context.run_list(&mut run, &actions, &[], &variables).await;
+        // 没有「结束记录」的记录在任务结束时结束
+        if let Some(recording) = context.recording.take() {
+            run.recordings.push(recording.finish().await);
+        }
 
         let now = Utc::now();
         run.finished_at = Some(now);
@@ -425,6 +515,9 @@ struct Execution<'a, H: AutomationHost> {
     cancel: watch::Receiver<bool>,
     skipped_any: bool,
     total: u32,
+    /// 提前订阅好、留给下一个监听用的事件。
+    early: Option<Subscriptions>,
+    recording: Option<Recording>,
 }
 
 impl<H: AutomationHost> Execution<'_, H> {
@@ -469,12 +562,20 @@ impl<H: AutomationHost> Execution<'_, H> {
         }
     }
 
-    /// 按顺序执行一组动作，`prefix` 是这组动作所在的路径。
+    fn subscribe(&self) -> Subscriptions {
+        Subscriptions {
+            logs: self.service.host.subscribe_logs(),
+            lifecycle: self.service.host.subscribe_lifecycle(),
+        }
+    }
+
+    /// 按顺序执行一组动作，`prefix` 是这组动作所在的路径，`variables` 是这里能用的变量。
     fn run_list<'b>(
         &'b mut self,
         run: &'b mut AutomationRun,
         actions: &'b [AutomationAction],
         prefix: &'b [StepPathPart],
+        variables: &'b EventVariables,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Flow> + Send + 'b>>
     where
         H: 'b,
@@ -497,8 +598,31 @@ impl<H: AutomationHost> Execution<'_, H> {
                 let step_index = run.steps.len() - 1;
                 self.save(run).await;
 
-                let result = self.perform(action).await;
+                if matches!(action, AutomationAction::Command { .. })
+                    && matches!(actions.get(index + 1), Some(AutomationAction::Listen { .. }))
+                {
+                    self.early = Some(self.subscribe());
+                }
+                let result = match action {
+                    AutomationAction::RecordStart { .. } => {
+                        if let Some(previous) = self.recording.take() {
+                            run.recordings.push(previous.finish().await);
+                        }
+                        let logs = self.service.host.subscribe_logs();
+                        self.recording = Some(Recording::start(logs, self.server_id.to_owned()));
+                        StepResult::Done(None)
+                    }
+                    AutomationAction::RecordStop { .. } => match self.recording.take() {
+                        Some(recording) => {
+                            run.recordings.push(recording.finish().await);
+                            StepResult::Done(None)
+                        }
+                        None => StepResult::Done(Some(RunMessage::new("record_not_active"))),
+                    },
+                    _ => self.perform(action, variables).await,
+                };
                 let step = &mut run.steps[step_index];
+                let mut branch = None;
                 let flow = match result {
                     StepResult::Done(message) => {
                         step.status = StepStatus::Succeeded;
@@ -525,10 +649,38 @@ impl<H: AutomationHost> Execution<'_, H> {
                         step.message = Some(RunMessage::new("cancelled"));
                         Flow::Cancelled
                     }
+                    StepResult::Listened(matched, message) => {
+                        step.status = StepStatus::Succeeded;
+                        step.message = Some(message);
+                        branch = Some(matched);
+                        Flow::Continue
+                    }
                 };
                 self.save(run).await;
                 if !matches!(flow, Flow::Continue) {
                     return flow;
+                }
+                if let (Some(matched), AutomationAction::Listen { on_match, on_timeout, .. }) =
+                    (branch, action)
+                {
+                    let mut branch_path = path;
+                    let flow = match matched {
+                        Some(found) => {
+                            branch_path.push(StepPathPart::Branch(ListenBranch::OnMatch));
+                            // 匹配到的事件变量只在这个分支里可用
+                            let mut scoped = variables.clone();
+                            scoped.extend(found);
+                            self.run_list(run, on_match, &branch_path, &scoped).await
+                        }
+                        None => {
+                            branch_path.push(StepPathPart::Branch(ListenBranch::OnTimeout));
+                            self.run_list(run, on_timeout, &branch_path, variables)
+                                .await
+                        }
+                    };
+                    if !matches!(flow, Flow::Continue) {
+                        return flow;
+                    }
                 }
             }
             Flow::Continue
@@ -562,7 +714,11 @@ impl<H: AutomationHost> Execution<'_, H> {
         }
     }
 
-    async fn perform(&mut self, action: &AutomationAction) -> StepResult {
+    async fn perform(
+        &mut self,
+        action: &AutomationAction,
+        variables: &EventVariables,
+    ) -> StepResult {
         let host = self.service.host.clone();
         let server = self.server_id;
         match action {
@@ -572,6 +728,7 @@ impl<H: AutomationHost> Execution<'_, H> {
                     Ok(false) => return Self::unmet(*when_unmet, "server_not_running"),
                     Err(result) => return result,
                 }
+                let text = events::substitute(text, variables);
                 for line in text.lines().map(str::trim).filter(|line| !line.is_empty()) {
                     let command = line.strip_prefix('/').unwrap_or(line);
                     if let Err(error) = host.send_command(server, command).await {
@@ -637,14 +794,119 @@ impl<H: AutomationHost> Execution<'_, H> {
                     StepResult::Done(None)
                 }
             }
+            AutomationAction::Backup { contents, when_running, .. } => {
+                let resume = match self.running().await {
+                    Ok(false) => false,
+                    Ok(true) => match when_running {
+                        BackupWhenRunning::Skip => {
+                            return StepResult::Skipped(RunMessage::new("server_running"));
+                        }
+                        BackupWhenRunning::Fail => {
+                            return StepResult::Failed(RunMessage::new("server_running"));
+                        }
+                        BackupWhenRunning::StopAndResume => {
+                            if let Err(error) =
+                                host.stop(server, Some(BACKUP_STOP_FORCE_AFTER)).await
+                            {
+                                return StepResult::Failed(
+                                    RunMessage::new("stop_failed").with("detail", error.detail),
+                                );
+                            }
+                            true
+                        }
+                    },
+                    Err(result) => return result,
+                };
+                let backup = host.backup(server, contents).await;
+                // 备份失败也要把服务器启动回来
+                let resumed = if resume {
+                    Some(host.start(server).await)
+                } else {
+                    None
+                };
+                match (backup, resumed) {
+                    (Err(error), _) => StepResult::Failed(
+                        RunMessage::new("backup_failed").with("detail", error.detail),
+                    ),
+                    (Ok(_), Some(Err(error))) => StepResult::Failed(
+                        RunMessage::new("resume_failed").with("detail", error.detail),
+                    ),
+                    (Ok(name), Some(Ok(()))) => StepResult::Done(Some(
+                        RunMessage::new("backup_done_resumed").with("name", name),
+                    )),
+                    (Ok(name), None) => {
+                        StepResult::Done(Some(RunMessage::new("backup_done").with("name", name)))
+                    }
+                }
+            }
+            AutomationAction::Listen { matcher, timeout_seconds, .. } => {
+                let subscriptions = self.early.take().unwrap_or_else(|| self.subscribe());
+                self.listen(matcher, *timeout_seconds, subscriptions).await
+            }
             AutomationAction::End { success, .. } => StepResult::End(*success),
-            // 事件、备份、通知和录制在后续步骤接入，先跳过并注明
-            AutomationAction::Notify { .. }
-            | AutomationAction::Backup { .. }
-            | AutomationAction::Listen { .. }
-            | AutomationAction::RecordStart { .. }
-            | AutomationAction::RecordStop { .. } => {
+            // 通知在第三步接入，先跳过并注明
+            AutomationAction::Notify { .. } => {
                 StepResult::Skipped(RunMessage::new("action_not_ready"))
+            }
+            // 在 run_list 里处理
+            AutomationAction::RecordStart { .. } | AutomationAction::RecordStop { .. } => {
+                StepResult::Done(None)
+            }
+        }
+    }
+
+    /// 等一个事件，最多等 `timeout_seconds` 秒。
+    async fn listen(
+        &mut self,
+        matcher: &EventMatcher,
+        timeout_seconds: u32,
+        mut subscriptions: Subscriptions,
+    ) -> StepResult {
+        let Some(compiled) = CompiledMatcher::new(matcher) else {
+            return StepResult::Failed(RunMessage::new("pattern_invalid"));
+        };
+        let started = Instant::now();
+        let deadline = tokio::time::sleep(Duration::from_secs(u64::from(timeout_seconds)));
+        tokio::pin!(deadline);
+        let state_event = compiled.is_state_event();
+        // 广播关闭（软件正在退出）后只等超时或取消
+        let mut open = true;
+        loop {
+            let found = tokio::select! {
+                _ = &mut deadline => {
+                    return StepResult::Listened(
+                        None,
+                        RunMessage::new("listen_timeout").with("seconds", timeout_seconds),
+                    );
+                }
+                _ = until_cancelled(&mut self.cancel) => return StepResult::Cancelled,
+                event = subscriptions.logs.recv(), if open && !state_event => match event {
+                    Ok(event) if event.instance_id == self.server_id && event.line.source == "server" => {
+                        compiled.match_line(&ParsedLine::new(&event.line.line))
+                    }
+                    Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => None,
+                    Err(broadcast::error::RecvError::Closed) => {
+                        open = false;
+                        None
+                    }
+                },
+                event = subscriptions.lifecycle.recv(), if open && state_event => match event {
+                    Ok(event) if event.instance_id == self.server_id => {
+                        let (kind, variables) = lifecycle_event(&event.kind);
+                        compiled.match_state(kind, &variables)
+                    }
+                    Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => None,
+                    Err(broadcast::error::RecvError::Closed) => {
+                        open = false;
+                        None
+                    }
+                },
+            };
+            if let Some(variables) = found {
+                return StepResult::Listened(
+                    Some(variables),
+                    RunMessage::new("listen_matched").with("seconds", started.elapsed().as_secs()),
+                );
             }
         }
     }
@@ -672,7 +934,9 @@ impl<H: AutomationHost> Execution<'_, H> {
                     }
                 }
                 event = logs.recv() => match event {
-                    Ok(event) if event.instance_id == self.server_id && is_ready_line(&event.line.line) => {
+                    Ok(event) if event.instance_id == self.server_id
+                        && event.line.source == "server"
+                        && events::is_ready_body(&events::log_body(&event.line.line)) => {
                         return StepResult::Done(Some(
                             RunMessage::new("ready_in").with("seconds", started.elapsed().as_secs()),
                         ));
@@ -691,25 +955,5 @@ impl<H: AutomationHost> Execution<'_, H> {
 async fn until_cancelled(cancel: &mut watch::Receiver<bool>) {
     if cancel.wait_for(|cancelled| *cancelled).await.is_err() {
         std::future::pending::<()>().await;
-    }
-}
-
-/// Java 版服务器启动完成那一行：`Done (12.345s)! For help, type "help"`。
-fn is_ready_line(line: &str) -> bool {
-    line.find("Done (")
-        .is_some_and(|start| line[start..].contains(")!"))
-}
-
-#[cfg(test)]
-mod ready_tests {
-    use super::is_ready_line;
-
-    #[test]
-    fn recognises_the_ready_line() {
-        assert!(is_ready_line(
-            "[12:00:00] [Server thread/INFO]: Done (3.456s)! For help, type \"help\""
-        ));
-        assert!(is_ready_line("[12:00:00 INFO]: Done (12,3s)! For help, type \"help\" or \"?\""));
-        assert!(!is_ready_line("[12:00:00] [Server thread/INFO]: Preparing spawn area: 85%"));
     }
 }

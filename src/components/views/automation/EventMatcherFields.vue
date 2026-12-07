@@ -7,6 +7,8 @@ import { computed, ref, watch } from "vue";
 import { FlaskConical } from "lucide-vue-next";
 import { i18n } from "@language";
 import type { EventMatcher } from "@api/automation";
+import { serverApi } from "@api/server";
+import { useServerStore } from "@stores/serverStore";
 import { EVENT_GROUPS, EVENT_VARIABLES, PLAYER_EVENTS, eventLabel } from "./automationText";
 
 /** 变量在命令里的写法，例如 {player}。 */
@@ -39,6 +41,9 @@ const variables = computed(() => {
 });
 
 // ---- 自定义规则测试：用最近的日志试一下能不能匹配上 ----
+/** 测试框最多放几行最近的日志。 */
+const RECENT_LOG_LINES = 50;
+/** 服务器还没有日志时的示例。 */
 const SAMPLE_LOG = [
   "[20:14:02] [Server thread/INFO]: Steve joined the game",
   "[20:14:30] [Async Chat Thread - #0/INFO]: <Steve> !在线",
@@ -47,12 +52,45 @@ const SAMPLE_LOG = [
   "[20:17:02] [Server thread/WARN]: Can't keep up! Is the server overloaded? Running 2034ms or 40 ticks behind",
 ].join("\n");
 
+const serverStore = useServerStore();
 const testing = ref(false);
-const testInput = ref(SAMPLE_LOG);
+const testInput = ref("");
+let recentLoaded = false;
 
-/** 去掉日志前缀后的正文（原型里按原版格式简单处理）。 */
+// eslint-disable-next-line no-control-regex
+const ANSI = /\x1b\[[0-9;?]*[ -/]*[@-~]/g;
+
+function stripAnsi(line: string): string {
+  return line.replace(ANSI, "");
+}
+
+/** 去掉颜色码和日志前缀后的正文，与后端匹配时的处理相同。 */
 function body(line: string): string {
-  return line.replace(/^\[[^\]]*\]\s*(\[[^\]]*\]\s*)*:?\s*/, "");
+  return stripAnsi(line)
+    .trimEnd()
+    .replace(/^\[[^\]]*\]\s*(\[[^\]]*\]\s*)*:?\s*/, "");
+}
+
+/** 第一次打开测试时填入这台服务器最近的输出，没有时用示例。 */
+async function toggleTest() {
+  testing.value = !testing.value;
+  if (!testing.value || recentLoaded) return;
+  recentLoaded = true;
+  testInput.value = SAMPLE_LOG;
+  const serverId = serverStore.currentServerId;
+  if (!serverId) return;
+  try {
+    const lines = await serverApi.getLogs(serverId, 0, RECENT_LOG_LINES * 4);
+    const recent = lines
+      .filter((line) => line.source === "server")
+      .map((line) => stripAnsi(line.line).trimEnd())
+      .filter((line) => body(line))
+      .slice(-RECENT_LOG_LINES);
+    // 用户已经开始改了就不覆盖
+    if (recent.length > 0 && testInput.value === SAMPLE_LOG) testInput.value = recent.join("\n");
+  } catch (error) {
+    console.warn("[automation] failed to load recent logs for pattern test", error);
+  }
 }
 
 const testResult = computed(() => {
@@ -146,7 +184,7 @@ const testResult = computed(() => {
           class="auto-mono auto-grow"
           :invalid="!!errors?.pattern"
         />
-        <cmz-button variant="outline" size="sm" @click="testing = !testing">
+        <cmz-button variant="outline" size="sm" @click="toggleTest">
           <FlaskConical :size="14" />
           {{ i18n.t("automation.pattern_test") }}
         </cmz-button>
