@@ -1338,6 +1338,19 @@ button.auto-subrow {
   font-family: var(--sl-font-mono);
 }
 
+/* 错过的时间：一段一行 */
+.auto-run-drawer-missed {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--sl-font-size-sm);
+  font-variant-numeric: tabular-nums;
+  color: var(--sl-text-primary);
+}
+
 .auto-run-drawer-error {
   margin: 0;
   padding: var(--sl-space-sm) var(--sl-space-md);

@@ -290,7 +290,8 @@ pub enum RunStatus {
     Cancelled,
     /// 执行中软件退出。
     Interrupted,
-    /// 软件没在运行，错过了定时触发且没有补跑。
+    /// 软件没在运行（关闭、卡住或电脑睡眠），错过了定时触发且没有补跑。
+    /// 同一段时间里错过的合成一条，时间点见 [`AutomationRun::missed`]。
     Missed,
 }
 
@@ -405,6 +406,9 @@ pub struct RunTrigger {
     /// 触发时带来的变量，例如 `{ "player": "Steve" }`。
     #[serde(default)]
     pub variables: BTreeMap<String, String>,
+    /// 补跑：原定的触发时间（错过的那个时间点）。其他触发为空。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scheduled_at: Option<DateTime<Utc>>,
 }
 
 /// 步骤的结果。
@@ -446,6 +450,29 @@ pub struct AutomationRun {
     pub steps: Vec<RunStep>,
     /// 记录下来的控制台输出（按段）。
     pub recordings: Vec<Vec<String>>,
+    /// 状态为错过时：这一段错过的所有时间点，按等间隔分段、从早到晚。
+    /// `started_at`、`finished_at` 是第一个和最后一个。其他状态为空。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missed: Vec<MissedSegment>,
+}
+
+/// 一段等间隔的错过时间点：从 `start` 起每隔 `step_seconds` 秒一次，共 `count` 次。
+/// 只有一次时 `step_seconds` 为 0。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MissedSegment {
+    pub start: DateTime<Utc>,
+    pub step_seconds: u32,
+    pub count: u32,
+}
+
+impl MissedSegment {
+    /// 这一段最后一个时间点。
+    pub fn last(&self) -> DateTime<Utc> {
+        self.start
+            + chrono::Duration::seconds(
+                i64::from(self.step_seconds) * i64::from(self.count.saturating_sub(1)),
+            )
+    }
 }
 
 /// 触发了但没执行的原因。

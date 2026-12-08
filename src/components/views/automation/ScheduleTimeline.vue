@@ -4,6 +4,8 @@
  * 和计划中的（定时任务推算）任务。任务删除后它的执行和未执行记录仍然列出。
  * 合并：同一天里次数很多的任务合并成一行；同一任务、同一结果连续出现的也合并成一行。
  * 合并行点开再看每一次；点某一条记录打开详情抽屉。
+ * 错过：一段错过本来就是一条记录，每天各一行（当天的起止和次数），不和别的合并、不展开，
+ * 点开直接看详情。
  */
 import { computed, ref, watch, type Component } from "vue";
 import { ChevronRight, CircleAlert } from "lucide-vue-next";
@@ -21,6 +23,7 @@ import {
   type EntryStatus,
   type RunRecord,
 } from "./runText";
+import { missedByDay } from "./missedTimes";
 
 const props = defineProps<{
   tasks: AutomationTask[];
@@ -40,6 +43,9 @@ const emit = defineEmits<{ open: [record: RunRecord] }>();
 interface Entry {
   key: string;
   at: Date;
+  /** 错过的记录在这一天的最后一个时间点和次数；其他记录为空和 1。 */
+  until: Date | null;
+  count: number;
   taskId: string;
   taskName: string;
   deleted: boolean;
@@ -51,9 +57,11 @@ interface Entry {
 
 interface Row {
   key: string;
-  /** 合并行的第一次和最后一次时间；单条时两者相同。 */
+  /** 合并行的第一次和最后一次时间；单条时两者相同（错过的为当天的起止）。 */
   first: Date;
   last: Date;
+  /** 一共几次，合并行和错过的行显示。 */
+  count: number;
   taskName: string;
   deleted: boolean;
   status: EntryStatus;
@@ -73,17 +81,28 @@ interface DayGroup {
 const MERGE_THRESHOLD = 6;
 
 const entries = computed<Entry[]>(() => {
-  const list: Entry[] = props.runs.map((run) => ({
-    key: run.id,
-    at: new Date(run.started_at),
-    taskId: run.task_id,
-    taskName: run.task_name,
-    deleted: run.task_deleted,
-    status: run.status,
-    detail: describeRun(run),
-    run,
-    skip: null,
-  }));
+  const list: Entry[] = props.runs.flatMap((run): Entry[] => {
+    const common = {
+      taskId: run.task_id,
+      taskName: run.task_name,
+      deleted: run.task_deleted,
+      status: run.status,
+      detail: describeRun(run),
+      run,
+      skip: null,
+    };
+    if (run.status !== "missed") {
+      return [{ ...common, key: run.id, at: new Date(run.started_at), until: null, count: 1 }];
+    }
+    // 一段错过可能跨好几天：每天一条，只算范围内当天的部分
+    return missedByDay(run, props.from, props.to).map((day) => ({
+      ...common,
+      key: `${run.id}@${day.first.getTime()}`,
+      at: day.first,
+      until: day.last,
+      count: day.count,
+    }));
+  });
 
   for (const skip of props.skipped) {
     list.push({
@@ -96,6 +115,8 @@ const entries = computed<Entry[]>(() => {
       detail: describeSkip(skip),
       run: null,
       skip,
+      until: null,
+      count: 1,
     });
   }
 
@@ -115,6 +136,8 @@ const entries = computed<Entry[]>(() => {
           detail: "",
           run: null,
           skip: null,
+          until: null,
+          count: 1,
         });
       }
     }
@@ -177,7 +200,8 @@ function makeRow(key: string, items: Entry[]): Row {
   return {
     key: items.length === 1 ? items[0].key : key,
     first: items[0].at,
-    last: items[items.length - 1].at,
+    last: items[items.length - 1].until ?? items[items.length - 1].at,
+    count: items.reduce((sum, entry) => sum + entry.count, 0),
     taskName: items[0].taskName,
     deleted: items[0].deleted,
     // 结果都一样时（单条、连续合并）就是它；整天合并的取最需要注意的那个
@@ -203,11 +227,16 @@ const groups = computed<DayGroup[]>(() => {
   return [...byDay.entries()]
     .map(([key, dayEntries]) => {
       // 同一天同一任务次数太多时，整天合并成一行
+      const rows: Row[] = [];
       const byTask = new Map<string, Entry[]>();
       for (const entry of dayEntries) {
+        // 错过的自成一行：它本来就是一段时间合成的一条记录
+        if (entry.status === "missed") {
+          rows.push(makeRow(entry.key, [entry]));
+          continue;
+        }
         byTask.set(entry.taskId, [...(byTask.get(entry.taskId) ?? []), entry]);
       }
-      const rows: Row[] = [];
       const rest: Entry[] = [];
       for (const [taskId, taskEntries] of byTask) {
         if (taskEntries.length > MERGE_THRESHOLD) {
@@ -300,7 +329,8 @@ function onRowClick(row: Row) {
 }
 
 function entrySelected(entry: Entry): boolean {
-  return canOpen(entry) && entry.key === props.selectedId;
+  const record = entry.run ?? entry.skip;
+  return !!record && record.id === props.selectedId;
 }
 
 function isSelected(row: Row): boolean {
@@ -410,8 +440,8 @@ function rowTip(row: Row): string {
               </cmz-tooltip>
               <span class="auto-row-name">
                 {{ row.taskName }}
-                <span v-if="row.entries.length > 1" class="auto-row-count">{{
-                  i18n.t("automation.row_times", { n: row.entries.length })
+                <span v-if="row.count > 1" class="auto-row-count">{{
+                  i18n.t("automation.row_times", { n: row.count.toLocaleString(i18n.getLocale()) })
                 }}</span>
                 <span v-if="row.deleted" class="auto-tag">{{
                   i18n.t("automation.task_deleted")

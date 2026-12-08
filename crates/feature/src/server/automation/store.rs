@@ -6,7 +6,7 @@
 use chrono::{DateTime, TimeZone, Utc};
 use rusqlite::Row;
 use sealantern_contract::automation::{
-    AutomationRun, LastRun, RunStatus, SkipReason, SkippedTrigger,
+    AutomationRun, LastRun, MissedSegment, RunStatus, SkipReason, SkippedTrigger,
 };
 use sealantern_infra::persistence::{Migration, PersistenceError, SqlValue, SqliteDatabase};
 use serde::Serialize;
@@ -48,6 +48,15 @@ pub(crate) const MIGRATION: Migration = Migration {
          run_count INTEGER NOT NULL DEFAULT 0,\
          skipped_unseen INTEGER NOT NULL DEFAULT 0\
      );",
+};
+
+/// 错过合成一条记录（时间点分段存在 `missed` 列），调度记下检查到的时间点，
+/// 软件重新运行时据此算出错过了哪些。
+pub(crate) const MIGRATION_MISSED: Migration = Migration {
+    version: 3,
+    name: "automation_missed",
+    sql: "ALTER TABLE automation_runs ADD COLUMN missed TEXT;\
+     ALTER TABLE automation_task_state ADD COLUMN checked_until INTEGER;",
 };
 
 /// 卡片上的计数。
@@ -109,7 +118,42 @@ fn parse_enum<T: DeserializeOwned>(row: &Row<'_>, index: usize) -> rusqlite::Res
 }
 
 const RUN_COLUMNS: &str = "id, task_id, task_name, task_deleted, trigger, queued_at, started_at, \
-                           finished_at, status, error, steps, recordings";
+                           finished_at, status, error, steps, recordings, missed";
+
+/// 错过的时间点存成 `[[起点（秒）, 间隔（秒）, 个数], …]`，比逐个写时间短得多。
+fn missed_json(segments: &[MissedSegment]) -> SqlValue {
+    if segments.is_empty() {
+        return SqlValue::Null;
+    }
+    let packed: Vec<[i64; 3]> = segments
+        .iter()
+        .map(|segment| {
+            [
+                segment.start.timestamp(),
+                i64::from(segment.step_seconds),
+                i64::from(segment.count),
+            ]
+        })
+        .collect();
+    json(&packed)
+}
+
+fn parse_missed(raw: Option<String>) -> Vec<MissedSegment> {
+    let Some(raw) = raw else {
+        return Vec::new();
+    };
+    let packed: Vec<[i64; 3]> = serde_json::from_str(&raw).unwrap_or_default();
+    packed
+        .into_iter()
+        .filter_map(|[start, step, count]| {
+            Some(MissedSegment {
+                start: Utc.timestamp_opt(start, 0).single()?,
+                step_seconds: u32::try_from(step).ok()?,
+                count: u32::try_from(count).ok()?,
+            })
+        })
+        .collect()
+}
 
 fn map_run(row: &Row<'_>) -> rusqlite::Result<AutomationRun> {
     let error: Option<String> = row.get(9)?;
@@ -129,6 +173,7 @@ fn map_run(row: &Row<'_>) -> rusqlite::Result<AutomationRun> {
         },
         steps: parse_json(row, 10)?,
         recordings: parse_json(row, 11)?,
+        missed: parse_missed(row.get(12)?),
     })
 }
 
@@ -146,6 +191,7 @@ fn run_values(run: &AutomationRun) -> Vec<SqlValue> {
         run.error.as_ref().map_or(SqlValue::Null, json),
         json(&run.steps),
         json(&run.recordings),
+        missed_json(&run.missed),
     ]
 }
 
@@ -158,7 +204,7 @@ pub async fn save_run(
         .execute(
             format!(
                 "INSERT OR REPLACE INTO automation_runs ({RUN_COLUMNS}) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)"
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)"
             ),
             run_values(run),
         )
@@ -203,6 +249,7 @@ pub async fn task_runs(
 }
 
 /// 一段时间内开始的执行（包括已删除任务的），按开始时间排序。
+/// 错过的记录是一段时间，和这段时间有重叠就算。
 pub async fn runs_between(
     database: &SqliteDatabase,
     from: DateTime<Utc>,
@@ -212,7 +259,9 @@ pub async fn runs_between(
         .query(
             format!(
                 "SELECT {RUN_COLUMNS} FROM automation_runs \
-                 WHERE started_at >= ?1 AND started_at < ?2 ORDER BY started_at"
+                 WHERE (started_at >= ?1 AND started_at < ?2) \
+                    OR (status = 'missed' AND started_at < ?2 AND finished_at >= ?1) \
+                 ORDER BY started_at"
             ),
             [millis(from), millis(to)],
             map_run,
@@ -221,13 +270,15 @@ pub async fn runs_between(
 }
 
 /// 某个任务最近一次执行完的摘要，卡片用（正在执行的由运行状态显示）。
+/// 错过的记录按最后一个错过的时间点算。
 pub async fn last_run(
     database: &SqliteDatabase,
     task_id: &str,
 ) -> Result<Option<LastRun>, PersistenceError> {
     database
         .query_one(
-            "SELECT started_at, status, error FROM automation_runs \
+            "SELECT CASE WHEN status = 'missed' THEN COALESCE(finished_at, started_at) \
+                    ELSE started_at END, status, error FROM automation_runs \
              WHERE task_id = ?1 AND status NOT IN ('running', 'queued') \
              ORDER BY started_at DESC LIMIT 1",
             [text(task_id)],
@@ -431,6 +482,37 @@ pub async fn reset_run_count(
         .map(|_| ())
 }
 
+/// 调度上次检查到的时间点；没记过时为空。
+pub async fn checked_until(
+    database: &SqliteDatabase,
+    task_id: &str,
+) -> Result<Option<DateTime<Utc>>, PersistenceError> {
+    let found = database
+        .query_one(
+            "SELECT checked_until FROM automation_task_state WHERE task_id = ?1",
+            [text(task_id)],
+            |row| row.get::<_, Option<i64>>(0),
+        )
+        .await?;
+    Ok(found.flatten().map(from_millis))
+}
+
+/// 记下调度检查到了哪个时间点。
+pub async fn set_checked_until(
+    database: &SqliteDatabase,
+    task_id: &str,
+    at: DateTime<Utc>,
+) -> Result<(), PersistenceError> {
+    database
+        .execute(
+            "INSERT INTO automation_task_state (task_id, checked_until) VALUES (?1, ?2) \
+             ON CONFLICT (task_id) DO UPDATE SET checked_until = excluded.checked_until",
+            [text(task_id), millis(at)],
+        )
+        .await
+        .map(|_| ())
+}
+
 /// 看过“未执行”列表后清零。
 pub async fn clear_skipped_unseen(
     database: &SqliteDatabase,
@@ -509,6 +591,7 @@ mod tests {
                 kind: RunTriggerKind::Manual,
                 event: None,
                 variables: BTreeMap::new(),
+                scheduled_at: None,
             },
             queued_at: None,
             started_at: from_millis(started),
@@ -517,6 +600,7 @@ mod tests {
             error: None,
             steps: vec![],
             recordings: vec![],
+            missed: vec![],
         }
     }
 
@@ -533,6 +617,7 @@ mod tests {
                 kind: RunTriggerKind::Event,
                 event: None,
                 variables: BTreeMap::new(),
+                scheduled_at: None,
             },
         }
     }
@@ -646,5 +731,76 @@ mod tests {
         );
         assert!(task_skips(&database, "t1", None, 10).await.unwrap()[0].task_deleted);
         assert_eq!(counters(&database, "t1").await.unwrap(), TaskCounters::default());
+    }
+    #[tokio::test]
+    async fn missed_runs_store_segments_and_overlap_ranges() {
+        let directory = tempfile::tempdir().unwrap();
+        let database = open_instance_database(directory.path()).await.unwrap();
+        let segments = vec![
+            MissedSegment {
+                start: from_millis(60_000),
+                step_seconds: 60,
+                count: 100,
+            },
+            MissedSegment {
+                start: from_millis(10_000_000),
+                step_seconds: 0,
+                count: 1,
+            },
+        ];
+        let mut missed = run("m1", "t1", 60_000, RunStatus::Missed);
+        missed.finished_at = Some(from_millis(10_000_000));
+        missed.missed = segments.clone();
+        save_run(&database, &missed).await.unwrap();
+        save_run(&database, &run("r1", "t1", 20_000_000, RunStatus::Succeeded))
+            .await
+            .unwrap();
+
+        assert_eq!(get_run(&database, "m1").await.unwrap().unwrap().missed, segments);
+        assert!(
+            get_run(&database, "r1")
+                .await
+                .unwrap()
+                .unwrap()
+                .missed
+                .is_empty()
+        );
+
+        // 范围落在这段错过的中间：开始时间不在范围里也要查到
+        let middle = runs_between(&database, from_millis(3_000_000), from_millis(4_000_000))
+            .await
+            .unwrap();
+        assert_eq!(middle.iter().map(|run| run.id.as_str()).collect::<Vec<_>>(), ["m1"]);
+        let after = runs_between(&database, from_millis(10_000_001), from_millis(30_000_000))
+            .await
+            .unwrap();
+        assert_eq!(after.iter().map(|run| run.id.as_str()).collect::<Vec<_>>(), ["r1"]);
+    }
+
+    #[tokio::test]
+    async fn last_run_of_missed_is_its_last_time() {
+        let directory = tempfile::tempdir().unwrap();
+        let database = open_instance_database(directory.path()).await.unwrap();
+        let mut missed = run("m1", "t1", 1_000, RunStatus::Missed);
+        missed.finished_at = Some(from_millis(5_000));
+        save_run(&database, &missed).await.unwrap();
+        let last = last_run(&database, "t1").await.unwrap().unwrap();
+        assert_eq!((last.at, last.status), (from_millis(5_000), RunStatus::Missed));
+    }
+
+    #[tokio::test]
+    async fn checked_until_is_kept_per_task() {
+        let directory = tempfile::tempdir().unwrap();
+        let database = open_instance_database(directory.path()).await.unwrap();
+        assert_eq!(checked_until(&database, "t1").await.unwrap(), None);
+        set_checked_until(&database, "t1", from_millis(1_000))
+            .await
+            .unwrap();
+        increment_run_count(&database, "t1").await.unwrap();
+        set_checked_until(&database, "t1", from_millis(2_000))
+            .await
+            .unwrap();
+        assert_eq!(checked_until(&database, "t1").await.unwrap(), Some(from_millis(2_000)));
+        assert_eq!(counters(&database, "t1").await.unwrap().run_count, 1);
     }
 }
