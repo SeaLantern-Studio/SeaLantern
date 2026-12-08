@@ -1565,6 +1565,7 @@
       "missed_step_days": "每 {{n}} 天",
       "missed_more": "还有 {{n}} 段",
       "run_detail_missed_times": "错过的时间",
+      "run_detail_planned_times": "计划的时间",
       "detail_skipped": "跳过「{{label}}」：{{reason}}",
       "detail_manual": "手动执行",
       "task_deleted": "已删除",

@@ -22,6 +22,7 @@ import {
   type RunRecord,
 } from "./runText";
 import { MISSED_SEGMENTS_SHOWN, missedCount, missedSegments, segmentText } from "./missedTimes";
+import type { MissedSegment } from "@api/automation";
 
 const props = defineProps<{ record: RunRecord | null }>();
 
@@ -64,13 +65,17 @@ const summary = computed(() => {
   const record = props.record;
   if (!record) return [];
   if (isPlanned(record)) {
-    return [
+    const rows = [
       {
         label: i18n.t("automation.run_detail_trigger"),
         value: i18n.t("automation.trigger_schedule"),
       },
-      { label: i18n.t("automation.run_detail_planned_at"), value: fullTime(record.at) },
     ];
+    // 合并的多次，时间在下面按时间段列
+    if (plannedCount(record.times) <= 1) {
+      rows.push({ label: i18n.t("automation.run_detail_planned_at"), value: fullTime(record.at) });
+    }
+    return rows;
   }
   const trigger =
     record.trigger.kind === "event" && record.trigger.event
@@ -143,12 +148,29 @@ const variables = computed(() =>
   Object.entries((run.value ?? skip.value)?.trigger.variables ?? {}),
 );
 
-/** 错过多次时按时间段列出，段太多时只列前几段。 */
-const missedTimes = computed(() => {
+function plannedCount(times: MissedSegment[]): number {
+  return times.reduce((sum, segment) => sum + segment.count, 0);
+}
+
+/**
+ * 错过多次、合并的计划中多次：时间按时间段列出，段太多时只列前几段。
+ * 两者写法一样，只是标题不同。
+ */
+const timeList = computed(() => {
+  let heading: string;
+  let segments: MissedSegment[];
   const current = run.value;
-  if (!current || current.status !== "missed" || missedCount(current) <= 1) return null;
-  const segments = missedSegments(current);
+  if (current && current.status === "missed" && missedCount(current) > 1) {
+    heading = i18n.t("automation.run_detail_missed_times");
+    segments = missedSegments(current);
+  } else if (planned.value && plannedCount(planned.value.times) > 1) {
+    heading = i18n.t("automation.run_detail_planned_times");
+    segments = planned.value.times;
+  } else {
+    return null;
+  }
   return {
+    heading,
     lines: segments.slice(0, MISSED_SEGMENTS_SHOWN).map(segmentText),
     more: Math.max(0, segments.length - MISSED_SEGMENTS_SHOWN),
   };
@@ -230,12 +252,12 @@ function stepIcon(step: RunStep) {
       <p v-if="problem.hint" class="auto-hint">{{ problem.hint }}</p>
     </section>
 
-    <section v-if="missedTimes" class="auto-run-drawer-section">
-      <h4 class="auto-run-drawer-heading">{{ i18n.t("automation.run_detail_missed_times") }}</h4>
+    <section v-if="timeList" class="auto-run-drawer-section">
+      <h4 class="auto-run-drawer-heading">{{ timeList.heading }}</h4>
       <ul class="auto-run-drawer-missed">
-        <li v-for="(line, index) in missedTimes.lines" :key="index">{{ line }}</li>
-        <li v-if="missedTimes.more > 0" class="auto-hint">
-          {{ i18n.t("automation.missed_more", { n: missedTimes.more }) }}
+        <li v-for="(line, index) in timeList.lines" :key="index">{{ line }}</li>
+        <li v-if="timeList.more > 0" class="auto-hint">
+          {{ i18n.t("automation.missed_more", { n: timeList.more }) }}
         </li>
       </ul>
     </section>

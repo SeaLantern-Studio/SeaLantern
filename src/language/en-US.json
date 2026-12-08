@@ -1559,6 +1559,7 @@
       "missed_step_days": "every {{n}} days",
       "missed_more": "{{n}} more ranges",
       "run_detail_missed_times": "Missed times",
+      "run_detail_planned_times": "Planned times",
       "detail_skipped": "Skipped \"{{label}}\": {{reason}}",
       "detail_manual": "Manual run",
       "task_deleted": "Deleted",
