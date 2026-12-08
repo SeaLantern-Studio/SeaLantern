@@ -505,6 +505,45 @@ pub struct AutomationLogFormat {
     pub prefix: Option<String>,
 }
 
+/// 规则测试里一段文字的类别。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PatternSegmentKind {
+    /// 识别出的日志前缀（规则不匹配这一段）。
+    Prefix,
+    /// 正文里没匹配上的部分。
+    Text,
+    /// 匹配上、但不在命名分组里的部分。
+    Match,
+    /// 命名分组（变量）的内容。
+    Group,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PatternSegment {
+    pub text: String,
+    pub kind: PatternSegmentKind,
+    /// 命名分组的名字，只有 `Group` 有。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+}
+
+/// 规则测试里的一行：按顺序拼起来就是去掉颜色码的原文。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PatternTestLine {
+    pub segments: Vec<PatternSegment>,
+    /// 匹配上时带出的变量；没匹配上为空。
+    pub variables: Option<BTreeMap<String, String>>,
+}
+
+/// 用和执行时相同的引擎、相同的前缀处理测试一条自定义规则。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PatternTest {
+    /// 规则写错时的说明（正则引擎原文）。
+    pub error: Option<String>,
+    pub lines: Vec<PatternTestLine>,
+}
+
 /// 手动执行的结果：立即开始，或加入了队列。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

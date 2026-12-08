@@ -5,7 +5,7 @@ use chrono::{DateTime, Utc};
 use sealantern_contract::AutomationServiceError;
 use sealantern_contract::automation::{
     AutomationLogFormat, AutomationRun, AutomationRunPage, AutomationTask, AutomationTaskDraft,
-    RunNowOutcome, SkippedTrigger, SkippedTriggerPage,
+    PatternTest, RunNowOutcome, SkippedTrigger, SkippedTriggerPage,
 };
 
 /// 要移出队列的排队执行。
@@ -117,4 +117,12 @@ pub trait AutomationService: Send + Sync {
         &self,
         server_id: &str,
     ) -> Result<AutomationLogFormat, AutomationServiceError>;
+
+    /// 用执行时相同的引擎和这台服务器的前缀测试一条自定义规则。
+    async fn test_pattern(
+        &self,
+        server_id: &str,
+        pattern: &str,
+        lines: Vec<String>,
+    ) -> Result<PatternTest, AutomationServiceError>;
 }

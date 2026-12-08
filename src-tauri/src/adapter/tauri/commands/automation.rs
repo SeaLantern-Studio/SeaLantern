@@ -6,7 +6,7 @@ use sealantern_application::services::AppServices;
 use sealantern_contract::AutomationServiceError;
 use sealantern_contract::automation::{
     AutomationLogFormat, AutomationRun, AutomationRunPage, AutomationTask, AutomationTaskDraft,
-    RunNowOutcome, SkippedTrigger, SkippedTriggerPage,
+    PatternTest, RunNowOutcome, SkippedTrigger, SkippedTriggerPage,
 };
 use tauri::State;
 
@@ -181,4 +181,18 @@ pub async fn get_automation_log_format(
     server_id: String,
 ) -> Result<AutomationLogFormat> {
     services.automation().log_format(&server_id).await
+}
+
+/// 用执行时相同的引擎和这台服务器的前缀测试一条自定义规则。
+#[tauri::command(rename_all = "snake_case")]
+pub async fn test_automation_pattern(
+    services: State<'_, AppServices>,
+    server_id: String,
+    pattern: String,
+    lines: Vec<String>,
+) -> Result<PatternTest> {
+    services
+        .automation()
+        .test_pattern(&server_id, &pattern, lines)
+        .await
 }

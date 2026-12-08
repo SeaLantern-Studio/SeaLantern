@@ -303,6 +303,10 @@ export const automationApi = {
   getRun(serverId: string, runId: string): Promise<AutomationRun | null> {
     return invoke("get_automation_run", { server_id: serverId, run_id: runId });
   },
+  /** 用和执行时相同的引擎、这台服务器的前缀测试一条自定义规则。 */
+  testPattern(serverId: string, pattern: string, lines: string[]): Promise<PatternTest> {
+    return invoke("test_automation_pattern", { server_id: serverId, pattern, lines });
+  },
   /** 这台服务器的日志格式（编辑页提示和规则测试用）。 */
   logFormat(serverId: string): Promise<AutomationLogFormat> {
     return invoke("get_automation_log_format", { server_id: serverId });
@@ -411,6 +415,26 @@ export interface AutomationLogFormat {
   status: LogFormatStatus;
   /** 去掉前缀用的正则；认不出时为空，自定义规则匹配整行。 */
   prefix: string | null;
+}
+
+/** 规则测试里一段文字：识别出的前缀、没匹配的正文、匹配部分、命名分组。 */
+export interface PatternSegment {
+  text: string;
+  kind: "prefix" | "text" | "match" | "group";
+  group?: string;
+}
+
+export interface PatternTestLine {
+  /** 按顺序拼起来就是去掉颜色码的原文。 */
+  segments: PatternSegment[];
+  /** 匹配上时带出的变量，没匹配上为空。 */
+  variables: Record<string, string> | null;
+}
+
+export interface PatternTest {
+  /** 规则写错时的说明（后端正则引擎的原文）。 */
+  error: string | null;
+  lines: PatternTestLine[];
 }
 
 let nextActionId = 0;

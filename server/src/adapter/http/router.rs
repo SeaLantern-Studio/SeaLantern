@@ -123,6 +123,10 @@ pub fn build_router(services: AppServices, assets: FrontendAssets<'static>) -> R
         .route(
             "/instances/{server_id}/automation-log-format",
             get(handlers::automation_log_format),
+        )
+        .route(
+            "/instances/{server_id}/automation-pattern-test",
+            post(handlers::test_automation_pattern),
         );
 
     let update_routes = Router::new().route("/update", get(handlers::check_update));

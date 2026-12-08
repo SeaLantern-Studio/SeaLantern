@@ -14,7 +14,10 @@ use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
 use regex::Regex;
-use sealantern_contract::automation::{AutomationEventKind, EventMatcher, LogFormatStatus};
+use sealantern_contract::automation::{
+    AutomationEventKind, EventMatcher, LogFormatStatus, PatternSegment, PatternSegmentKind,
+    PatternTest, PatternTestLine,
+};
 
 /// 事件带出的变量，在命令里用 `{名字}` 引用。
 pub type EventVariables = BTreeMap<String, String>;
@@ -450,6 +453,90 @@ pub fn substitute(text: &str, variables: &EventVariables) -> String {
     result
 }
 
+/// 用执行时相同的引擎和前缀处理测试一条自定义规则：每行拆成前缀、正文、匹配、命名分组几段。
+pub fn test_pattern(pattern: &str, lines: &[String], format: Option<&LogFormat>) -> PatternTest {
+    let (regex, error) = if pattern.trim().is_empty() {
+        (None, None)
+    } else {
+        match Regex::new(pattern) {
+            Ok(regex) => (Some(regex), None),
+            Err(error) => (None, Some(error.to_string())),
+        }
+    };
+    let lines = lines
+        .iter()
+        .map(|line| test_line(&strip_ansi(line), regex.as_ref(), format))
+        .collect();
+    PatternTest { error, lines }
+}
+
+fn segment(text: &str, kind: PatternSegmentKind, group: Option<&str>) -> PatternSegment {
+    PatternSegment {
+        text: text.to_owned(),
+        kind,
+        group: group.map(str::to_owned),
+    }
+}
+
+/// 把 `cursor` 到 `end` 这一段作为一段文字放进去。
+fn push_until(
+    segments: &mut Vec<PatternSegment>,
+    body: &str,
+    cursor: &mut usize,
+    end: usize,
+    kind: PatternSegmentKind,
+    group: Option<&str>,
+) {
+    if end > *cursor {
+        segments.push(segment(&body[*cursor..end], kind, group));
+        *cursor = end;
+    }
+}
+
+fn test_line(plain: &str, regex: Option<&Regex>, format: Option<&LogFormat>) -> PatternTestLine {
+    let body = format
+        .and_then(|format| format.body(plain))
+        .unwrap_or(plain);
+    let prefix = &plain[..plain.len() - body.len()];
+    let mut segments = Vec::new();
+    if !prefix.is_empty() {
+        segments.push(segment(prefix, PatternSegmentKind::Prefix, None));
+    }
+    let captures = regex.and_then(|regex| regex.captures(body).map(|captures| (regex, captures)));
+    let Some((regex, captures)) = captures else {
+        if !body.is_empty() {
+            segments.push(segment(body, PatternSegmentKind::Text, None));
+        }
+        return PatternTestLine { segments, variables: None };
+    };
+    let whole = captures.get(0).expect("group 0 always exists");
+    // 命名分组按出现位置排好，重叠（嵌套）的只取外层
+    let mut groups: Vec<(usize, usize, &str)> = regex
+        .capture_names()
+        .flatten()
+        .filter_map(|name| captures.name(name).map(|m| (m.start(), m.end(), name)))
+        .filter(|(start, end, _)| start < end)
+        .collect();
+    groups.sort_by_key(|(start, end, _)| (*start, std::cmp::Reverse(*end)));
+    let mut cursor = 0;
+    push_until(&mut segments, body, &mut cursor, whole.start(), PatternSegmentKind::Text, None);
+    for (start, end, name) in groups {
+        if start < cursor {
+            continue;
+        }
+        push_until(&mut segments, body, &mut cursor, start, PatternSegmentKind::Match, None);
+        push_until(&mut segments, body, &mut cursor, end, PatternSegmentKind::Group, Some(name));
+    }
+    push_until(&mut segments, body, &mut cursor, whole.end(), PatternSegmentKind::Match, None);
+    push_until(&mut segments, body, &mut cursor, body.len(), PatternSegmentKind::Text, None);
+    let variables = regex
+        .capture_names()
+        .flatten()
+        .filter_map(|name| Some((name.to_owned(), captures.name(name)?.as_str().to_owned())))
+        .collect();
+    PatternTestLine { segments, variables: Some(variables) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -715,5 +802,61 @@ mod tests {
             generic_body("[1 INFO]: <Steve> Stopping the server"),
             "<Steve> Stopping the server"
         );
+    }
+
+    #[test]
+    fn pattern_test_splits_lines_like_the_runtime() {
+        let paper = core("paper");
+        let lines = vec![
+            "\x1b[0m[16:28:22 INFO]: There are 3 of a max of 20 players online: a, b, c".to_owned(),
+            "[16:28:23 INFO]: <Steve> There are 9 of".to_owned(),
+            "no prefix here".to_owned(),
+        ];
+        let result = test_pattern(r"^There are (?<n>\d+) of", &lines, Some(&paper));
+        assert_eq!(result.error, None);
+        let first = &result.lines[0];
+        let parts: Vec<(&str, PatternSegmentKind, Option<&str>)> = first
+            .segments
+            .iter()
+            .map(|s| (s.text.as_str(), s.kind, s.group.as_deref()))
+            .collect();
+        assert_eq!(
+            parts,
+            vec![
+                ("[16:28:22 INFO]: ", PatternSegmentKind::Prefix, None),
+                ("There are ", PatternSegmentKind::Match, None),
+                ("3", PatternSegmentKind::Group, Some("n")),
+                (" of", PatternSegmentKind::Match, None),
+                (" a max of 20 players online: a, b, c", PatternSegmentKind::Text, None),
+            ]
+        );
+        assert_eq!(first.variables, Some(vars(&[("n", "3")])));
+        // 聊天里的同样文字：前缀之后是 <Steve>，以 ^ 开头的规则匹配不上
+        assert_eq!(result.lines[1].variables, None);
+        // 前缀对不上的行整行都是正文
+        assert_eq!(result.lines[2].segments[0].kind, PatternSegmentKind::Text);
+
+        let broken = test_pattern("(?<=x)y", &lines, Some(&paper));
+        assert!(broken.error.is_some(), "Rust 正则不支持向后查找");
+        assert!(broken.lines.iter().all(|line| line.variables.is_none()));
+        assert_eq!(test_pattern("  ", &lines, None).error, None);
+    }
+
+    #[test]
+    fn nested_groups_only_highlight_the_outer_one() {
+        let result = test_pattern(
+            r"(?<who>(?<first>\w)\w*) joined",
+            &["Steve joined the game".to_owned()],
+            None,
+        );
+        let line = &result.lines[0];
+        let groups: Vec<&str> = line
+            .segments
+            .iter()
+            .filter(|s| s.kind == PatternSegmentKind::Group)
+            .map(|s| s.text.as_str())
+            .collect();
+        assert_eq!(groups, vec!["Steve"]);
+        assert_eq!(line.variables, Some(vars(&[("first", "S"), ("who", "Steve")])));
     }
 }

@@ -243,7 +243,7 @@ const stepVariables = computed(() => {
 
 function matcherVariables(matcher: EventMatcher): string[] {
   if (matcher.event !== "custom") return EVENT_VARIABLES[matcher.event];
-  return [...matcher.pattern.matchAll(/\(\?<([A-Za-z_]\w*)>/g)].map((match) => match[1]);
+  return [...matcher.pattern.matchAll(/\(\?P?<([A-Za-z_]\w*)>/g)].map((match) => match[1]);
 }
 
 function removeSelected() {

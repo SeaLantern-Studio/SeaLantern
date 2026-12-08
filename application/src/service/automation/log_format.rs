@@ -9,10 +9,11 @@ use std::time::Duration;
 use sealantern_contract::AutomationServiceError;
 use sealantern_contract::automation::{
     AutomationAction, AutomationLogFormat, AutomationTrigger, EventMatcher, LogFormatStatus,
+    PatternTest,
 };
 use sealantern_core::instance::InstanceId;
 use sealantern_feature::server::automation::LogFormat;
-use sealantern_feature::server::automation::event::is_state_event;
+use sealantern_feature::server::automation::event::{is_state_event, test_pattern};
 use tokio::sync::broadcast;
 
 use super::{AutomationHost, CoreAutomationService, TARGET};
@@ -20,6 +21,9 @@ use crate::port::InstanceService;
 
 /// 等 `list` 回应的最长时间。
 const CALIBRATE_TIMEOUT: Duration = Duration::from_secs(10);
+/// 规则测试最多测几行、每行最多多少字符，防止一次传进来太多。
+const PATTERN_TEST_MAX_LINES: usize = 500;
+const PATTERN_TEST_MAX_CHARS: usize = 2000;
 /// 校准前写进控制台的说明。
 const CALIBRATE_NOTE: &str = "[自动任务] 检测日志格式";
 
@@ -201,5 +205,22 @@ impl<H: AutomationHost> CoreAutomationService<H> {
                 prefix: None,
             },
         })
+    }
+
+    /// 规则测试：和执行时一样，按这台服务器当前的格式去掉前缀再匹配。
+    pub(super) async fn pattern_test(
+        &self,
+        server_id: &str,
+        pattern: &str,
+        lines: Vec<String>,
+    ) -> Result<PatternTest, AutomationServiceError> {
+        self.server_dir(server_id).await?;
+        let format = self.current_log_format(server_id).await;
+        let lines: Vec<String> = lines
+            .into_iter()
+            .take(PATTERN_TEST_MAX_LINES)
+            .map(|line| line.chars().take(PATTERN_TEST_MAX_CHARS).collect())
+            .collect();
+        Ok(test_pattern(pattern, &lines, format.as_deref()))
     }
 }
