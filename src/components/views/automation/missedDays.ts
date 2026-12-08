@@ -73,3 +73,25 @@ export function missedByDay(run: AutomationRun, from: Date, to: Date): MissedDay
   }
   return [...days.values()].toSorted((a, b) => a.first.getTime() - b.first.getTime());
 }
+
+/**
+ * 一串从早到晚的时间点合成等间隔的分段（和后端存错过的时间点用同一种分法），
+ * 日程里合并的计划中用它写成时间段。
+ */
+export function toSegments(times: Date[]): MissedSegment[] {
+  const segments: MissedSegment[] = [];
+  for (const time of times) {
+    const last = segments.at(-1);
+    if (last) {
+      const lastTime = new Date(last.start).getTime() + last.step_seconds * 1000 * (last.count - 1);
+      const step = Math.round((time.getTime() - lastTime) / 1000);
+      if (step > 0 && (last.count === 1 || step === last.step_seconds)) {
+        last.step_seconds = step;
+        last.count += 1;
+        continue;
+      }
+    }
+    segments.push({ start: time.toISOString(), step_seconds: 0, count: 1 });
+  }
+  return segments;
+}

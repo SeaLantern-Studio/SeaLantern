@@ -56,3 +56,16 @@ test("a single missed time without segments still counts once", () => {
   assert.equal(missedCount(run), 1);
   assert.equal(missedByDay(run, local(4, 0, 0), local(5, 0, 0))[0].count, 1);
 });
+
+test("planned times are combined into evenly spaced segments", async () => {
+  const { toSegments } = await import("../src/components/views/automation/missedDays.ts");
+  const times = [0, 10, 20, 30, 34].map((minute) => local(8, 9, minute));
+  assert.deepEqual(
+    toSegments(times).map((segment) => [segment.step_seconds, segment.count]),
+    [
+      [600, 4],
+      [0, 1],
+    ],
+  );
+  assert.deepEqual(toSegments([]), []);
+});

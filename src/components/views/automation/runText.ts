@@ -18,6 +18,7 @@ import { i18n } from "@language";
 import type {
   AutomationAction,
   AutomationRun,
+  MissedSegment,
   RunError,
   RunMessage,
   RunStatus,
@@ -82,16 +83,19 @@ export const RUN_STATUS_ICONS: Record<EntryStatus, Component> = {
 };
 
 /**
- * 日程里还没到时间的一次定时执行。按任务现在的设置推算，库里没有这条记录；
- * 详情里列出到时会执行的动作。
+ * 日程里还没到时间的定时执行：一次，或合并的同一任务的多次。按任务现在的设置推算，
+ * 库里没有这条记录；详情里列出计划的时间和到时会执行的动作。
  */
 export interface PlannedRun {
   planned: true;
-  /** 任务编号加时间，日程里用来标出正在看的那一条。 */
+  /** 日程里用来标出正在看的那一行。 */
   id: string;
   task_id: string;
   task_name: string;
+  /** 第一次的时间。 */
   at: string;
+  /** 计划的所有时间点，按等间隔分段（和错过的时间点同一种写法）。 */
+  times: MissedSegment[];
   actions: AutomationAction[];
 }
 
