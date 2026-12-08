@@ -1553,6 +1553,12 @@ button.auto-subrow {
   color: var(--sl-text-secondary);
 }
 
+/* 右边比输入框矮（如可用变量那一排）时，标签和内容上下居中；换成多行时标签在中间 */
+.auto-field-label.is-centered {
+  align-self: center;
+  padding-top: 0;
+}
+
 .auto-required {
   margin-left: 2px;
   color: var(--sl-error);
@@ -2178,7 +2184,8 @@ button.auto-subrow {
     row-gap: var(--sl-space-xs);
   }
 
-  .auto-field-label {
+  .auto-field-label,
+  .auto-field-label.is-centered {
     padding-top: var(--sl-space-sm);
   }
 
