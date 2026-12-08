@@ -5,7 +5,7 @@
  * 合并：同一天里次数很多的任务合并成一行；同一任务、同一结果连续出现的也合并成一行。
  * 合并行点开再看每一次；点某一条记录打开详情抽屉。
  * 错过：一段错过本来就是一条记录，每天各一行（当天的起止和次数），不和别的合并、不展开，
- * 点开直接看详情。
+ * 点开直接看详情。合并的计划中也不展开（每一次只有时间），点开直接看详情，里面按时间段列出。
  */
 import { computed, ref, watch, type Component } from "vue";
 import { ChevronRight, CircleAlert } from "lucide-vue-next";
@@ -24,7 +24,7 @@ import {
   type PlannedRun,
   type RunRecord,
 } from "./runText";
-import { missedByDay } from "./missedTimes";
+import { missedByDay, toSegments } from "./missedTimes";
 
 const props = defineProps<{
   tasks: AutomationTask[];
@@ -147,6 +147,7 @@ const entries = computed<Entry[]>(() => {
             task_id: task.id,
             task_name: task.name,
             at: at.toISOString(),
+            times: [{ start: at.toISOString(), step_seconds: 0, count: 1 }],
             actions: task.actions,
           },
           until: null,
@@ -324,8 +325,21 @@ function toggleRow(key: string) {
 
 /** 合并行点开列出每一次；单次执行、未执行和计划中的点开详情抽屉。 */
 function rowAction(row: Row): "expand" | "open" | null {
+  if (mergedPlanned(row)) return "open";
   if (row.entries.length > 1) return "expand";
   return canOpen(row.entries[0]) ? "open" : null;
+}
+
+/** 合并的计划中：整行当成一条记录，时间合成时间段。不是合并的计划中时为 null。 */
+function mergedPlanned(row: Row): PlannedRun | null {
+  const first = row.entries[0].planned;
+  if (row.entries.length < 2 || !first) return null;
+  if (!row.entries.every((entry) => entry.planned)) return null;
+  return {
+    ...first,
+    id: row.key,
+    times: toSegments(row.entries.map((entry) => entry.at)),
+  };
 }
 
 function recordOf(entry: Entry): RunRecord | null {
@@ -344,7 +358,11 @@ function openEntry(entry: Entry) {
 function onRowClick(row: Row) {
   const action = rowAction(row);
   if (action === "expand") toggleRow(row.key);
-  else if (action === "open") openEntry(row.entries[0]);
+  else if (action === "open") {
+    const merged = mergedPlanned(row);
+    if (merged) emit("open", merged);
+    else openEntry(row.entries[0]);
+  }
 }
 
 function entrySelected(entry: Entry): boolean {
@@ -353,7 +371,8 @@ function entrySelected(entry: Entry): boolean {
 }
 
 function isSelected(row: Row): boolean {
-  return row.entries.length === 1 && entrySelected(row.entries[0]);
+  if (row.entries.length === 1) return entrySelected(row.entries[0]);
+  return row.key === props.selectedId && mergedPlanned(row) !== null;
 }
 
 // ---- 文本 ----
@@ -476,7 +495,10 @@ function rowTip(row: Row): string {
             </component>
 
             <!-- 合并行展开：列出每一次，点某一次打开详情 -->
-            <ol v-if="row.entries.length > 1 && expandedRows.has(row.key)" class="auto-subrows">
+            <ol
+              v-if="rowAction(row) === 'expand' && expandedRows.has(row.key)"
+              class="auto-subrows"
+            >
               <li v-for="entry in row.entries" :key="entry.key">
                 <component
                   :is="canOpen(entry) ? 'button' : 'div'"

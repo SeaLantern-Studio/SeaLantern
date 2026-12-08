@@ -4,7 +4,7 @@
 import { i18n } from "@language";
 import type { AutomationRun, MissedSegment } from "@api/automation";
 
-export { missedByDay, missedCount, missedSegments } from "./missedDays";
+export { missedByDay, missedCount, missedSegments, toSegments } from "./missedDays";
 
 /** 详情里最多列几段，其余的写“还有 N 段”。 */
 export const MISSED_SEGMENTS_SHOWN = 5;
