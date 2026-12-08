@@ -5,8 +5,8 @@ use sealantern_application::port::{AutomationService, DequeueTarget};
 use sealantern_application::services::AppServices;
 use sealantern_contract::AutomationServiceError;
 use sealantern_contract::automation::{
-    AutomationRun, AutomationRunPage, AutomationTask, AutomationTaskDraft, RunNowOutcome,
-    SkippedTrigger, SkippedTriggerPage,
+    AutomationLogFormat, AutomationRun, AutomationRunPage, AutomationTask, AutomationTaskDraft,
+    RunNowOutcome, SkippedTrigger, SkippedTriggerPage,
 };
 use tauri::State;
 
@@ -172,4 +172,13 @@ pub async fn list_automation_skipped_between(
         .automation()
         .skipped_between(&server_id, from, to)
         .await
+}
+
+/// 某服务器的日志格式认得怎么样（编辑页提示和规则测试用）。
+#[tauri::command(rename_all = "snake_case")]
+pub async fn get_automation_log_format(
+    services: State<'_, AppServices>,
+    server_id: String,
+) -> Result<AutomationLogFormat> {
+    services.automation().log_format(&server_id).await
 }

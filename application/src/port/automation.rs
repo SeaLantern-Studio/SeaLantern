@@ -4,8 +4,8 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use sealantern_contract::AutomationServiceError;
 use sealantern_contract::automation::{
-    AutomationRun, AutomationRunPage, AutomationTask, AutomationTaskDraft, RunNowOutcome,
-    SkippedTrigger, SkippedTriggerPage,
+    AutomationLogFormat, AutomationRun, AutomationRunPage, AutomationTask, AutomationTaskDraft,
+    RunNowOutcome, SkippedTrigger, SkippedTriggerPage,
 };
 
 /// 要移出队列的排队执行。
@@ -111,4 +111,10 @@ pub trait AutomationService: Send + Sync {
         from: DateTime<Utc>,
         to: DateTime<Utc>,
     ) -> Result<Vec<SkippedTrigger>, AutomationServiceError>;
+
+    /// 这台服务器的日志格式认得怎么样（编辑页提示和规则测试用）。
+    async fn log_format(
+        &self,
+        server_id: &str,
+    ) -> Result<AutomationLogFormat, AutomationServiceError>;
 }

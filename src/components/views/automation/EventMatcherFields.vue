@@ -3,13 +3,19 @@
  * 事件匹配条件的表单行：事件触发和「监听」动作共用。
  * 嵌在两列表单网格里（每行 .auto-field）。
  */
-import { computed, ref, watch } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
 import { FlaskConical } from "lucide-vue-next";
 import { i18n } from "@language";
-import type { EventMatcher } from "@api/automation";
+import { automationApi, type AutomationLogFormat, type EventMatcher } from "@api/automation";
 import { serverApi } from "@api/server";
 import { useServerStore } from "@stores/serverStore";
 import { EVENT_GROUPS, EVENT_VARIABLES, PLAYER_EVENTS, eventLabel } from "./automationText";
+
+const STATE_EVENTS = new Set<EventMatcher["event"]>([
+  "server_started",
+  "server_stopped",
+  "server_crashed",
+]);
 
 /** 变量在命令里的写法，例如 {player}。 */
 const varToken = (name: string) => `{${name}}`;
@@ -43,13 +49,13 @@ const variables = computed(() => {
 // ---- 自定义规则测试：用最近的日志试一下能不能匹配上 ----
 /** 测试框最多放几行最近的日志。 */
 const RECENT_LOG_LINES = 50;
-/** 服务器还没有日志时的示例。 */
+/** 服务器还没有日志时的示例：只有正文，不管这台服务器是什么格式都能测。 */
 const SAMPLE_LOG = [
-  "[20:14:02] [Server thread/INFO]: Steve joined the game",
-  "[20:14:30] [Async Chat Thread - #0/INFO]: <Steve> !在线",
-  "[20:15:11] [Server thread/INFO]: Alex has made the advancement [Stone Age]",
-  "[20:16:45] [Server thread/INFO]: Saved the game",
-  "[20:17:02] [Server thread/WARN]: Can't keep up! Is the server overloaded? Running 2034ms or 40 ticks behind",
+  "Steve joined the game",
+  "<Steve> !在线",
+  "Alex has made the advancement [Stone Age]",
+  "Saved the game",
+  "Can't keep up! Is the server overloaded? Running 2034ms or 40 ticks behind",
 ].join("\n");
 
 const serverStore = useServerStore();
@@ -64,11 +70,42 @@ function stripAnsi(line: string): string {
   return line.replace(ANSI, "");
 }
 
-/** 去掉颜色码和日志前缀后的正文，与后端匹配时的处理相同。 */
+// ---- 这台服务器的日志格式：决定内置事件能不能用，也决定规则测试怎么去掉前缀 ----
+const logFormat = ref<AutomationLogFormat | null>(null);
+
+onMounted(async () => {
+  const serverId = serverStore.currentServerId;
+  if (!serverId) return;
+  try {
+    logFormat.value = await automationApi.logFormat(serverId);
+  } catch (error) {
+    console.warn("[automation] failed to load log format", error);
+  }
+});
+
+const prefixPattern = computed(() => {
+  const prefix = logFormat.value?.prefix;
+  if (!prefix) return null;
+  try {
+    return new RegExp(prefix);
+  } catch {
+    return null;
+  }
+});
+
+/** 认不出这台服务器的日志格式时，内置的日志事件不会触发。 */
+const formatUnknown = computed(
+  () =>
+    logFormat.value?.status === "unknown" &&
+    !STATE_EVENTS.has(props.matcher.event) &&
+    props.matcher.event !== "custom",
+);
+
+/** 自定义规则匹配的文字，与后端相同：认得出前缀时是正文，否则是整行（去掉颜色码）。 */
 function body(line: string): string {
-  return stripAnsi(line)
-    .trimEnd()
-    .replace(/^\[[^\]]*\]\s*(\[[^\]]*\]\s*)*:?\s*/, "");
+  const plain = stripAnsi(line).trimEnd();
+  const match = prefixPattern.value?.exec(plain);
+  return match && match.index === 0 ? plain.slice(match[0].length) : plain;
 }
 
 /** 第一次打开测试时填入这台服务器最近的输出，没有时用示例。 */
@@ -136,6 +173,9 @@ const testResult = computed(() => {
           </div>
         </div>
       </div>
+      <p v-if="formatUnknown" class="auto-hint">
+        {{ i18n.t("automation.log_format_unknown") }}
+      </p>
       <p v-if="matcher.event === 'player_advancement'" class="auto-hint">
         {{ i18n.t("automation.advancement_hint") }}
       </p>

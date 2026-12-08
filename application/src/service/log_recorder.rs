@@ -252,6 +252,42 @@ impl LogRecorder {
     }
 }
 
+/// 服务器没在运行（没有日志管线）时写一条 Sea Lantern 来源日志：直接写进实例日志库，
+/// 同样广播实时事件，控制台里照样能看到。
+pub async fn append_detached_system_log(instance_id: &str, directory: &Path, line: String) {
+    let database = match open_instance_database(directory).await {
+        Ok(database) => database,
+        Err(error) => {
+            tracing::warn!(
+                target: "sealantern.application.log_recorder",
+                instance_id,
+                error = %error,
+                "failed to open server log database for a system line"
+            );
+            return;
+        }
+    };
+    let writer = LogWriter::start(database);
+    let instance_id = instance_id.to_owned();
+    let timestamp = current_timestamp_secs();
+    writer.submit(
+        LogSource::SeaLantern,
+        line.clone(),
+        Some(Box::new(move |sequence| {
+            publish_log_event(LogEvent {
+                instance_id,
+                line: ConsoleLogLine {
+                    sequence,
+                    timestamp,
+                    source: "sealantern".to_owned(),
+                    line,
+                },
+            });
+        })),
+    );
+    writer.shutdown().await;
+}
+
 /// 当前 Unix 时间戳（秒）。
 fn current_timestamp_secs() -> i64 {
     SystemTime::now()

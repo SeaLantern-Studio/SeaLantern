@@ -47,6 +47,8 @@ pub trait AutomationHost: Send + Sync + 'static {
         server_id: &str,
         contents: &[BackupContentType],
     ) -> Result<String, HostError>;
+    /// 在控制台里写一行 Sea Lantern 来源的说明。
+    async fn console_note(&self, server_id: &str, line: String);
     /// 每个任务最多保留几条未执行记录（全局设置）。
     async fn skip_keep(&self) -> u32;
 }
@@ -117,6 +119,12 @@ impl AutomationHost for ServerHost {
             })
             .await?;
         Ok(item.name)
+    }
+
+    async fn console_note(&self, server_id: &str, line: String) {
+        if let Ok(id) = instance_id(server_id) {
+            self.server.append_console_note(&id, line).await;
+        }
     }
 
     async fn skip_keep(&self) -> u32 {

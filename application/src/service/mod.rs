@@ -42,8 +42,8 @@ pub use download::CoreDownloadService;
 pub use instance::CoreInstanceService;
 pub use java::CoreJavaService;
 pub use log_recorder::{
-    LogEvent, LogRecorder, deregister_capture_sender, forward_to_capture_senders,
-    register_capture_sender, subscribe_log_events,
+    LogEvent, LogRecorder, append_detached_system_log, deregister_capture_sender,
+    forward_to_capture_senders, register_capture_sender, subscribe_log_events,
 };
 pub use map::CoreWorldMapService;
 pub use online_tunnel::CoreOnlineTunnelService;
