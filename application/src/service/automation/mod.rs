@@ -10,6 +10,7 @@
 //!
 //! 原型里定下的规则都在这里校验，前端的禁用和提示只是引导。
 
+mod due;
 mod engine;
 mod host;
 mod log_format;
@@ -45,6 +46,7 @@ pub use host::{AutomationHost, HostError, ServerHost};
 use crate::port::{AutomationService, DequeueTarget, InstanceService};
 
 use super::{CoreInstanceService, LogEvent, ServerLifecycleEvent};
+use engine::TriggerMode;
 
 const TARGET: &str = "sealantern.application.automation";
 
@@ -77,7 +79,13 @@ struct Slot {
     schedule: Option<Schedule>,
     /// 事件任务编译好的匹配条件。
     matcher: Option<CompiledMatcher>,
+    /// 下一个还没处理的定时时间点；停用或以后不会再触发时为空。
     next_due: Option<DateTime<Utc>>,
+    /// 定时任务已经处理到的时间点：之前的都触发过或记过错过。存进数据库，
+    /// 软件重新运行时从它之后算错过了哪些。
+    checked_until: DateTime<Utc>,
+    /// `checked_until` 改了还没写进数据库。
+    checked_dirty: bool,
     active: Option<Active>,
     queue: VecDeque<AutomationRun>,
     /// 过去 60 秒内被接受的自动触发，次数保护用。
@@ -86,11 +94,14 @@ struct Slot {
 }
 
 impl Slot {
+    /// `checked_until` 是数据库里记的上次检查到的时间点（软件启动时读入），
+    /// 从它之后算错过；没记过（新任务）就从现在算。
     fn new(
         server_id: String,
         dir: PathBuf,
         entry: AutomationTaskEntry,
         now: DateTime<Utc>,
+        checked_until: Option<DateTime<Utc>>,
     ) -> Self {
         let mut slot = Self {
             server_id,
@@ -99,16 +110,27 @@ impl Slot {
             schedule: None,
             matcher: None,
             next_due: None,
+            checked_until: now,
+            checked_dirty: false,
             active: None,
             queue: VecDeque::new(),
             recent: VecDeque::new(),
             last_failure_notice: None,
         };
         slot.reschedule(now);
+        // 时钟往回调过时记下的时间会比现在晚，这时从现在算
+        if let Some(checked) = checked_until.filter(|checked| *checked <= now) {
+            slot.checked_until = checked;
+            slot.checked_dirty = false;
+            slot.next_due = match (&slot.schedule, slot.entry.enabled) {
+                (Some(schedule), true) => schedule.next_after(checked),
+                _ => None,
+            };
+        }
         slot
     }
 
-    /// 定义变了或启停之后重新算下一次。
+    /// 定义变了或启停之后重新算下一次。从现在算起：停用期间、改定时之前的时间点不算错过。
     fn reschedule(&mut self, now: DateTime<Utc>) {
         self.schedule = match &self.entry.trigger {
             AutomationTrigger::Schedule { cron_expression } => {
@@ -124,6 +146,13 @@ impl Slot {
             (Some(schedule), true) => schedule.next_after(now),
             _ => None,
         };
+        self.checked_until = now;
+        self.checked_dirty = self.is_scheduled();
+    }
+
+    /// 启用中的定时任务。
+    fn is_scheduled(&self) -> bool {
+        self.entry.enabled && self.schedule.is_some()
     }
 
     fn is_busy(&self) -> bool {
@@ -249,6 +278,7 @@ impl<H: AutomationHost> CoreAutomationService<H> {
             .await
             .map_err(storage_error)?;
         let entries = document.get().automation.clone();
+        let checked = self.saved_checkpoints(dir, &entries).await;
         let now = Utc::now();
         let mut runtime = self.runtime.lock().await;
         // 定义里已经没有的任务（外部删除）：没在执行就移出内存
@@ -267,13 +297,62 @@ impl<H: AutomationHost> CoreAutomationService<H> {
                 Some(_) => {}
                 None => {
                     let id = entry.id.clone();
-                    runtime
-                        .tasks
-                        .insert(id, Slot::new(server_id.to_owned(), dir.to_path_buf(), entry, now));
+                    let checked_until = checked.get(&id).copied();
+                    runtime.tasks.insert(
+                        id,
+                        Slot::new(
+                            server_id.to_owned(),
+                            dir.to_path_buf(),
+                            entry,
+                            now,
+                            checked_until,
+                        ),
+                    );
                 }
             }
         }
         Ok(())
+    }
+
+    /// 还没读进内存的定时任务上次检查到的时间点。
+    async fn saved_checkpoints(
+        &self,
+        dir: &Path,
+        entries: &[AutomationTaskEntry],
+    ) -> HashMap<String, DateTime<Utc>> {
+        let fresh: Vec<String> = {
+            let runtime = self.runtime.lock().await;
+            entries
+                .iter()
+                .filter(|entry| matches!(entry.trigger, AutomationTrigger::Schedule { .. }))
+                .filter(|entry| !runtime.tasks.contains_key(&entry.id))
+                .map(|entry| entry.id.clone())
+                .collect()
+        };
+        let mut checked = HashMap::new();
+        // 没有数据库文件说明从没记过
+        if fresh.is_empty() || !dir.join(INSTANCE_DATABASE_FILE).exists() {
+            return checked;
+        }
+        let database = match open_instance_database(dir).await {
+            Ok(database) => database,
+            Err(error) => {
+                tracing::warn!(target: TARGET, dir = %dir.display(), error = %error, "failed to read schedule checkpoints");
+                return checked;
+            }
+        };
+        for id in fresh {
+            match store::checked_until(&database, &id).await {
+                Ok(Some(at)) => {
+                    checked.insert(id, at);
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    tracing::warn!(target: TARGET, task_id = id, error = %error, "failed to read schedule checkpoint");
+                }
+            }
+        }
+        checked
     }
 
     /// 重新读所有服务器的任务。不再受信任的服务器的任务移出内存（正在执行的除外）。
@@ -455,7 +534,7 @@ impl<H: AutomationHost> CoreAutomationService<H> {
                 },
             };
             for (task_id, trigger) in triggered {
-                if let Err(error) = self.trigger(&task_id, trigger, false).await {
+                if let Err(error) = self.trigger(&task_id, trigger, TriggerMode::Auto).await {
                     tracing::warn!(target: TARGET, task_id, error = %error, "event trigger failed");
                 }
             }
@@ -527,33 +606,157 @@ impl<H: AutomationHost> CoreAutomationService<H> {
         }
     }
 
-    /// 触发所有到期的定时任务。
+    /// 处理到期的定时任务：晚不到一分钟的照常触发，更晚的补跑或记为错过（见 [`due`]）。
+    /// 处理完记下检查到的时间点。
     async fn fire_due(&self, now: DateTime<Utc>) {
-        let due: Vec<String> = {
+        let mut work = Vec::new();
+        {
+            let mut runtime = self.runtime.lock().await;
+            for (id, slot) in runtime.tasks.iter_mut() {
+                if !slot.entry.enabled {
+                    continue;
+                }
+                let (Some(schedule), Some(first)) = (&slot.schedule, slot.next_due) else {
+                    continue;
+                };
+                if first > now {
+                    continue;
+                }
+                let settings = &slot.entry.settings;
+                let catch_up = if settings.catch_up {
+                    settings.catch_up_limit
+                } else {
+                    0
+                };
+                let times = due::collect(schedule, first, now, catch_up);
+                slot.next_due = schedule.next_after(times.until);
+                slot.checked_until = times.until;
+                slot.checked_dirty = true;
+                work.push(DueWork {
+                    task_id: id.clone(),
+                    task_name: slot.entry.name.clone(),
+                    dir: slot.dir.clone(),
+                    server_id: slot.server_id.clone(),
+                    keep_runs: settings.keep_runs,
+                    times,
+                });
+            }
+        }
+        for item in work {
+            self.handle_due(item).await;
+        }
+        self.save_checkpoints().await;
+    }
+
+    async fn handle_due(&self, work: DueWork) {
+        let DueWork {
+            task_id,
+            task_name,
+            dir,
+            server_id,
+            keep_runs,
+            times,
+        } = work;
+        let mut missed = times.missed;
+        // 补跑；任务这期间被停用了（比如总执行次数用完）的，补不了就记为错过
+        for at in times.catch_up {
+            match self
+                .trigger(&task_id, engine::catch_up_trigger(at), TriggerMode::CatchUp)
+                .await
+            {
+                Ok(engine::Accepted::Ignored) => missed.push(at),
+                Ok(_) => {}
+                Err(error) => {
+                    tracing::warn!(target: TARGET, task_id, error = %error, "catch-up trigger failed");
+                }
+            }
+        }
+        if !missed.is_empty()
+            && let Err(error) = self
+                .record_missed(&task_id, &task_name, &dir, keep_runs, missed)
+                .await
+        {
+            tracing::warn!(target: TARGET, task_id, error = %error, "failed to record missed runs");
+        }
+        for _ in times.on_time {
+            if let Err(error) = self
+                .trigger(&task_id, engine::schedule_trigger(), TriggerMode::Auto)
+                .await
+            {
+                tracing::warn!(target: TARGET, task_id, error = %error, "scheduled trigger failed");
+            }
+        }
+        self.changed(&server_id, &task_id);
+    }
+
+    /// 一段错过合成一条记录。错过不发提醒。
+    async fn record_missed(
+        &self,
+        task_id: &str,
+        task_name: &str,
+        dir: &Path,
+        keep_runs: Option<u32>,
+        missed: sealantern_feature::server::automation::MissedTimes,
+    ) -> Result<(), AutomationServiceError> {
+        let (Some(first), Some(last)) = (missed.first(), missed.last()) else {
+            return Ok(());
+        };
+        let mut run = engine::new_run(task_id, task_name, engine::schedule_trigger(), first, false);
+        run.status = RunStatus::Missed;
+        run.finished_at = Some(last);
+        run.missed = missed.into_segments();
+        let database = self.database(dir).await?;
+        store::save_run(&database, &run)
+            .await
+            .map_err(storage_error)?;
+        if let Some(keep) = keep_runs {
+            store::trim_runs(&database, task_id, keep)
+                .await
+                .map_err(storage_error)?;
+        }
+        Ok(())
+    }
+
+    /// 把改过的“检查到的时间点”写进数据库。
+    async fn save_checkpoints(&self) {
+        let pending: Vec<(String, PathBuf, DateTime<Utc>)> = {
             let mut runtime = self.runtime.lock().await;
             runtime
                 .tasks
                 .iter_mut()
-                .filter(|(_, slot)| {
-                    slot.entry.enabled && slot.next_due.is_some_and(|due| due <= now)
-                })
+                .filter(|(_, slot)| slot.checked_dirty)
                 .map(|(id, slot)| {
-                    // 下一次从现在算：休眠之类错过的多次只补这一次
-                    slot.next_due = slot
-                        .schedule
-                        .as_ref()
-                        .and_then(|schedule| schedule.next_after(now));
-                    id.clone()
+                    slot.checked_dirty = false;
+                    (id.clone(), slot.dir.clone(), slot.checked_until)
                 })
                 .collect()
         };
-        for task_id in due {
-            let trigger = engine::schedule_trigger();
-            if let Err(error) = self.trigger(&task_id, trigger, false).await {
-                tracing::warn!(target: TARGET, task_id, error = %error, "scheduled trigger failed");
+        for (task_id, dir, at) in pending {
+            let result = match self.database(&dir).await {
+                Ok(database) => store::set_checked_until(&database, &task_id, at)
+                    .await
+                    .map_err(storage_error),
+                Err(error) => Err(error),
+            };
+            if let Err(error) = result {
+                tracing::warn!(target: TARGET, task_id, error = %error, "failed to save schedule checkpoint");
+                // 下一秒再试
+                if let Some(slot) = self.runtime.lock().await.tasks.get_mut(&task_id) {
+                    slot.checked_dirty = true;
+                }
             }
         }
     }
+}
+
+/// 一个任务这次要处理的到期时间点。
+struct DueWork {
+    task_id: String,
+    task_name: String,
+    dir: PathBuf,
+    server_id: String,
+    keep_runs: Option<u32>,
+    times: due::DueTimes,
 }
 
 #[async_trait]
@@ -614,7 +817,7 @@ impl<H: AutomationHost> AutomationService for CoreAutomationService<H> {
             .lock()
             .await
             .tasks
-            .insert(id.clone(), Slot::new(draft.server_id.clone(), dir, entry, now));
+            .insert(id.clone(), Slot::new(draft.server_id.clone(), dir, entry, now, None));
         self.task_view(&id).await
     }
 
@@ -757,7 +960,7 @@ impl<H: AutomationHost> AutomationService for CoreAutomationService<H> {
     async fn run_now(&self, task_id: &str) -> Result<RunNowOutcome, AutomationServiceError> {
         self.locate(task_id).await?;
         let outcome = self
-            .trigger(task_id, engine::manual_trigger(), true)
+            .trigger(task_id, engine::manual_trigger(), TriggerMode::Manual)
             .await?;
         Ok(match outcome {
             engine::Accepted::Queued => RunNowOutcome::Queued,

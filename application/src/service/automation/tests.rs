@@ -20,7 +20,7 @@ use sealantern_feature::config::SettingsManager;
 use sealantern_feature::config::instance::DocumentStore;
 use tokio::sync::broadcast;
 
-use super::engine::{Accepted, schedule_trigger};
+use super::engine::{Accepted, TriggerMode, schedule_trigger};
 use super::{AutomationHost, CoreAutomationService, HostError};
 use crate::port::{AutomationService, DequeueTarget, InstanceService};
 use crate::service::{
@@ -613,7 +613,7 @@ async fn automatic_triggers_while_running_are_skipped_and_noticed_once() {
     assert_eq!(
         fixture
             .service
-            .trigger(&task.id, schedule_trigger(), false)
+            .trigger(&task.id, schedule_trigger(), TriggerMode::Auto)
             .await
             .unwrap(),
         Accepted::Started
@@ -621,7 +621,7 @@ async fn automatic_triggers_while_running_are_skipped_and_noticed_once() {
     assert_eq!(
         fixture
             .service
-            .trigger(&task.id, schedule_trigger(), false)
+            .trigger(&task.id, schedule_trigger(), TriggerMode::Auto)
             .await
             .unwrap(),
         Accepted::Skipped
@@ -629,7 +629,7 @@ async fn automatic_triggers_while_running_are_skipped_and_noticed_once() {
     assert_eq!(
         fixture
             .service
-            .trigger(&task.id, schedule_trigger(), false)
+            .trigger(&task.id, schedule_trigger(), TriggerMode::Auto)
             .await
             .unwrap(),
         Accepted::Skipped
@@ -672,7 +672,7 @@ async fn queue_limit_and_rate_limit_apply_to_automatic_triggers() {
         results.push(
             fixture
                 .service
-                .trigger(&task.id, schedule_trigger(), false)
+                .trigger(&task.id, schedule_trigger(), TriggerMode::Auto)
                 .await
                 .unwrap(),
         );
@@ -705,7 +705,7 @@ async fn queue_limit_and_rate_limit_apply_to_automatic_triggers() {
     assert_eq!(
         fixture
             .service
-            .trigger(&task.id, schedule_trigger(), false)
+            .trigger(&task.id, schedule_trigger(), TriggerMode::Auto)
             .await
             .unwrap(),
         Accepted::Ignored
@@ -725,7 +725,7 @@ async fn rate_limit_skips_triggers_beyond_the_per_minute_limit() {
         assert_eq!(
             fixture
                 .service
-                .trigger(&task.id, schedule_trigger(), false)
+                .trigger(&task.id, schedule_trigger(), TriggerMode::Auto)
                 .await
                 .unwrap(),
             expected
@@ -755,7 +755,7 @@ async fn reaching_max_runs_disables_the_task() {
     for _ in 0..2 {
         fixture
             .service
-            .trigger(&task.id, schedule_trigger(), false)
+            .trigger(&task.id, schedule_trigger(), TriggerMode::Auto)
             .await
             .unwrap();
         fixture.settle(&task.id).await;
@@ -1105,7 +1105,7 @@ async fn variables_cannot_add_extra_commands() {
     );
     fixture
         .service
-        .trigger(&task.id, trigger, false)
+        .trigger(&task.id, trigger, TriggerMode::Auto)
         .await
         .unwrap();
     fixture.settle(&task.id).await;
@@ -1234,4 +1234,150 @@ async fn pattern_test_uses_the_server_log_format() {
             .unwrap_err(),
         AutomationServiceError::ServerNotFound
     );
+}
+
+// ---------------------------------------------------------------- 错过与补跑
+
+/// 每分钟一次的任务，假装软件上次检查到 `base` 后就没再运行，然后在 `now` 重新读入。
+async fn restart_after_gap(
+    fixture: &Fixture,
+    settings: AutomationSettings,
+) -> (String, chrono::DateTime<chrono::Utc>) {
+    let mut every_minute = draft(vec![command("a1", "say hi", WhenUnmet::Skip)]);
+    every_minute.trigger = AutomationTrigger::Schedule { cron_expression: "0 * * * * *".into() };
+    every_minute.settings = settings;
+    let task = fixture.service.create(every_minute).await.unwrap();
+    let now = chrono::Utc::now().timestamp();
+    let minute = chrono::DateTime::from_timestamp(now - now.rem_euclid(60), 0).unwrap();
+    let base = minute - chrono::Duration::minutes(20);
+    let database = sealantern_feature::server::open_instance_database(&fixture.dir)
+        .await
+        .unwrap();
+    sealantern_feature::server::automation::store::set_checked_until(&database, &task.id, base)
+        .await
+        .unwrap();
+    // 内存里的状态清掉，像软件重新启动一样从 sl.json 和数据库读入
+    fixture.service.runtime.lock().await.tasks.clear();
+    fixture.service.reload_all().await.unwrap();
+    (task.id, base)
+}
+
+#[tokio::test]
+async fn times_missed_while_not_running_become_one_record() {
+    let fixture = Fixture::new(false).await;
+    let (task_id, base) = restart_after_gap(&fixture, AutomationSettings::default()).await;
+    // base 之后第 1–10 分钟到期；第 10 分钟只晚了 30 秒，照常执行
+    let now = base + chrono::Duration::minutes(10) + chrono::Duration::seconds(30);
+    fixture.service.fire_due(now).await;
+    fixture.settle(&task_id).await;
+
+    let runs = fixture
+        .service
+        .task_runs(SERVER, &task_id, None, 10)
+        .await
+        .unwrap()
+        .runs;
+    assert_eq!(runs.len(), 2);
+    let missed = runs
+        .iter()
+        .find(|run| run.status == RunStatus::Missed)
+        .unwrap();
+    assert_eq!(missed.started_at, base + chrono::Duration::minutes(1));
+    assert_eq!(missed.finished_at, Some(base + chrono::Duration::minutes(9)));
+    assert_eq!(missed.missed.len(), 1);
+    assert_eq!((missed.missed[0].step_seconds, missed.missed[0].count), (60, 9));
+    let on_time = runs
+        .iter()
+        .find(|run| run.status != RunStatus::Missed)
+        .unwrap();
+    assert_eq!(on_time.trigger.scheduled_at, None);
+
+    // 处理到的时间点记下了，下次不会重复记
+    let database = sealantern_feature::server::open_instance_database(&fixture.dir)
+        .await
+        .unwrap();
+    assert_eq!(
+        sealantern_feature::server::automation::store::checked_until(&database, &task_id)
+            .await
+            .unwrap(),
+        Some(now)
+    );
+    // 错过不提醒，卡片上最近一次按执行的那次算
+    assert_ne!(
+        fixture
+            .service
+            .get(&task_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .last_run,
+        None
+    );
+}
+
+#[tokio::test]
+async fn catch_up_runs_the_most_recent_missed_times() {
+    let fixture = Fixture::new(false).await;
+    let settings = AutomationSettings {
+        catch_up: true,
+        catch_up_limit: 2,
+        when_running: WhenRunning::Queue,
+        ..AutomationSettings::default()
+    };
+    let (task_id, base) = restart_after_gap(&fixture, settings).await;
+    // 第 1–10 分钟晚了一分钟以上：补跑 9、10，其余记错过；第 11 分钟晚 30 秒，照常触发
+    let now = base + chrono::Duration::minutes(10) + chrono::Duration::seconds(90);
+    let mut notices = fixture.service.subscribe_notices();
+    fixture.service.fire_due(now).await;
+    fixture.settle(&task_id).await;
+
+    let runs = fixture
+        .service
+        .task_runs(SERVER, &task_id, None, 10)
+        .await
+        .unwrap()
+        .runs;
+    let mut planned: Vec<_> = runs
+        .iter()
+        .filter_map(|run| run.trigger.scheduled_at)
+        .collect();
+    planned.sort();
+    assert_eq!(
+        planned,
+        vec![base + chrono::Duration::minutes(9), base + chrono::Duration::minutes(10)]
+    );
+    let missed = runs
+        .iter()
+        .find(|run| run.status == RunStatus::Missed)
+        .unwrap();
+    assert_eq!(missed.missed[0].count, 8);
+    assert_eq!(missed.finished_at, Some(base + chrono::Duration::minutes(8)));
+    assert_eq!(runs.len(), 4);
+    assert!(runs.iter().all(|run| run.status != RunStatus::Queued));
+    let skips = fixture
+        .service
+        .skipped_triggers(SERVER, &task_id, None, 10)
+        .await
+        .unwrap()
+        .items;
+    assert!(skips.is_empty(), "{skips:?}");
+    assert!(notices.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn new_and_re_enabled_tasks_do_not_count_earlier_times_as_missed() {
+    let fixture = Fixture::new(false).await;
+    let mut every_minute = draft(vec![command("a1", "say hi", WhenUnmet::Skip)]);
+    every_minute.trigger = AutomationTrigger::Schedule { cron_expression: "0 * * * * *".into() };
+    every_minute.enabled = false;
+    let task = fixture.service.create(every_minute).await.unwrap();
+    fixture.service.set_enabled(&task.id, true).await.unwrap();
+    fixture.service.fire_due(chrono::Utc::now()).await;
+    let runs = fixture
+        .service
+        .task_runs(SERVER, &task.id, None, 10)
+        .await
+        .unwrap()
+        .runs;
+    assert!(runs.is_empty());
 }

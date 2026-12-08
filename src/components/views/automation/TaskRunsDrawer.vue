@@ -32,6 +32,7 @@ import {
   describeRun,
   fullTime,
 } from "./runText";
+import { missedCount, missedRangeText } from "./missedTimes";
 
 const props = defineProps<{
   task: AutomationTask | null;
@@ -237,6 +238,13 @@ const days = computed(() =>
   ),
 );
 const skippedDays = computed(() => groupByDay(skipped.value, (item) => item.at));
+
+/** 错过多次的那一行写起止和次数（只错过一次的照常写原因）。 */
+function missedMany(run: AutomationRun): number | null {
+  if (run.status !== "missed") return null;
+  const count = missedCount(run);
+  return count > 1 ? count : null;
+}
 </script>
 
 <template>
@@ -429,7 +437,17 @@ const skippedDays = computed(() => groupByDay(skipped.value, (item) => item.at))
                       :class="{ 'auto-spin': run.status === 'running' }"
                     />
                   </cmz-tooltip>
-                  <span class="auto-runs-detail">
+                  <span v-if="missedMany(run)" class="auto-runs-detail">
+                    <span class="auto-runs-detail-text"
+                      >{{ missedRangeText(run) }} {{ i18n.t("automation.status_missed")
+                      }}<span class="auto-row-count">{{
+                        i18n.t("automation.row_times", {
+                          n: missedMany(run)?.toLocaleString(i18n.getLocale()),
+                        })
+                      }}</span></span
+                    >
+                  </span>
+                  <span v-else class="auto-runs-detail">
                     <span class="auto-runs-detail-text">{{
                       describeRun(run, false) || i18n.t(`automation.status_${run.status}`)
                     }}</span>

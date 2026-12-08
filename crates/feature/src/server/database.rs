@@ -30,7 +30,11 @@ pub const INSTANCE_DATABASE_FILE: &str = "sea_lantern_logs.sqlite";
 /// 实例数据库的表结构，按版本号依次执行。
 ///
 /// 已发布的条目不能再改（文件里记了校验和），表结构变化只能追加新版本。
-const MIGRATIONS: &[Migration] = &[log::MIGRATION, automation::store::MIGRATION];
+const MIGRATIONS: &[Migration] = &[
+    log::MIGRATION,
+    automation::store::MIGRATION,
+    automation::store::MIGRATION_MISSED,
+];
 
 /// 共享的实例数据库句柄，克隆开销很小。
 #[derive(Clone)]

@@ -1,0 +1,58 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { missedByDay, missedCount } from "../src/components/views/automation/missedDays.ts";
+
+// 本机时间构造，和时区无关
+const local = (day, hour, minute) => new Date(2026, 11, day, hour, minute);
+
+/** 12-01 10:00 起每分钟一次，共 10,078 次（到 12-08 09:57）。 */
+const week = {
+  status: "missed",
+  started_at: local(1, 10, 0).toISOString(),
+  finished_at: local(8, 9, 57).toISOString(),
+  missed: [{ start: local(1, 10, 0).toISOString(), step_seconds: 60, count: 10_078 }],
+};
+
+test("a missed week is split into one piece per day", () => {
+  const days = missedByDay(week, local(1, 0, 0), local(9, 0, 0));
+  assert.deepEqual(
+    days.map((day) => day.count),
+    [840, 1440, 1440, 1440, 1440, 1440, 1440, 598],
+  );
+  assert.equal(missedCount(week), 10_078);
+  assert.deepEqual(days[0].first, local(1, 10, 0));
+  assert.deepEqual(days[0].last, local(1, 23, 59));
+  assert.deepEqual(days[7].first, local(8, 0, 0));
+  assert.deepEqual(days[7].last, local(8, 9, 57));
+});
+
+test("only the part inside the range is counted", () => {
+  const days = missedByDay(week, local(3, 12, 0), local(3, 13, 0));
+  assert.equal(days.length, 1);
+  assert.equal(days[0].count, 60);
+  assert.deepEqual(days[0].first, local(3, 12, 0));
+  assert.deepEqual(days[0].last, local(3, 12, 59));
+});
+
+test("segments on the same day are combined", () => {
+  const run = {
+    status: "missed",
+    started_at: local(2, 9, 0).toISOString(),
+    finished_at: local(2, 17, 2).toISOString(),
+    missed: [
+      { start: local(2, 9, 0).toISOString(), step_seconds: 60, count: 3 },
+      { start: local(2, 17, 0).toISOString(), step_seconds: 60, count: 3 },
+    ],
+  };
+  const days = missedByDay(run, local(1, 0, 0), local(9, 0, 0));
+  assert.equal(days.length, 1);
+  assert.equal(days[0].count, 6);
+  assert.deepEqual(days[0].last, local(2, 17, 2));
+});
+
+test("a single missed time without segments still counts once", () => {
+  const run = { status: "missed", started_at: local(4, 4, 0).toISOString(), finished_at: null };
+  assert.equal(missedCount(run), 1);
+  assert.equal(missedByDay(run, local(4, 0, 0), local(5, 0, 0))[0].count, 1);
+});
