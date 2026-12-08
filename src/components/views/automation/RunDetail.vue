@@ -3,9 +3,10 @@
  * 一条记录的完整详情：概要、触发变量、错误或原因、步骤轨迹和记录的控制台输出。抽屉里用。
  * 记录可以是一次执行，也可以是一次没执行的触发（只有概要、变量和原因）。
  * 错过的记录是一段时间里错过的所有时间点，按时间段列出。
+ * 日程里计划中的一次只有概要和到时要执行的步骤。
  */
 import { computed } from "vue";
-import { CircleAlert, CircleCheck, Loader, SkipForward } from "lucide-vue-next";
+import { CircleAlert, CircleCheck, CircleDashed, Loader, SkipForward } from "lucide-vue-next";
 import { i18n } from "@language";
 import type { RunStep } from "@api/automation";
 import { eventLabel } from "./automationText";
@@ -13,8 +14,10 @@ import {
   actionLabel,
   errorText,
   fullTime,
+  isPlanned,
   isSkip,
   messageText,
+  plannedSteps,
   stepPathText,
   type RunRecord,
 } from "./runText";
@@ -22,9 +25,15 @@ import { MISSED_SEGMENTS_SHOWN, missedCount, missedSegments, segmentText } from 
 
 const props = defineProps<{ record: RunRecord | null }>();
 
-/** 执行记录；没执行的触发时为 null。 */
-const run = computed(() => (props.record && !isSkip(props.record) ? props.record : null));
+/** 执行记录；没执行的触发、计划中的为 null。 */
+const run = computed(() =>
+  props.record && !isSkip(props.record) && !isPlanned(props.record) ? props.record : null,
+);
 const skip = computed(() => (props.record && isSkip(props.record) ? props.record : null));
+const planned = computed(() => (props.record && isPlanned(props.record) ? props.record : null));
+
+/** 计划中的那次到时要执行的动作。 */
+const steps = computed(() => (planned.value ? plannedSteps(planned.value.actions) : []));
 
 const STEP_ICONS = {
   succeeded: CircleCheck,
@@ -54,6 +63,15 @@ function duration(ms: number): string {
 const summary = computed(() => {
   const record = props.record;
   if (!record) return [];
+  if (isPlanned(record)) {
+    return [
+      {
+        label: i18n.t("automation.run_detail_trigger"),
+        value: i18n.t("automation.trigger_schedule"),
+      },
+      { label: i18n.t("automation.run_detail_planned_at"), value: fullTime(record.at) },
+    ];
+  }
   const trigger =
     record.trigger.kind === "event" && record.trigger.event
       ? eventLabel(record.trigger.event)
@@ -121,7 +139,9 @@ const summary = computed(() => {
   return rows;
 });
 
-const variables = computed(() => Object.entries(props.record?.trigger.variables ?? {}));
+const variables = computed(() =>
+  Object.entries((run.value ?? skip.value)?.trigger.variables ?? {}),
+);
 
 /** 错过多次时按时间段列出，段太多时只列前几段。 */
 const missedTimes = computed(() => {
@@ -250,6 +270,24 @@ function stepIcon(step: RunStep) {
             <p v-if="step.message" class="auto-run-drawer-step-message">
               {{ messageText(step.message) }}
             </p>
+          </div>
+        </li>
+      </ol>
+    </section>
+
+    <section v-if="planned" class="auto-run-drawer-section">
+      <h4 class="auto-run-drawer-heading">{{ i18n.t("automation.run_detail_steps") }}</h4>
+      <p v-if="steps.length === 0" class="auto-hint">
+        {{ i18n.t("automation.run_detail_no_steps") }}
+      </p>
+      <ol v-else class="auto-run-drawer-steps">
+        <li v-for="(step, index) in steps" :key="index" class="auto-run-drawer-step is-planned">
+          <CircleDashed :size="15" class="auto-run-drawer-step-icon" />
+          <div class="auto-run-drawer-step-main">
+            <div class="auto-run-drawer-step-line">
+              <span class="auto-run-drawer-step-path">{{ stepPathText(step.path) }}</span>
+              <span class="auto-run-drawer-step-label">{{ actionLabel(step.action) }}</span>
+            </div>
           </div>
         </li>
       </ol>

@@ -81,15 +81,63 @@ export const RUN_STATUS_ICONS: Record<EntryStatus, Component> = {
   skipped: CircleSlash2,
 };
 
-/** 一条记录：一次执行，或一次触发了但没执行。详情抽屉、日程和记录列表都按记录处理。 */
-export type RunRecord = AutomationRun | SkippedTrigger;
+/**
+ * 日程里还没到时间的一次定时执行。按任务现在的设置推算，库里没有这条记录；
+ * 详情里列出到时会执行的动作。
+ */
+export interface PlannedRun {
+  planned: true;
+  /** 任务编号加时间，日程里用来标出正在看的那一条。 */
+  id: string;
+  task_id: string;
+  task_name: string;
+  at: string;
+  actions: AutomationAction[];
+}
+
+/**
+ * 一条记录：一次执行、一次触发了但没执行，或日程里计划中的一次。
+ * 详情抽屉、日程和记录列表都按记录处理。
+ */
+export type RunRecord = AutomationRun | SkippedTrigger | PlannedRun;
 
 export function isSkip(record: RunRecord): record is SkippedTrigger {
   return "reason" in record;
 }
 
+export function isPlanned(record: RunRecord): record is PlannedRun {
+  return "planned" in record;
+}
+
+/** 计划中的那次要执行的动作，按执行顺序展开监听的两个分支，带上步骤位置。 */
+export function plannedSteps(
+  actions: AutomationAction[],
+  path: StepPathPart[] = [],
+): { path: StepPathPart[]; action: AutomationAction }[] {
+  return actions.flatMap((action, index) => {
+    const here = [...path, index + 1];
+    const step = { path: here, action };
+    if (action.kind !== "listen") return [step];
+    return [
+      step,
+      ...plannedSteps(action.on_match, [...here, "on_match"]),
+      ...plannedSteps(action.on_timeout, [...here, "on_timeout"]),
+    ];
+  });
+}
+
 /** 记录的时间和结果，详情抽屉标题、列表行共用。 */
 export function recordHead(record: RunRecord) {
+  if (isPlanned(record)) {
+    return {
+      at: record.at,
+      status: "planned" as EntryStatus,
+      tone: "is-muted",
+      label: i18n.t("automation.status_planned"),
+      taskName: record.task_name,
+      deleted: false,
+    };
+  }
   if (isSkip(record)) {
     return {
       at: record.at,
