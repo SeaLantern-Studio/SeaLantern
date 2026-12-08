@@ -162,6 +162,11 @@ const axumRouteMap: Record<string, AxumRoute> = {
     method: "GET",
     path: (a) => `/instances/${encodeURIComponent(String(a.server_id))}/automation-log-format`,
   },
+  test_automation_pattern: {
+    method: "POST",
+    path: (a) => `/instances/${encodeURIComponent(String(a.server_id))}/automation-pattern-test`,
+    body: (a) => ({ pattern: a.pattern, lines: a.lines }),
+  },
   settings_overview: { method: "GET", path: () => "/settings" },
   check_update: { method: "GET", path: () => "/update" },
   download_create: {

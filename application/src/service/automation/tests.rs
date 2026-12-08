@@ -1207,3 +1207,31 @@ async fn log_format_is_calibrated_with_list_after_startup() {
     }
     assert_eq!(fixture.service.log_format(SERVER).await.unwrap().status, LogFormatStatus::Core);
 }
+
+#[tokio::test]
+async fn pattern_test_uses_the_server_log_format() {
+    let fixture = Fixture::new(false).await;
+    let result = fixture
+        .service
+        .test_pattern(
+            SERVER,
+            r"^(?<player>\w+) joined",
+            vec![
+                "[20:14:05 INFO]: Steve joined the game".into(),
+                "[20:14:05 INFO]: <Alex> Steve joined the game".into(),
+            ],
+        )
+        .await
+        .unwrap();
+    assert_eq!(result.error, None);
+    assert_eq!(result.lines[0].variables.as_ref().unwrap()["player"], "Steve");
+    assert_eq!(result.lines[1].variables, None);
+    assert_eq!(
+        fixture
+            .service
+            .test_pattern("missing", "x", Vec::new())
+            .await
+            .unwrap_err(),
+        AutomationServiceError::ServerNotFound
+    );
+}
