@@ -1401,6 +1401,11 @@ button.auto-subrow {
   color: var(--sl-primary);
 }
 
+/* 计划中：还没执行 */
+.auto-run-drawer-step.is-planned .auto-run-drawer-step-icon {
+  color: var(--sl-text-tertiary);
+}
+
 .auto-run-drawer-step-main {
   flex: 1;
   min-width: 0;
