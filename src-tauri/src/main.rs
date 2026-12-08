@@ -18,7 +18,7 @@ use adapter::tauri::commands::automation::{
     list_automation_active_runs, list_automation_runs, list_automation_skipped,
     list_automation_skipped_between, list_automation_task_runs, list_automation_tasks,
     mark_automation_skipped_seen, run_automation_task, set_automation_task_enabled,
-    update_automation_task,
+    test_automation_pattern, update_automation_task,
 };
 use adapter::tauri::commands::backup::{
     create_backup, delete_backup, get_backup_dir, get_backup_list, get_backup_settings,
@@ -275,6 +275,7 @@ fn main() {
             list_automation_skipped,
             list_automation_skipped_between,
             get_automation_log_format,
+            test_automation_pattern,
             //服务器类型目录契约命令
             catalog_details,
             catalog_server_types,
@@ -489,6 +490,7 @@ mod tests {
         "list_automation_skipped",
         "list_automation_skipped_between",
         "get_automation_log_format",
+        "test_automation_pattern",
         "get_default_run_path",
         "get_server_resource_usage",
         "get_system_snapshot",

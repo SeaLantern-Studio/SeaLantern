@@ -26,8 +26,8 @@ use chrono::{DateTime, Utc};
 use sealantern_contract::AutomationServiceError;
 use sealantern_contract::automation::{
     AutomationLogFormat, AutomationNotice, AutomationRun, AutomationRunPage, AutomationTask,
-    AutomationTaskDraft, AutomationTrigger, RunError, RunMessage, RunNowOutcome, RunStatus,
-    RunTrigger, RunningState, SkippedTrigger, SkippedTriggerPage,
+    AutomationTaskDraft, AutomationTrigger, PatternTest, RunError, RunMessage, RunNowOutcome,
+    RunStatus, RunTrigger, RunningState, SkippedTrigger, SkippedTriggerPage,
 };
 use sealantern_core::instance::InstanceId;
 use sealantern_feature::config::instance::{AutomationTaskEntry, DocumentStore};
@@ -966,6 +966,15 @@ impl<H: AutomationHost> AutomationService for CoreAutomationService<H> {
         server_id: &str,
     ) -> Result<AutomationLogFormat, AutomationServiceError> {
         self.log_format_view(server_id).await
+    }
+
+    async fn test_pattern(
+        &self,
+        server_id: &str,
+        pattern: &str,
+        lines: Vec<String>,
+    ) -> Result<PatternTest, AutomationServiceError> {
+        self.pattern_test(server_id, pattern, lines).await
     }
 }
 

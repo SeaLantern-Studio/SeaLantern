@@ -9,7 +9,7 @@ use serde::Deserialize;
 use sealantern_application::port::{AutomationService, DequeueTarget};
 use sealantern_contract::automation::{
     AutomationLogFormat, AutomationRun, AutomationRunPage, AutomationTask, AutomationTaskDraft,
-    RunNowOutcome, SkippedTrigger, SkippedTriggerPage,
+    PatternTest, RunNowOutcome, SkippedTrigger, SkippedTriggerPage,
 };
 
 use super::super::error::HttpError;
@@ -213,4 +213,25 @@ pub async fn automation_log_format(
     Path(server_id): Path<String>,
 ) -> Result<Json<AutomationLogFormat>> {
     Ok(Json(state.automation().log_format(&server_id).await?))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PatternTestRequest {
+    pub pattern: String,
+    #[serde(default)]
+    pub lines: Vec<String>,
+}
+
+/// `POST /api/instances/{server_id}/automation-pattern-test`
+pub async fn test_automation_pattern(
+    State(state): State<AppState>,
+    Path(server_id): Path<String>,
+    Json(request): Json<PatternTestRequest>,
+) -> Result<Json<PatternTest>> {
+    Ok(Json(
+        state
+            .automation()
+            .test_pattern(&server_id, &request.pattern, request.lines)
+            .await?,
+    ))
 }

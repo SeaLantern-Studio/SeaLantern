@@ -1905,35 +1905,234 @@ button.auto-subrow {
   color: var(--sl-primary);
 }
 
-.auto-pattern-test {
+/* 自定义规则的编辑和测试弹窗：上面规则，左边测试日志，右边匹配结果和常用写法 */
+.auto-pattern-dialog {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sl-space-md);
+  /* 撑满弹窗（弹窗高度跟着内容区），内容区太矮时弹窗内部滚动 */
+  height: 100%;
+  min-height: 360px;
+}
+
+.auto-pattern-dialog-rule {
   display: flex;
   flex-direction: column;
   gap: var(--sl-space-xs);
+}
+
+.auto-pattern-dialog-error {
+  margin: 0;
   padding: var(--sl-space-sm) var(--sl-space-md);
+  border-radius: var(--sl-radius-md);
+  background: color-mix(in srgb, var(--sl-error) 8%, transparent);
+  color: var(--sl-error);
+  font-family: var(--sl-font-mono);
+  font-size: var(--sl-font-size-xs);
+  white-space: pre-wrap;
+}
+
+.auto-pattern-dialog-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 300px;
+  gap: var(--sl-space-md);
+  flex: 1;
+  min-height: 0;
+}
+
+.auto-pattern-dialog-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sl-space-xs);
+  min-height: 0;
+  padding: var(--sl-space-sm) var(--sl-space-md);
+  border: 1px solid var(--sl-border-light);
   border-radius: var(--sl-radius-md);
   background: var(--sl-bg-secondary);
 }
 
-.auto-pattern-matches {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
+.auto-pattern-dialog-body > .auto-pattern-dialog-panel {
+  overflow: hidden;
 }
 
-.auto-pattern-matches li {
+.auto-pattern-dialog-panel h4 {
+  margin: 0;
+  font-size: var(--sl-font-size-sm);
+  font-weight: 600;
+  color: var(--sl-text-primary);
+}
+
+.auto-pattern-dialog-heading {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 4px var(--sl-space-sm);
+  justify-content: space-between;
+  gap: var(--sl-space-sm);
 }
 
-.auto-pattern-matches code {
-  font-family: var(--sl-font-mono);
+.auto-pattern-dialog-side {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sl-space-md);
+  min-height: 0;
+}
+
+/* 右边两块按内容高度排，放不下时各自缩小、在框内滚动（标题不动） */
+.auto-pattern-dialog-side-panel {
+  flex: 0 1 auto;
+  min-height: 96px;
+  overflow: hidden;
+}
+
+.auto-pattern-dialog-side-panel > .auto-pattern-dialog-matches,
+.auto-pattern-dialog-side-panel > .auto-pattern-dialog-reference {
+  min-height: 0;
+  overflow-y: auto;
+}
+
+/* 测试日志编辑器（CodeMirror）：一行一条，不折行，太长横向滚动 */
+.auto-pattern-dialog-editor {
+  /* 编辑器和行号的底色，必须不透明（行号列会盖在横向滚过的正文上） */
+  --auto-editor-bg: var(--sl-surface);
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+
+/* 高级材质下 --sl-surface 是半透明的，编辑器换成实底 */
+[data-acrylic="on"] .auto-pattern-dialog-editor {
+  --auto-editor-bg: #ffffff;
+}
+
+[data-theme="dark"][data-acrylic="on"] .auto-pattern-dialog-editor {
+  --auto-editor-bg: #1e2130;
+}
+
+.auto-pattern-dialog-editor .cm-line.is-matched {
+  background: color-mix(in srgb, var(--sl-primary) 5%, transparent);
+  color: var(--sl-text-primary);
+}
+
+/* 从匹配结果跳过来的行闪一下 */
+.auto-pattern-dialog-editor .cm-line.is-flash {
+  animation: auto-pattern-flash 1.2s ease-out;
+}
+
+@keyframes auto-pattern-flash {
+  0%,
+  40% {
+    background: color-mix(in srgb, var(--sl-primary) 22%, transparent);
+  }
+}
+
+.auto-pattern-dialog-number {
+  flex: none;
+  min-width: 2.5em;
+  padding-left: var(--sl-space-sm);
+  color: var(--sl-text-tertiary);
+  text-align: right;
+  user-select: none;
+}
+
+.auto-pattern-dialog-matches .auto-pattern-dialog-number {
+  min-width: 0;
+  padding-left: 0;
+  text-align: left;
+}
+
+.auto-pattern-dialog-editor .is-prefix {
+  color: var(--sl-text-tertiary);
+  opacity: 0.6;
+}
+
+.auto-pattern-dialog-editor .is-match {
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--sl-primary) 18%, transparent);
+}
+
+.auto-pattern-dialog-editor .is-group {
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--auto-group-color) 35%, transparent);
+  color: var(--sl-text-primary);
+}
+
+.auto-pattern-dialog .is-color-0 {
+  --auto-group-color: #22c55e;
+}
+
+.auto-pattern-dialog .is-color-1 {
+  --auto-group-color: #f59e0b;
+}
+
+.auto-pattern-dialog .is-color-2 {
+  --auto-group-color: #a855f7;
+}
+
+.auto-pattern-dialog .is-color-3 {
+  --auto-group-color: #ec4899;
+}
+
+.auto-pattern-dialog-matches {
+  display: flex;
+  flex-direction: column;
+  /* 行与行紧挨着；左右负边距让文字和标题对齐，悬停底色仍有留白 */
+  margin: 0 -6px;
+  padding: 0;
+  list-style: none;
   font-size: var(--sl-font-size-xs);
-  color: var(--sl-success);
+}
+
+.auto-pattern-dialog-match {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 var(--sl-space-sm);
+  width: 100%;
+  margin: 0;
+  padding: 2px 6px;
+  border: none;
+  border-radius: var(--sl-radius-sm);
+  background: none;
+  font: inherit;
+  line-height: 1.5;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.15s ease;
+}
+
+.auto-pattern-dialog-match:hover,
+.auto-pattern-dialog-match:focus-visible {
+  background: color-mix(in srgb, var(--sl-primary) 8%, transparent);
+  outline: none;
+}
+
+.auto-pattern-dialog-var {
+  font-family: var(--sl-font-mono);
+  color: var(--sl-text-primary);
+  overflow-wrap: anywhere;
+}
+
+.auto-pattern-dialog-var code {
+  color: var(--sl-text-tertiary);
+}
+
+.auto-pattern-dialog-reference {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 4px var(--sl-space-sm);
+  margin: 0;
+  font-size: var(--sl-font-size-xs);
+}
+
+.auto-pattern-dialog-reference dt {
+  font-family: var(--sl-font-mono);
+  color: var(--sl-primary);
+}
+
+.auto-pattern-dialog-reference dd {
+  margin: 0;
+  color: var(--sl-text-secondary);
 }
 
 /* 动作：左边步骤列表，右边参数 */

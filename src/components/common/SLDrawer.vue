@@ -5,99 +5,28 @@
  * 遮罩和抽屉只盖住 `scope` 指定的区域（CSS 选择器或元素），区域外的界面照常可用；
  * 不指定时盖住整个窗口。点遮罩、按 Esc 或点关闭按钮都会关闭。
  *
- * 实现上挂到 body 并按区域的可见矩形 fixed 定位，所以区域本身滚动或裁剪都不影响。
+ * 定位见 useScopedLayer。
  */
-import { computed, nextTick, onUnmounted, ref, watch } from "vue";
 import { X } from "lucide-vue-next";
 import { i18n } from "@language";
+import { useScopedLayer, type LayerScope } from "@composables/useScopedLayer";
 
 const props = withDefaults(
   defineProps<{
     title?: string;
     width?: string;
-    scope?: string | HTMLElement | null;
+    scope?: LayerScope;
   }>(),
   { title: "", width: "460px", scope: null },
 );
 
 const open = defineModel<boolean>("open", { default: false });
 
-/** 遮罩层的位置和圆角，跟随区域。 */
-const rect = ref<{ top: number; left: number; width: number; height: number; radius: string }>();
-
-let scopeEl: HTMLElement | null = null;
-let observer: ResizeObserver | null = null;
-
-function resolveScope(): HTMLElement | null {
-  if (!props.scope) return null;
-  if (typeof props.scope === "string") return document.querySelector<HTMLElement>(props.scope);
-  return props.scope;
-}
-
-function measure() {
-  if (!scopeEl) {
-    rect.value = undefined;
-    return;
-  }
-  const box = scopeEl.getBoundingClientRect();
-  rect.value = {
-    top: box.top,
-    left: box.left,
-    width: box.width,
-    height: box.height,
-    radius: getComputedStyle(scopeEl).borderRadius,
-  };
-}
-
-const layerStyle = computed(() =>
-  rect.value
-    ? {
-        top: `${rect.value.top}px`,
-        left: `${rect.value.left}px`,
-        width: `${rect.value.width}px`,
-        height: `${rect.value.height}px`,
-        borderRadius: rect.value.radius,
-      }
-    : { inset: "0" },
-);
-
-function onKeydown(event: KeyboardEvent) {
-  if (event.key === "Escape") open.value = false;
-}
-
-function start() {
-  scopeEl = resolveScope();
-  measure();
-  if (scopeEl) {
-    observer = new ResizeObserver(measure);
-    observer.observe(scopeEl);
-  }
-  window.addEventListener("resize", measure);
-  document.addEventListener("keydown", onKeydown);
-}
-
-function stop() {
-  observer?.disconnect();
-  observer = null;
-  scopeEl = null;
-  window.removeEventListener("resize", measure);
-  document.removeEventListener("keydown", onKeydown);
-}
-
-watch(
+const { layerStyle } = useScopedLayer(
+  () => props.scope,
   open,
-  async (value) => {
-    if (value) {
-      await nextTick();
-      start();
-    } else {
-      stop();
-    }
-  },
-  { immediate: true },
+  () => (open.value = false),
 );
-
-onUnmounted(stop);
 </script>
 
 <template>
