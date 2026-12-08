@@ -4,6 +4,8 @@
 //! 便于宿主在 `invoke_handler` 中集中注册。
 
 mod auto_lightweight;
+pub mod automation_notice;
+pub mod automation_text;
 pub mod dialog;
 mod effects;
 pub mod lightweight;

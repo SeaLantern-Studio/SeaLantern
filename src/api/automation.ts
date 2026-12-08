@@ -5,7 +5,7 @@
  */
 
 import { invoke } from "@api/invoke";
-import { isBrowserEnv } from "@api/tauri";
+import { isBrowserEnv, tauriInvoke } from "@api/tauri";
 
 // ---------------------------------------------------------------------------
 // 触发方式
@@ -337,6 +337,19 @@ export const automationApi = {
   onChanged(handler: (change: AutomationChanged) => void): () => void {
     return subscribe("automation-changed", handler);
   },
+  /** 订阅“桌面通知”动作在软件前台时改发的页面提示。 */
+  onMessage(handler: (message: AutomationMessage) => void): () => void {
+    return subscribe("automation-message", handler);
+  },
+  /** 订阅“点开了系统通知”：收到后用 takeOpenTarget 取要打开的记录。 */
+  onOpenRequest(handler: () => void): () => void {
+    return subscribe("automation-open", handler);
+  },
+  /** 取走点开系统通知要打开的记录（只有桌面端有系统通知）。 */
+  async takeOpenTarget(): Promise<AutomationOpenTarget | null> {
+    if (isBrowserEnv()) return null;
+    return tauriInvoke<AutomationOpenTarget | null>("take_automation_open_target");
+  },
   /** 正在执行和排队中的执行，按执行顺序。 */
   activeRuns(taskId: string): Promise<AutomationRun[]> {
     return invoke("list_automation_active_runs", { id: taskId });
@@ -408,6 +421,8 @@ export type AutomationNotice =
       /** 这次执行的开始时间，点开提醒时用它定位到这次执行。 */
       run_started_at: string;
       error: RunError;
+      /** 任务设成了系统通知（软件不在前台时后端已经发了系统通知，不会推到这里）。 */
+      system: boolean;
     }
   | {
       kind: "skipped";
@@ -415,7 +430,29 @@ export type AutomationNotice =
       task_id: string;
       task_name: string;
       skip: SkippedTrigger;
+      system: boolean;
     };
+
+/** “桌面通知”动作发出的通知，标题和内容里的变量已经填好。点开打开发出它的那次执行。 */
+export interface AutomationMessage {
+  server_id: string;
+  task_id: string;
+  task_name: string;
+  run_id: string;
+  run_started_at: string;
+  title: string;
+  body: string;
+}
+
+/** 点开提醒或通知后要打开的记录：执行记录（runs）或未执行（skipped）里的某一条。 */
+export interface AutomationOpenTarget {
+  server_id: string;
+  task_id: string;
+  view: "runs" | "skipped";
+  at: string;
+  run_id?: string;
+  skip_id?: string;
+}
 
 export interface AutomationRunPage {
   runs: AutomationRun[];

@@ -204,6 +204,7 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_http::init())
         .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_notification::init())
         .plugin(
             tauri_plugin_window_state::Builder::new()
                 .with_state_flags(window_state_flags())
@@ -276,6 +277,7 @@ fn main() {
             list_automation_skipped_between,
             get_automation_log_format,
             test_automation_pattern,
+            desktop::automation_notice::take_automation_open_target,
             //服务器类型目录契约命令
             catalog_details,
             catalog_server_types,
@@ -436,6 +438,8 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         return Err(error);
     }
 
+    // 先接收通知的点击，再开始转发提醒：之前发出的通知点了不会报告
+    desktop::automation_notice::setup(&app_handle);
     adapter::tauri::events::automation::forward(app_handle.clone(), &services);
     app.manage(services);
 
