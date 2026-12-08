@@ -1,19 +1,78 @@
 //! 自动任务事件转发：把提醒和状态变化推给前端。
 //!
-//! - `automation-notice`：执行失败、没执行（[`AutomationNotice`]）；
+//! - `automation-notice`：执行失败、没执行（[`AutomationNotice`]），前端弹页面提示。
+//!   任务设成系统通知、软件又不在前台时改发系统通知（[`crate::desktop::automation_notice`]）；
 //! - `automation-changed`：某个任务的进度、状态有变化，前端据此刷新。
 
+use sealantern_application::port::{InstanceService, SettingsService};
 use sealantern_application::services::AppServices;
+use sealantern_contract::automation::AutomationNotice;
+use sealantern_core::instance::InstanceId;
 use tauri::{AppHandle, Emitter};
 use tokio::sync::broadcast::{Receiver, error::RecvError};
+
+use crate::desktop::automation_notice::{self, OpenTarget};
+use crate::desktop::automation_text::Texts;
 
 const TARGET: &str = "sealantern.tauri.automation";
 
 /// 启动两个转发任务；它们随应用进程结束。
 pub fn forward(app: AppHandle, services: &AppServices) {
     let automation = services.automation();
-    spawn_forwarder(app.clone(), "automation-notice", automation.subscribe_notices());
+    automation.set_desktop_notifier(automation_notice::TauriNotifier::new(app.clone()));
+    spawn_notice_forwarder(app.clone(), services.clone(), automation.subscribe_notices());
     spawn_forwarder(app, "automation-changed", automation.subscribe_changes());
+}
+
+fn spawn_notice_forwarder(
+    app: AppHandle,
+    services: AppServices,
+    mut receiver: Receiver<AutomationNotice>,
+) {
+    tauri::async_runtime::spawn(async move {
+        loop {
+            match receiver.recv().await {
+                Ok(notice) => {
+                    if notice.wants_system() && !automation_notice::is_foreground(&app) {
+                        show_system_notice(&app, &services, &notice).await;
+                    } else if let Err(error) = app.emit("automation-notice", &notice) {
+                        tracing::warn!(target: TARGET, error = %error, "failed to emit automation notice");
+                    }
+                }
+                Err(RecvError::Lagged(skipped)) => {
+                    tracing::warn!(target: TARGET, skipped, "automation notice forwarder lagged");
+                }
+                Err(RecvError::Closed) => break,
+            }
+        }
+    });
+}
+
+/// 按软件当前的语言拼好文字，发系统通知。
+async fn show_system_notice(app: &AppHandle, services: &AppServices, notice: &AutomationNotice) {
+    let server_id = match notice {
+        AutomationNotice::Failed { server_id, .. }
+        | AutomationNotice::Skipped { server_id, .. } => server_id,
+    };
+    let server_name = match InstanceId::new(server_id) {
+        Ok(id) => services
+            .instance()
+            .find(&id)
+            .await
+            .ok()
+            .flatten()
+            .map(|instance| instance.name),
+        Err(_) => None,
+    }
+    .unwrap_or_else(|| server_id.clone());
+    let language = services
+        .settings()
+        .get()
+        .await
+        .map(|settings| settings.language)
+        .unwrap_or_default();
+    let (title, body) = Texts::new(&language).notice(notice, &server_name);
+    automation_notice::show(app, &title, &body, &OpenTarget::for_notice(notice));
 }
 
 fn spawn_forwarder<T>(app: AppHandle, event: &'static str, mut receiver: Receiver<T>)

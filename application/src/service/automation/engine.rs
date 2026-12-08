@@ -4,13 +4,13 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, SubsecRound, Utc};
 use sealantern_contract::AutomationServiceError;
 use sealantern_contract::automation::{
-    AutomationAction, AutomationEventKind, AutomationNotice, AutomationRun, BackupWhenRunning,
-    EventMatcher, FailureNotice, ListenBranch, RunError, RunMessage, RunStatus, RunStep,
-    RunTrigger, RunTriggerKind, RunningState, SkipReason, SkippedTrigger, StepPathPart, StepStatus,
-    WhenRunning, WhenUnmet,
+    AutomationAction, AutomationEventKind, AutomationMessage, AutomationNotice, AutomationRun,
+    BackupWhenRunning, EventMatcher, FailureNotice, ListenBranch, RunError, RunMessage, RunStatus,
+    RunStep, RunTrigger, RunTriggerKind, RunningState, SkipNotice, SkipReason, SkippedTrigger,
+    StepPathPart, StepStatus, WhenRunning, WhenUnmet,
 };
 use sealantern_contract::backup::BackupContentType;
 use sealantern_feature::server::InstanceDatabase;
@@ -61,6 +61,12 @@ pub(super) fn event_trigger(event: AutomationEventKind, variables: EventVariable
         variables,
         scheduled_at: None,
     }
+}
+
+/// 记进执行记录的时间。截到毫秒，和数据库里存的一致：页面按开始时间找某一次执行
+/// （点开提醒、通知时），内存里的和库里读出来的要一模一样。
+pub(super) fn record_time() -> DateTime<Utc> {
+    Utc::now().trunc_subsecs(3)
 }
 
 /// 触发的结果。
@@ -236,7 +242,7 @@ impl<H: AutomationHost> CoreAutomationService<H> {
     ) -> Result<Accepted, AutomationServiceError> {
         let manual = mode == TriggerMode::Manual;
         let auto = mode == TriggerMode::Auto;
-        let now = Utc::now();
+        let now = record_time();
         let (decision, server_id, dir, run, max_runs) = {
             let mut runtime = self.runtime.lock().await;
             let slot = runtime
@@ -361,12 +367,14 @@ impl<H: AutomationHost> CoreAutomationService<H> {
         limit: Option<u32>,
         now: DateTime<Utc>,
     ) -> Result<(), AutomationServiceError> {
-        let task_name = {
+        let (task_name, system) = {
             let runtime = self.runtime.lock().await;
             runtime
                 .tasks
                 .get(task_id)
-                .map(|slot| slot.entry.name.clone())
+                .map(|slot| {
+                    (slot.entry.name.clone(), slot.entry.settings.skip_notice == SkipNotice::System)
+                })
                 .unwrap_or_default()
         };
         let skip = SkippedTrigger {
@@ -394,6 +402,7 @@ impl<H: AutomationHost> CoreAutomationService<H> {
                 task_id: task_id.to_owned(),
                 task_name,
                 skip,
+                system,
             });
         }
         Ok(())
@@ -445,6 +454,8 @@ impl<H: AutomationHost> CoreAutomationService<H> {
             early: None,
             recording: None,
             task_name: run.task_name.clone(),
+            run_id: run.id.clone(),
+            run_started_at: run.started_at,
         };
         context.save(&mut run).await;
         let variables = run.trigger.variables.clone();
@@ -454,7 +465,7 @@ impl<H: AutomationHost> CoreAutomationService<H> {
             run.recordings.push(recording.finish().await);
         }
 
-        let now = Utc::now();
+        let now = record_time();
         run.finished_at = Some(now);
         (run.status, run.error) = match flow {
             Flow::Continue | Flow::End { success: true, .. } if context.skipped_any => {
@@ -478,7 +489,9 @@ impl<H: AutomationHost> CoreAutomationService<H> {
             tracing::warn!(target: TARGET, task_id, error = %error, "failed to trim runs");
         }
         if is_failure(run.status) && settings.failure_notice != FailureNotice::Off {
-            self.notice_failure(&task_id, &server_id, &run).await;
+            let system = settings.failure_notice == FailureNotice::System;
+            self.notice_failure(&task_id, &server_id, &run, system)
+                .await;
         }
 
         // 接着开始排队的下一次
@@ -492,7 +505,7 @@ impl<H: AutomationHost> CoreAutomationService<H> {
                     return None;
                 };
                 next.status = RunStatus::Running;
-                next.started_at = Utc::now();
+                next.started_at = record_time();
                 let (cancel, receiver) = watch::channel(false);
                 slot.active = Some(Active { progress, run: next.clone(), cancel });
                 Some((next, receiver))
@@ -505,7 +518,13 @@ impl<H: AutomationHost> CoreAutomationService<H> {
     }
 
     /// 同一任务 1 分钟内只提醒第一次失败。
-    async fn notice_failure(&self, task_id: &str, server_id: &str, run: &AutomationRun) {
+    async fn notice_failure(
+        &self,
+        task_id: &str,
+        server_id: &str,
+        run: &AutomationRun,
+        system: bool,
+    ) {
         let now = Utc::now();
         {
             let mut runtime = self.runtime.lock().await;
@@ -530,6 +549,7 @@ impl<H: AutomationHost> CoreAutomationService<H> {
                 step: None,
                 message: RunMessage::new("unknown"),
             }),
+            system,
         });
     }
 }
@@ -548,6 +568,9 @@ struct Execution<'a, H: AutomationHost> {
     recording: Option<Recording>,
     /// 控制台说明行里显示的任务名。
     task_name: String,
+    /// 这次执行的编号和开始时间，桌面通知点开时用来打开这次执行。
+    run_id: String,
+    run_started_at: DateTime<Utc>,
 }
 
 impl<H: AutomationHost> Execution<'_, H> {
@@ -630,7 +653,7 @@ impl<H: AutomationHost> Execution<'_, H> {
                     path: path.clone(),
                     action: action.snapshot(),
                     status: StepStatus::Running,
-                    at: Utc::now(),
+                    at: record_time(),
                     message: None,
                 });
                 let step_index = run.steps.len() - 1;
@@ -917,9 +940,25 @@ impl<H: AutomationHost> Execution<'_, H> {
                 self.note(format!("结束任务，记为{outcome}")).await;
                 StepResult::End(*success)
             }
-            // 通知在第三步接入，先跳过并注明
-            AutomationAction::Notify { .. } => {
-                StepResult::Skipped(RunMessage::new("action_not_ready"))
+            AutomationAction::Notify { title, message, .. } => {
+                let Some(notifier) = self.service.notifier.get() else {
+                    self.note("桌面通知：没有桌面环境，跳过").await;
+                    return StepResult::Skipped(RunMessage::new("no_desktop"));
+                };
+                // 和发送命令一样填变量：变量里的换行等控制字符会被去掉
+                let title = events::substitute(title.trim(), variables);
+                let body = events::substitute(message.trim(), variables);
+                self.note(format!("桌面通知：{title}")).await;
+                notifier.notify(AutomationMessage {
+                    server_id: self.server_id.to_owned(),
+                    task_id: self.task_id.to_owned(),
+                    task_name: self.task_name.clone(),
+                    run_id: self.run_id.clone(),
+                    run_started_at: self.run_started_at,
+                    title,
+                    body,
+                });
+                StepResult::Done(None)
             }
             // 在 run_list 里处理
             AutomationAction::RecordStart { .. } | AutomationAction::RecordStop { .. } => {

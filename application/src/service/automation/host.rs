@@ -27,6 +27,12 @@ impl<E: std::fmt::Display> From<E> for HostError {
     }
 }
 
+/// 桌面通知（“桌面通知”动作）。只有桌面端软件提供：软件在前台时改成页面提示，
+/// 不在前台时发系统通知，点开打开发出它的那次执行。独立服务端没有桌面，不提供。
+pub trait DesktopNotifier: Send + Sync + 'static {
+    fn notify(&self, message: sealantern_contract::automation::AutomationMessage);
+}
+
 /// 自动任务需要的服务器能力。
 #[async_trait]
 pub trait AutomationHost: Send + Sync + 'static {

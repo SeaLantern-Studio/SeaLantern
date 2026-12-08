@@ -579,7 +579,10 @@ pub enum RunNowOutcome {
     Queued,
 }
 
-/// 执行失败或没执行时发给前端的提醒。
+/// 执行失败或没执行时的提醒。
+///
+/// `system` 为任务设置成了系统通知：桌面端软件不在前台时发系统通知，在前台时和其他
+/// 提醒一样改成页面提示。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AutomationNotice {
@@ -590,13 +593,37 @@ pub enum AutomationNotice {
         run_id: String,
         run_started_at: DateTime<Utc>,
         error: RunError,
+        system: bool,
     },
     Skipped {
         server_id: String,
         task_id: String,
         task_name: String,
         skip: SkippedTrigger,
+        system: bool,
     },
+}
+
+impl AutomationNotice {
+    /// 任务设置成了系统通知。
+    pub fn wants_system(&self) -> bool {
+        match self {
+            Self::Failed { system, .. } | Self::Skipped { system, .. } => *system,
+        }
+    }
+}
+
+/// “桌面通知”动作要发出的一条通知，标题和内容里的变量已经填好。
+/// 点开时打开发出它的那次执行。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AutomationMessage {
+    pub server_id: String,
+    pub task_id: String,
+    pub task_name: String,
+    pub run_id: String,
+    pub run_started_at: DateTime<Utc>,
+    pub title: String,
+    pub body: String,
 }
 
 #[cfg(test)]

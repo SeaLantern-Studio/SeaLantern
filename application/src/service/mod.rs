@@ -32,7 +32,8 @@ mod update;
 mod update_install;
 
 pub use automation::{
-    AutomationChanged, AutomationHost, CoreAutomationService, HostError, ServerHost,
+    AutomationChanged, AutomationHost, CoreAutomationService, DesktopNotifier, HostError,
+    ServerHost,
 };
 pub use backup::CoreBackupService;
 pub use catalog::CoreServerCatalogService;
