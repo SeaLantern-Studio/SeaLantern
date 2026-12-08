@@ -1381,3 +1381,87 @@ async fn new_and_re_enabled_tasks_do_not_count_earlier_times_as_missed() {
         .runs;
     assert!(runs.is_empty());
 }
+
+// ---------------------------------------------------------------- 桌面通知动作
+
+#[derive(Default)]
+struct FakeNotifier {
+    sent: std::sync::Mutex<Vec<sealantern_contract::automation::AutomationMessage>>,
+}
+
+impl super::DesktopNotifier for FakeNotifier {
+    fn notify(&self, message: sealantern_contract::automation::AutomationMessage) {
+        self.sent.lock().unwrap().push(message);
+    }
+}
+
+fn notify(id: &str, title: &str, message: &str) -> AutomationAction {
+    AutomationAction::Notify {
+        id: id.into(),
+        title: title.into(),
+        message: message.into(),
+    }
+}
+
+#[tokio::test]
+async fn notify_action_fills_variables_and_points_at_the_run() {
+    let fixture = Fixture::new(false).await;
+    let notifier = Arc::new(FakeNotifier::default());
+    fixture.service.set_desktop_notifier(notifier.clone());
+    let mut welcome = draft(vec![notify("a1", "欢迎 {player}", "来自 {ip}\n{unknown}")]);
+    welcome.trigger = AutomationTrigger::Event(matcher(AutomationEventKind::PlayerLogin));
+    let task = fixture.service.create(welcome).await.unwrap();
+    let mut trigger = super::engine::event_trigger(
+        AutomationEventKind::PlayerLogin,
+        [
+            ("player".to_owned(), "Ste\nve".to_owned()),
+            ("ip".to_owned(), "1.2.3.4".to_owned()),
+        ]
+        .into(),
+    );
+    trigger.kind = RunTriggerKind::Event;
+    fixture
+        .service
+        .trigger(&task.id, trigger, TriggerMode::Auto)
+        .await
+        .unwrap();
+    fixture.settle(&task.id).await;
+
+    let run = fixture.only_run(&task.id).await;
+    assert_eq!(run.status, RunStatus::Succeeded);
+    let sent = notifier.sent.lock().unwrap().clone();
+    assert_eq!(sent.len(), 1);
+    // 变量里的换行去掉；正文自己的换行和不认识的变量原样保留
+    assert_eq!(sent[0].title, "欢迎 Steve");
+    assert_eq!(sent[0].body, "来自 1.2.3.4\n{unknown}");
+    assert_eq!(
+        (sent[0].run_id.as_str(), sent[0].run_started_at),
+        (run.id.as_str(), run.started_at)
+    );
+    assert!(
+        fixture
+            .host()
+            .notes
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|line| line.contains("桌面通知：欢迎 Steve"))
+    );
+}
+
+#[tokio::test]
+async fn notify_action_is_skipped_without_a_desktop() {
+    let fixture = Fixture::new(false).await;
+    let task = fixture
+        .service
+        .create(draft(vec![notify("a1", "提醒", ""), wait("a2", 1)]))
+        .await
+        .unwrap();
+    fixture.service.run_now(&task.id).await.unwrap();
+    fixture.settle(&task.id).await;
+    let run = fixture.only_run(&task.id).await;
+    assert_eq!(run.status, RunStatus::SucceededWithSkips);
+    assert_eq!(run.steps[0].status, StepStatus::Skipped);
+    assert_eq!(run.steps[0].message.as_ref().unwrap().code, "no_desktop");
+    assert_eq!(run.steps[1].status, StepStatus::Succeeded);
+}

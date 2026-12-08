@@ -41,7 +41,7 @@ use sealantern_feature::server::{
 };
 use tokio::sync::{Mutex, broadcast, watch};
 
-pub use host::{AutomationHost, HostError, ServerHost};
+pub use host::{AutomationHost, DesktopNotifier, HostError, ServerHost};
 
 use crate::port::{AutomationService, DequeueTarget, InstanceService};
 
@@ -190,6 +190,8 @@ pub struct CoreAutomationService<H: AutomationHost = ServerHost> {
     scheduler: Mutex<Option<SchedulerHandle>>,
     /// 每台服务器这次运行的日志格式。
     logs: std::sync::Mutex<HashMap<String, log_format::ServerLog>>,
+    /// 桌面通知；没有桌面（独立服务端）时为空，“桌面通知”动作跳过。
+    notifier: std::sync::OnceLock<Arc<dyn DesktopNotifier>>,
 }
 
 fn storage_error(error: impl std::fmt::Display) -> AutomationServiceError {
@@ -218,7 +220,15 @@ impl<H: AutomationHost> CoreAutomationService<H> {
             changes: broadcast::channel(256).0,
             scheduler: Mutex::new(None),
             logs: std::sync::Mutex::new(HashMap::new()),
+            notifier: std::sync::OnceLock::new(),
         })
+    }
+
+    /// 桌面端启动时接上桌面通知。只能接一次。
+    pub fn set_desktop_notifier(&self, notifier: Arc<dyn DesktopNotifier>) {
+        if self.notifier.set(notifier).is_err() {
+            tracing::warn!(target: TARGET, "desktop notifier already set");
+        }
     }
 
     /// 订阅执行失败、未执行的提醒。
