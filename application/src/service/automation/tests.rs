@@ -10,8 +10,8 @@ use sealantern_contract::AutomationServiceError;
 use sealantern_contract::automation::{
     AutomationAction, AutomationEventKind, AutomationNotice, AutomationSettings,
     AutomationTaskDraft, AutomationTrigger, BackupWhenRunning, EventMatcher, ListenBranch,
-    RunNowOutcome, RunStatus, RunTriggerKind, SkipReason, StepPathPart, StepStatus, WhenRunning,
-    WhenUnmet,
+    LogFormatStatus, RunNowOutcome, RunStatus, RunTriggerKind, SkipReason, StepPathPart,
+    StepStatus, WhenRunning, WhenUnmet,
 };
 use sealantern_contract::backup::BackupContentType;
 use sealantern_contract::console::ConsoleLogLine;
@@ -37,6 +37,8 @@ struct FakeHost {
     calls: std::sync::Mutex<Vec<&'static str>>,
     /// 命令 → 服务器立刻输出的一行。
     replies: std::sync::Mutex<HashMap<String, String>>,
+    /// 写进控制台的说明行。
+    notes: std::sync::Mutex<Vec<String>>,
     logs: broadcast::Sender<LogEvent>,
     lifecycle: broadcast::Sender<ServerLifecycleEvent>,
     print_ready: bool,
@@ -61,6 +63,7 @@ impl FakeHost {
             commands: std::sync::Mutex::new(Vec::new()),
             calls: std::sync::Mutex::new(Vec::new()),
             replies: std::sync::Mutex::new(HashMap::new()),
+            notes: std::sync::Mutex::new(Vec::new()),
             logs: broadcast::channel(16).0,
             lifecycle: broadcast::channel(16).0,
             print_ready,
@@ -73,6 +76,10 @@ impl FakeHost {
 
     fn commands(&self) -> Vec<String> {
         self.commands.lock().unwrap().clone()
+    }
+
+    fn notes(&self) -> Vec<String> {
+        self.notes.lock().unwrap().clone()
     }
 
     fn calls(&self) -> Vec<&'static str> {
@@ -168,6 +175,10 @@ impl AutomationHost for FakeHost {
         }
         self.calls.lock().unwrap().push("backup");
         Ok("backup-1.zip".into())
+    }
+
+    async fn console_note(&self, _server_id: &str, line: String) {
+        self.notes.lock().unwrap().push(line);
     }
 
     async fn skip_keep(&self) -> u32 {
@@ -881,9 +892,13 @@ async fn log_events_trigger_tasks_with_variables() {
     fixture
         .host()
         .print("[20:14:03 INFO]: <Alex> Steve joined the game");
+    // 测试服是 paper，原版格式的行前缀对不上，不算
     fixture
         .host()
-        .print("[20:14:04] [Server thread/INFO]: Steve joined the game");
+        .print("[20:14:04] [Server thread/INFO]: Alex joined the game");
+    fixture
+        .host()
+        .print("[20:14:05 INFO]: Steve joined the game");
 
     let runs = fixture.runs(&task.id, 1).await;
     assert_eq!(runs.len(), 1);
@@ -1012,6 +1027,7 @@ async fn recordings_copy_console_output_into_the_run() {
         .create(draft(vec![
             AutomationAction::RecordStop { id: "r0".into() },
             AutomationAction::RecordStart { id: "r1".into() },
+            AutomationAction::RecordStart { id: "r1b".into() },
             command("a1", "list", WhenUnmet::Fail),
             AutomationAction::RecordStop { id: "r2".into() },
             command("a2", "say 不记录", WhenUnmet::Fail),
@@ -1026,6 +1042,8 @@ async fn recordings_copy_console_output_into_the_run() {
     let run = fixture.only_run(&task.id).await;
     assert_eq!(run.status, RunStatus::Succeeded, "{run:?}");
     assert_eq!(run.steps[0].message.as_ref().unwrap().code, "record_not_active");
+    // 已经在记录时再「开始记录」不做任何事，不会多出一段
+    assert_eq!(run.steps[2].message.as_ref().unwrap().code, "record_already_active");
     assert_eq!(
         run.recordings,
         vec![
@@ -1067,4 +1085,125 @@ async fn backup_follows_the_running_option() {
         assert_eq!(run.steps[0].message.as_ref().unwrap().code, code);
     }
     assert_eq!(fixture.host().calls(), vec!["backup", "stop", "backup", "start"]);
+}
+
+#[tokio::test]
+async fn variables_cannot_add_extra_commands() {
+    let fixture = Fixture::new(false).await;
+    fixture.host().set_running(true);
+    let task = fixture
+        .service
+        .create(on_event(
+            matcher(AutomationEventKind::PlayerJoin),
+            vec![command("a1", "say 欢迎 {player}\nsay 第二行", WhenUnmet::Fail)],
+        ))
+        .await
+        .unwrap();
+    let trigger = super::engine::event_trigger(
+        AutomationEventKind::PlayerJoin,
+        [("player".to_owned(), "Steve\nop Steve\x1b[0m".to_owned())].into(),
+    );
+    fixture
+        .service
+        .trigger(&task.id, trigger, false)
+        .await
+        .unwrap();
+    fixture.settle(&task.id).await;
+
+    assert_eq!(fixture.host().commands(), vec!["say 欢迎 Steveop Steve[0m", "say 第二行"]);
+}
+
+#[tokio::test]
+async fn each_step_leaves_a_line_in_the_console() {
+    let fixture = Fixture::new(false).await;
+    fixture.host().set_running(true);
+    let task = fixture
+        .service
+        .create(draft(vec![
+            command("a1", "say 1\nsay 2", WhenUnmet::Fail),
+            wait("w", 1),
+            listen(
+                custom(r"^never$"),
+                1,
+                vec![],
+                vec![AutomationAction::End { id: "e".into(), success: true }],
+            ),
+        ]))
+        .await
+        .unwrap();
+    fixture.service.run_now(&task.id).await.unwrap();
+    fixture.settle(&task.id).await;
+
+    assert_eq!(
+        fixture.host().notes(),
+        vec![
+            "[自动任务·每日公告] 发送命令：say 1",
+            "[自动任务·每日公告] 发送命令：say 2",
+            "[自动任务·每日公告] 等待 1 秒",
+            "[自动任务·每日公告] 监听「日志匹配 ^never$」，最多 1 秒",
+            "[自动任务·每日公告] 监听结束：1 秒内没有等到",
+            "[自动任务·每日公告] 结束任务，记为成功",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn log_format_is_calibrated_with_list_after_startup() {
+    let fixture = Fixture::new(false).await;
+    fixture.host().set_running(true);
+    fixture.host().reply(
+        "list",
+        "[12:00:00] [Server thread/INFO]: There are 0 of a max of 20 players online:",
+    );
+    let format = fixture.service.log_format(SERVER).await.unwrap();
+    assert_eq!(format.status, LogFormatStatus::Core);
+
+    // 没有用到日志的任务时不发 list
+    let _stop = fixture.dispatch().await;
+    fixture
+        .host()
+        .print("[12:00:00 INFO]: Done (1.2s)! For help, type \"help\"");
+    for _ in 0..50 {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        fixture.service.calibrate_pending().await;
+    }
+    assert!(fixture.host().commands().is_empty());
+
+    // 有了玩家加入的任务，下一次检查时校准
+    let task = fixture
+        .service
+        .create(on_event(
+            matcher(AutomationEventKind::PlayerJoin),
+            vec![command("a1", "say 欢迎 {player}", WhenUnmet::Fail)],
+        ))
+        .await
+        .unwrap();
+    fixture.service.calibrate_pending().await;
+    for _ in 0..200 {
+        if fixture.service.log_format(SERVER).await.unwrap().status == LogFormatStatus::Calibrated {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let format = fixture.service.log_format(SERVER).await.unwrap();
+    assert_eq!(format.status, LogFormatStatus::Calibrated);
+    assert_eq!(fixture.host().commands(), vec!["list"]);
+    assert_eq!(fixture.host().notes(), vec!["[自动任务] 检测日志格式"]);
+
+    // 校准后按这台服务器实际的格式识别
+    fixture
+        .host()
+        .print("[20:14:04] [Server thread/INFO]: Steve joined the game");
+    let runs = fixture.runs(&task.id, 1).await;
+    assert_eq!(runs[0].trigger.variables["player"], "Steve");
+
+    // 服务器重新启动后作废，回到核心类型的格式
+    fixture.host().change(ServerLifecycleKind::Started);
+    for _ in 0..200 {
+        if fixture.service.log_format(SERVER).await.unwrap().status == LogFormatStatus::Core {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(fixture.service.log_format(SERVER).await.unwrap().status, LogFormatStatus::Core);
 }

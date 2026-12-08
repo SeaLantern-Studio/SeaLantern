@@ -29,13 +29,16 @@ use sealantern_core::process::{
     WindowsConsoleEncoding, build_command,
 };
 use sealantern_feature::java::detect_java_installations;
-use sealantern_feature::server::automation::event::log_body;
+use sealantern_feature::server::automation::event::generic_body;
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard, broadcast};
 
 use crate::error::ServerError;
 use crate::port::{InstanceService, ServerService, SettingsService};
 
-use super::{CoreInstanceService, CoreSettingsService, LogRecorder, subscribe_log_events};
+use super::{
+    CoreInstanceService, CoreSettingsService, LogRecorder, append_detached_system_log,
+    subscribe_log_events,
+};
 
 /// 优雅停止时等待进程退出的最长时长。
 const STOP_GRACEFUL_TIMEOUT: Duration = Duration::from_secs(10);
@@ -235,7 +238,7 @@ impl CoreServerService {
                     }
                     event = logs.recv() => match event {
                         Ok(event) if event.line.source == "server"
-                            && log_body(&event.line.line) == STOP_COMMAND_BODY =>
+                            && generic_body(&event.line.line) == STOP_COMMAND_BODY =>
                         {
                             let Some(service) = service.upgrade() else { break };
                             service.mark_stop_requested(&event.instance_id);
@@ -246,6 +249,29 @@ impl CoreServerService {
                 }
             }
         }));
+    }
+
+    /// 在这台服务器的控制台里写一行 Sea Lantern 来源的说明（自动任务每一步用）。
+    /// 服务器没在运行时直接写进日志库。
+    pub async fn append_console_note(&self, id: &InstanceId, line: String) {
+        let line = {
+            let Ok(processes) = self.processes_lock() else {
+                return;
+            };
+            match processes
+                .get(id.as_str())
+                .and_then(|managed| managed.recorder.as_ref())
+            {
+                Some(recorder) => {
+                    recorder.append_system_log(line);
+                    return;
+                }
+                None => line,
+            }
+        };
+        if let Ok(instance) = self.find_instance(id).await {
+            append_detached_system_log(id.as_str(), &instance.directory, line).await;
+        }
     }
 
     /// 移除所有已经退出的进程。

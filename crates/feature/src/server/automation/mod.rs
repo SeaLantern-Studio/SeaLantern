@@ -8,7 +8,7 @@ pub mod schedule;
 pub mod store;
 pub mod validate;
 
-pub use event::{CompiledMatcher, DetectedEvent, EventVariables, ParsedLine};
+pub use event::{CompiledMatcher, DetectedEvent, EventVariables, LogFormat, ParsedLine};
 pub use schedule::{INTERVAL_MAX_MINUTES, InvalidSchedule, Schedule};
 pub use store::TaskCounters;
 pub use validate::{DraftProblem, normalize_draft};
