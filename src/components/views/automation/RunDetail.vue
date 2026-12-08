@@ -2,6 +2,7 @@
 /**
  * 一条记录的完整详情：概要、触发变量、错误或原因、步骤轨迹和记录的控制台输出。抽屉里用。
  * 记录可以是一次执行，也可以是一次没执行的触发（只有概要、变量和原因）。
+ * 错过的记录是一段时间里错过的所有时间点，按时间段列出。
  */
 import { computed } from "vue";
 import { CircleAlert, CircleCheck, Loader, SkipForward } from "lucide-vue-next";
@@ -17,6 +18,7 @@ import {
   stepPathText,
   type RunRecord,
 } from "./runText";
+import { MISSED_SEGMENTS_SHOWN, missedCount, missedSegments, segmentText } from "./missedTimes";
 
 const props = defineProps<{ record: RunRecord | null }>();
 
@@ -63,30 +65,41 @@ const summary = computed(() => {
     ];
   }
   if (record.status === "missed") {
+    // 错过多次的，时间在下面按时间段列
+    if (missedCount(record) > 1) {
+      return [{ label: i18n.t("automation.run_detail_trigger"), value: trigger }];
+    }
     return [
       { label: i18n.t("automation.run_detail_trigger"), value: trigger },
       { label: i18n.t("automation.run_detail_planned_at"), value: fullTime(record.started_at) },
     ];
   }
+  // 补跑的触发时间是原定的那个时间点
+  const scheduledAt = record.trigger.scheduled_at;
   if (record.status === "queued") {
     return [
       { label: i18n.t("automation.run_detail_trigger"), value: trigger },
-      { label: i18n.t("automation.run_detail_triggered_at"), value: fullTime(record.started_at) },
+      {
+        label: i18n.t("automation.run_detail_triggered_at"),
+        value: fullTime(scheduledAt ?? record.started_at),
+      },
       { label: i18n.t("automation.run_detail_started"), value: i18n.t("automation.detail_queued") },
     ];
   }
   const rows = [{ label: i18n.t("automation.run_detail_trigger"), value: trigger }];
-  // 排过队的：分开写触发时间和真正开始的时间，再写排了多久
+  // 补跑或排过队的：分开写触发时间和真正开始的时间；排过队的再写排了多久
+  const triggeredAt = scheduledAt ?? record.queued_at;
+  if (triggeredAt) {
+    rows.push({
+      label: i18n.t("automation.run_detail_triggered_at"),
+      value: fullTime(triggeredAt),
+    });
+  }
   if (record.queued_at) {
-    rows.push(
-      { label: i18n.t("automation.run_detail_triggered_at"), value: fullTime(record.queued_at) },
-      {
-        label: i18n.t("automation.run_detail_queued_for"),
-        value: duration(
-          new Date(record.started_at).getTime() - new Date(record.queued_at).getTime(),
-        ),
-      },
-    );
+    rows.push({
+      label: i18n.t("automation.run_detail_queued_for"),
+      value: duration(new Date(record.started_at).getTime() - new Date(record.queued_at).getTime()),
+    });
   }
   rows.push({ label: i18n.t("automation.run_detail_started"), value: fullTime(record.started_at) });
   if (record.finished_at) {
@@ -109,6 +122,17 @@ const summary = computed(() => {
 });
 
 const variables = computed(() => Object.entries(props.record?.trigger.variables ?? {}));
+
+/** 错过多次时按时间段列出，段太多时只列前几段。 */
+const missedTimes = computed(() => {
+  const current = run.value;
+  if (!current || current.status !== "missed" || missedCount(current) <= 1) return null;
+  const segments = missedSegments(current);
+  return {
+    lines: segments.slice(0, MISSED_SEGMENTS_SHOWN).map(segmentText),
+    more: Math.max(0, segments.length - MISSED_SEGMENTS_SHOWN),
+  };
+});
 
 /** 失败的错误，或者错过、没执行的原因。原因用警告色，错误用红色。 */
 const problem = computed(() => {
@@ -184,6 +208,16 @@ function stepIcon(step: RunStep) {
         {{ problem.text }}
       </p>
       <p v-if="problem.hint" class="auto-hint">{{ problem.hint }}</p>
+    </section>
+
+    <section v-if="missedTimes" class="auto-run-drawer-section">
+      <h4 class="auto-run-drawer-heading">{{ i18n.t("automation.run_detail_missed_times") }}</h4>
+      <ul class="auto-run-drawer-missed">
+        <li v-for="(line, index) in missedTimes.lines" :key="index">{{ line }}</li>
+        <li v-if="missedTimes.more > 0" class="auto-hint">
+          {{ i18n.t("automation.missed_more", { n: missedTimes.more }) }}
+        </li>
+      </ul>
     </section>
 
     <section

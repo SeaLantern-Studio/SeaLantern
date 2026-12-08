@@ -212,6 +212,8 @@ export interface AutomationRun {
     event?: AutomationEventKind;
     /** 触发时带来的变量，例如 { player: "Steve" }。 */
     variables: Record<string, string>;
+    /** 补跑：原定的触发时间（错过的那个时间点）。 */
+    scheduled_at?: string;
   };
   /**
    * 排过队时是进入队列（触发）的时间，没排队为 null。
@@ -225,6 +227,18 @@ export interface AutomationRun {
   steps: RunStep[];
   /** 记录下来的控制台输出（按段）。 */
   recordings: string[][];
+  /**
+   * 状态为 missed 时：这一段错过的所有时间点，按等间隔分段、从早到晚。
+   * started_at、finished_at 是第一个和最后一个。
+   */
+  missed?: MissedSegment[];
+}
+
+/** 一段等间隔的错过时间点：从 start 起每隔 step_seconds 秒一次，共 count 次（只有一次时间隔为 0）。 */
+export interface MissedSegment {
+  start: string;
+  step_seconds: number;
+  count: number;
 }
 
 /** 任务的进度或状态变了，页面据此刷新。 */

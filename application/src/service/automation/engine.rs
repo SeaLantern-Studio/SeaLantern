@@ -59,6 +59,7 @@ pub(super) fn event_trigger(event: AutomationEventKind, variables: EventVariable
         kind: RunTriggerKind::Event,
         event: Some(event),
         variables,
+        scheduled_at: None,
     }
 }
 
@@ -77,6 +78,15 @@ pub(super) fn schedule_trigger() -> RunTrigger {
         kind: RunTriggerKind::Schedule,
         event: None,
         variables: BTreeMap::new(),
+        scheduled_at: None,
+    }
+}
+
+/// 补跑错过的时间点 `at`。
+pub(super) fn catch_up_trigger(at: DateTime<Utc>) -> RunTrigger {
+    RunTrigger {
+        scheduled_at: Some(at),
+        ..schedule_trigger()
     }
 }
 
@@ -85,7 +95,20 @@ pub(super) fn manual_trigger() -> RunTrigger {
         kind: RunTriggerKind::Manual,
         event: None,
         variables: BTreeMap::new(),
+        scheduled_at: None,
     }
+}
+
+/// 触发的来源，决定适用哪些规则。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum TriggerMode {
+    /// 定时、事件：受次数保护、运行中跳过或排队、排队上限，计入总执行次数。
+    Auto,
+    /// 补跑错过的定时：条数已由补跑设置限定，所以不受次数保护，正在执行时总是排队；
+    /// 计入总执行次数。
+    CatchUp,
+    /// 手动执行：不受次数保护，正在执行时总是排队，不计入总执行次数。
+    Manual,
 }
 
 enum Decision {
@@ -105,7 +128,7 @@ fn initial_progress(actions: &[AutomationAction], queued: usize) -> Option<Runni
     })
 }
 
-fn new_run(
+pub(super) fn new_run(
     task_id: &str,
     task_name: &str,
     trigger: RunTrigger,
@@ -129,6 +152,7 @@ fn new_run(
         error: None,
         steps: Vec::new(),
         recordings: Vec::new(),
+        missed: Vec::new(),
     }
 }
 
@@ -203,13 +227,15 @@ impl Recording {
 }
 
 impl<H: AutomationHost> CoreAutomationService<H> {
-    /// 触发一次。`manual` 为手动执行：不受次数保护，正在执行时总是排队，不计入总执行次数。
+    /// 触发一次，适用的规则见 [`TriggerMode`]。
     pub(super) async fn trigger(
         &self,
         task_id: &str,
         trigger: RunTrigger,
-        manual: bool,
+        mode: TriggerMode,
     ) -> Result<Accepted, AutomationServiceError> {
+        let manual = mode == TriggerMode::Manual;
+        let auto = mode == TriggerMode::Auto;
         let now = Utc::now();
         let (decision, server_id, dir, run, max_runs) = {
             let mut runtime = self.runtime.lock().await;
@@ -228,10 +254,10 @@ impl<H: AutomationHost> CoreAutomationService<H> {
                 {
                     slot.recent.pop_front();
                 }
-                if !manual && slot.recent.len() as u32 >= settings.rate_limit_per_minute {
+                if auto && slot.recent.len() as u32 >= settings.rate_limit_per_minute {
                     Decision::Skip(SkipReason::RateLimit, Some(settings.rate_limit_per_minute))
                 } else if slot.active.is_some() {
-                    if manual {
+                    if !auto {
                         Decision::Queue
                     } else {
                         match settings.when_running {
@@ -265,7 +291,7 @@ impl<H: AutomationHost> CoreAutomationService<H> {
                 }
                 _ => None,
             };
-            if !manual && matches!(decision, Decision::Start(_) | Decision::Queue) {
+            if auto && matches!(decision, Decision::Start(_) | Decision::Queue) {
                 slot.recent.push_back(now);
             }
             (decision, slot.server_id.clone(), slot.dir.clone(), run, settings.max_runs)
