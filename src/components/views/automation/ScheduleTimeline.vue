@@ -21,6 +21,7 @@ import {
   describeRun,
   describeSkip,
   type EntryStatus,
+  type PlannedRun,
   type RunRecord,
 } from "./runText";
 import { missedByDay } from "./missedTimes";
@@ -53,6 +54,7 @@ interface Entry {
   detail: string;
   run: AutomationRun | null;
   skip: SkippedTrigger | null;
+  planned: PlannedRun | null;
 }
 
 interface Row {
@@ -90,6 +92,7 @@ const entries = computed<Entry[]>(() => {
       detail: describeRun(run),
       run,
       skip: null,
+      planned: null,
     };
     if (run.status !== "missed") {
       return [{ ...common, key: run.id, at: new Date(run.started_at), until: null, count: 1 }];
@@ -115,6 +118,7 @@ const entries = computed<Entry[]>(() => {
       detail: describeSkip(skip),
       run: null,
       skip,
+      planned: null,
       until: null,
       count: 1,
     });
@@ -126,8 +130,9 @@ const entries = computed<Entry[]>(() => {
       if (!task.enabled || task.trigger.kind !== "schedule") continue;
       const form = parseExpression(task.trigger.cron_expression);
       for (const at of occurrencesBetween(form, futureFrom, props.to, 500)) {
+        const key = `${task.id}@${at.getTime()}`;
         list.push({
-          key: `${task.id}@${at.getTime()}`,
+          key,
           at,
           taskId: task.id,
           taskName: task.name,
@@ -136,6 +141,14 @@ const entries = computed<Entry[]>(() => {
           detail: "",
           run: null,
           skip: null,
+          planned: {
+            planned: true,
+            id: key,
+            task_id: task.id,
+            task_name: task.name,
+            at: at.toISOString(),
+            actions: task.actions,
+          },
           until: null,
           count: 1,
         });
@@ -226,7 +239,8 @@ const groups = computed<DayGroup[]>(() => {
 
   return [...byDay.entries()]
     .map(([key, dayEntries]) => {
-      // 同一天同一任务次数太多时，整天合并成一行
+      // 同一天同一任务次数太多时，整天合并成一行。已经发生的和计划中的分开合并，
+      // 不放进同一行：否则标着“成功”的行展开后里面却有“计划中”
       const rows: Row[] = [];
       const byTask = new Map<string, Entry[]>();
       for (const entry of dayEntries) {
@@ -235,12 +249,13 @@ const groups = computed<DayGroup[]>(() => {
           rows.push(makeRow(entry.key, [entry]));
           continue;
         }
-        byTask.set(entry.taskId, [...(byTask.get(entry.taskId) ?? []), entry]);
+        const group = `${entry.taskId}:${entry.status === "planned" ? "planned" : "past"}`;
+        byTask.set(group, [...(byTask.get(group) ?? []), entry]);
       }
       const rest: Entry[] = [];
-      for (const [taskId, taskEntries] of byTask) {
+      for (const [group, taskEntries] of byTask) {
         if (taskEntries.length > MERGE_THRESHOLD) {
-          rows.push(makeRow(`${key}:${taskId}`, taskEntries));
+          rows.push(makeRow(`${key}:${group}`, taskEntries));
         } else {
           rest.push(...taskEntries);
         }
@@ -307,18 +322,22 @@ function toggleRow(key: string) {
   expandedRows.value = next;
 }
 
-/** 合并行点开列出每一次；单次执行和未执行点开详情抽屉；计划中的不能点。 */
+/** 合并行点开列出每一次；单次执行、未执行和计划中的点开详情抽屉。 */
 function rowAction(row: Row): "expand" | "open" | null {
   if (row.entries.length > 1) return "expand";
   return canOpen(row.entries[0]) ? "open" : null;
 }
 
+function recordOf(entry: Entry): RunRecord | null {
+  return entry.run ?? entry.skip ?? entry.planned;
+}
+
 function canOpen(entry: Entry): boolean {
-  return !!(entry.run || entry.skip);
+  return recordOf(entry) !== null;
 }
 
 function openEntry(entry: Entry) {
-  const record = entry.run ?? entry.skip;
+  const record = recordOf(entry);
   if (record) emit("open", record);
 }
 
@@ -329,7 +348,7 @@ function onRowClick(row: Row) {
 }
 
 function entrySelected(entry: Entry): boolean {
-  const record = entry.run ?? entry.skip;
+  const record = recordOf(entry);
   return !!record && record.id === props.selectedId;
 }
 
