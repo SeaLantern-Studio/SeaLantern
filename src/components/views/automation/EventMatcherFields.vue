@@ -166,7 +166,7 @@ const editingPattern = ref(false);
   </div>
 
   <div v-if="variables.length > 0" class="auto-field">
-    <span class="auto-field-label">{{ i18n.t("automation.field_variables") }}</span>
+    <span class="auto-field-label is-centered">{{ i18n.t("automation.field_variables") }}</span>
     <div class="auto-field-control auto-inline auto-wrap">
       <code v-for="name in variables" :key="name" class="auto-var-chip">{{ varToken(name) }}</code>
       <span class="auto-hint">{{ i18n.t("automation.variables_hint") }}</span>
