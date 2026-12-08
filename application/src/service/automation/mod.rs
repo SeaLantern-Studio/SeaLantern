@@ -12,6 +12,7 @@
 
 mod engine;
 mod host;
+mod log_format;
 #[cfg(test)]
 mod tests;
 
@@ -24,12 +25,13 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use sealantern_contract::AutomationServiceError;
 use sealantern_contract::automation::{
-    AutomationNotice, AutomationRun, AutomationRunPage, AutomationTask, AutomationTaskDraft,
-    AutomationTrigger, RunError, RunMessage, RunNowOutcome, RunStatus, RunTrigger, RunningState,
-    SkippedTrigger, SkippedTriggerPage,
+    AutomationLogFormat, AutomationNotice, AutomationRun, AutomationRunPage, AutomationTask,
+    AutomationTaskDraft, AutomationTrigger, RunError, RunMessage, RunNowOutcome, RunStatus,
+    RunTrigger, RunningState, SkippedTrigger, SkippedTriggerPage,
 };
 use sealantern_core::instance::InstanceId;
 use sealantern_feature::config::instance::{AutomationTaskEntry, DocumentStore};
+use sealantern_feature::server::automation::event::is_ready_line;
 use sealantern_feature::server::automation::{
     CompiledMatcher, DraftProblem, ParsedLine, Schedule, normalize_draft, store,
 };
@@ -157,6 +159,8 @@ pub struct CoreAutomationService<H: AutomationHost = ServerHost> {
     notices: broadcast::Sender<AutomationNotice>,
     changes: broadcast::Sender<AutomationChanged>,
     scheduler: Mutex<Option<SchedulerHandle>>,
+    /// 每台服务器这次运行的日志格式。
+    logs: std::sync::Mutex<HashMap<String, log_format::ServerLog>>,
 }
 
 fn storage_error(error: impl std::fmt::Display) -> AutomationServiceError {
@@ -184,6 +188,7 @@ impl<H: AutomationHost> CoreAutomationService<H> {
             notices: broadcast::channel(64).0,
             changes: broadcast::channel(256).0,
             scheduler: Mutex::new(None),
+            logs: std::sync::Mutex::new(HashMap::new()),
         })
     }
 
@@ -404,6 +409,7 @@ impl<H: AutomationHost> CoreAutomationService<H> {
                     tracing::warn!(target: TARGET, error = %error, "failed to reload automation tasks");
                 }
                 service.fire_due(Utc::now()).await;
+                service.calibrate_pending().await;
             }
         });
         *scheduler = Some(SchedulerHandle { shutdown, task, events });
@@ -429,12 +435,21 @@ impl<H: AutomationHost> CoreAutomationService<H> {
             let triggered = tokio::select! {
                 _ = shutdown.changed() => break,
                 event = logs.recv() => match event {
-                    Ok(event) if event.line.source == "server" => self.log_matches(&event).await,
+                    Ok(event) if event.line.source == "server" => {
+                        // 只用来决定什么时候校准日志格式，聊天里伪造了也只是多发一次 list
+                        if is_ready_line(&event.line.line, None) {
+                            self.note_ready(&event.instance_id).await;
+                        }
+                        self.log_matches(&event).await
+                    }
                     Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => continue,
                     Err(broadcast::error::RecvError::Closed) => break,
                 },
                 event = lifecycle.recv() => match event {
-                    Ok(event) => self.lifecycle_matches(&event).await,
+                    Ok(event) => {
+                        self.reset_log_format(&event.instance_id);
+                        self.lifecycle_matches(&event).await
+                    }
                     Err(broadcast::error::RecvError::Lagged(_)) => continue,
                     Err(broadcast::error::RecvError::Closed) => break,
                 },
@@ -449,6 +464,7 @@ impl<H: AutomationHost> CoreAutomationService<H> {
 
     /// 这一行日志触发的任务。
     async fn log_matches(&self, event: &LogEvent) -> Vec<(String, RunTrigger)> {
+        let format = self.current_log_format(&event.instance_id).await;
         let runtime = self.runtime.lock().await;
         // 这台服务器没有日志事件任务时不解析
         let mut parsed: Option<ParsedLine> = None;
@@ -461,7 +477,8 @@ impl<H: AutomationHost> CoreAutomationService<H> {
                     .matcher
                     .as_ref()
                     .filter(|matcher| !matcher.is_state_event())?;
-                let line = parsed.get_or_insert_with(|| ParsedLine::new(&event.line.line));
+                let line = parsed
+                    .get_or_insert_with(|| ParsedLine::new(&event.line.line, format.as_deref()));
                 let variables = matcher.match_line(line)?;
                 Some((id.clone(), engine::event_trigger(matcher.event(), variables)))
             })
@@ -942,6 +959,13 @@ impl<H: AutomationHost> AutomationService for CoreAutomationService<H> {
         store::skips_between(&database, from, to)
             .await
             .map_err(storage_error)
+    }
+
+    async fn log_format(
+        &self,
+        server_id: &str,
+    ) -> Result<AutomationLogFormat, AutomationServiceError> {
+        self.log_format_view(server_id).await
     }
 }
 

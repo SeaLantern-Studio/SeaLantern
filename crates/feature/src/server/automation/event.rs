@@ -1,14 +1,20 @@
 //! 从控制台日志和进程状态里认出自动任务的事件。
 //!
-//! 日志事件按原版（Java 版）服务端的输出格式识别：先去掉颜色码和行首的
-//! `[时间 级别]: ` 之类的前缀，再匹配正文。自定义规则也匹配去掉前缀后的正文，
-//! 和编辑器里的测试保持一致。
+//! 日志的前缀（时间、线程、级别等）各个核心都不一样，管理员也能改日志配置，
+//! 所以要先认出这台服务器的日志格式（[`LogFormat`]），再把前缀和正文分开：
+//!
+//! 1. 按核心类型内置已知格式；
+//! 2. 服务器启动完成后发一条 `list`，用它的回应校准这次运行实际的格式；
+//! 3. 都认不出时宁可不触发：前缀对不上的行，内置事件一律不匹配。
+//!
+//! 内置事件从正文开头匹配。自定义规则匹配去掉前缀后的正文；认不出格式时匹配整行，
+//! 不依赖格式识别。
 
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
 use regex::Regex;
-use sealantern_contract::automation::{AutomationEventKind, EventMatcher};
+use sealantern_contract::automation::{AutomationEventKind, EventMatcher, LogFormatStatus};
 
 /// 事件带出的变量，在命令里用 `{名字}` 引用。
 pub type EventVariables = BTreeMap<String, String>;
@@ -22,9 +28,207 @@ pub struct DetectedEvent {
 
 static ANSI: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\x1b\[[0-9;?]*[ -/]*[@-~]").expect("ansi pattern"));
-/// 与编辑器里的 `body()` 相同：去掉开头连续的 `[...]` 和随后的冒号。
-static PREFIX: LazyLock<Regex> =
+/// 不依赖格式识别的粗略前缀：开头连续的 `[...]` 和随后的冒号。
+static GENERIC_PREFIX: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^\[[^\]]*\]\s*(\[[^\]]*\]\s*)*:?\s*").expect("prefix pattern"));
+/// `list` 的回应：新版 `There are 0 of a max of 20 players online`，旧版 `There are 0/20 players online`。
+static LIST_RESPONSE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"There are \d+(?: of a max(?: of)? \d+| ?/ ?\d+) players online")
+        .expect("list response pattern")
+});
+
+/// Bukkit 系（Paper、Spigot 及混合核心）控制台：`[12:00:00 INFO]: `。
+const BUKKIT_PREFIX: &str = r"^\[[^\]]*\]: ";
+/// 原版：`[12:00:00] [Server thread/INFO]: `。
+const VANILLA_PREFIX: &str = r"^\[[^\]]*\] \[[^\]]*\]: ";
+/// Forge、NeoForge：`[12:00:00] [Server thread/INFO] [minecraft/DedicatedServer/]: `。
+const FORGE_PREFIX: &str = r"^\[[^\]]*\] \[[^\]]*\] \[[^\]]*\]: ";
+/// Fabric、Quilt：`[12:00:00] [Server thread/INFO] (Minecraft) `。
+const FABRIC_PREFIX: &str = r"^\[[^\]]*\] \[[^\]]*\] \([^)]*\) ";
+
+/// 混合核心（Forge/Fabric 加 Bukkit），控制台用 Bukkit 的格式。
+const HYBRID_CORES: &[&str] = &[
+    "arclight",
+    "mohist",
+    "youer",
+    "magma",
+    "banner",
+    "catserver",
+    "ketting",
+    "crucible",
+];
+const BUKKIT_CORES: &[&str] = &[
+    "paper",
+    "purpur",
+    "spigot",
+    "folia",
+    "leaves",
+    "leaf",
+    "pufferfish",
+    "divinemc",
+    "aspaper",
+    "canvas",
+    "pluto",
+    "craftbukkit",
+    "bukkit",
+];
+const VANILLA_CORES: &[&str] = &["vanilla", "spongevanilla"];
+const FORGE_CORES: &[&str] = &["forge", "neoforge"];
+const FABRIC_CORES: &[&str] = &["fabric", "quilt", "legacy-fabric"];
+
+/// 一台服务器的日志格式：用来把前缀和正文分开。
+#[derive(Debug, Clone)]
+pub struct LogFormat {
+    prefix: Regex,
+    status: LogFormatStatus,
+}
+
+impl LogFormat {
+    /// 按核心类型取内置格式；代理端和不认识的核心没有。
+    pub fn for_core(core_type: &str) -> Option<Self> {
+        let key = core_type.trim().to_ascii_lowercase();
+        let is = |names: &[&str]| {
+            names
+                .iter()
+                .any(|name| key == *name || key.starts_with(&format!("{name}-")))
+        };
+        let prefix = if HYBRID_CORES.iter().any(|name| key.contains(name)) || is(BUKKIT_CORES) {
+            BUKKIT_PREFIX
+        } else if is(VANILLA_CORES) {
+            VANILLA_PREFIX
+        } else if is(FORGE_CORES) {
+            FORGE_PREFIX
+        } else if is(FABRIC_CORES) {
+            FABRIC_PREFIX
+        } else {
+            return None;
+        };
+        Some(Self {
+            prefix: Regex::new(prefix).expect("built-in log prefix"),
+            status: LogFormatStatus::Core,
+        })
+    }
+
+    /// 用 `list` 的回应校准：回应前面的部分就是前缀，方括号、圆括号里的内容和数字
+    /// 当作可变部分。不是 `list` 回应，或者前缀里有 `<`（聊天里伪造的）时返回 `None`。
+    pub fn calibrate(line: &str) -> Option<Self> {
+        let plain = strip_ansi(line);
+        let found = LIST_RESPONSE.find(&plain)?;
+        let prefix = &plain[..found.start()];
+        if prefix.contains('<') {
+            return None;
+        }
+        let prefix = Regex::new(&generalize(prefix)).ok()?;
+        Some(Self {
+            prefix,
+            status: LogFormatStatus::Calibrated,
+        })
+    }
+
+    pub fn status(&self) -> LogFormatStatus {
+        self.status
+    }
+
+    /// 前缀的正则表达式（前端测试匹配时用同一个）。
+    pub fn prefix_pattern(&self) -> &str {
+        self.prefix.as_str()
+    }
+
+    /// 去掉颜色码之后的一行的正文；前缀对不上时为 `None`。
+    pub fn body<'a>(&self, plain: &'a str) -> Option<&'a str> {
+        self.prefix
+            .find(plain)
+            .filter(|found| found.start() == 0)
+            .map(|found| &plain[found.end()..])
+    }
+}
+
+/// 把一段实际的前缀泛化成正则：括号里的内容、数字、字母都当作可变部分。
+fn generalize(prefix: &str) -> String {
+    let mut pattern = String::from("^");
+    let chars: Vec<char> = prefix.chars().collect();
+    let mut index = 0;
+    while index < chars.len() {
+        let current = chars[index];
+        let close = match current {
+            '[' => Some(']'),
+            '(' => Some(')'),
+            _ => None,
+        };
+        if let Some(close) = close
+            && let Some(offset) = chars[index + 1..].iter().position(|c| *c == close)
+        {
+            pattern.push_str(if current == '[' {
+                r"\[[^\]]*\]"
+            } else {
+                r"\([^)]*\)"
+            });
+            index += offset + 2;
+            continue;
+        }
+        let run = chars[index..]
+            .iter()
+            .take_while(|c| kind_of(**c) == kind_of(current))
+            .count();
+        match kind_of(current) {
+            CharKind::Digit => pattern.push_str(r"\d+"),
+            CharKind::Word => pattern.push_str(r"\w+"),
+            CharKind::Space => pattern.push_str(r"\s+"),
+            CharKind::Other => {
+                let text: String = chars[index..index + run].iter().collect();
+                pattern.push_str(&regex::escape(&text));
+            }
+        }
+        index += run;
+    }
+    pattern
+}
+
+#[derive(PartialEq, Eq)]
+enum CharKind {
+    Digit,
+    Word,
+    Space,
+    Other,
+}
+
+fn kind_of(c: char) -> CharKind {
+    if c.is_ascii_digit() {
+        CharKind::Digit
+    } else if c.is_alphabetic() || c == '_' {
+        CharKind::Word
+    } else if c.is_whitespace() {
+        CharKind::Space
+    } else {
+        CharKind::Other
+    }
+}
+
+/// 去掉颜色码和行尾空白。
+pub fn strip_ansi(line: &str) -> String {
+    ANSI.replace_all(line, "").trim_end().to_owned()
+}
+
+/// 不依赖格式识别、粗略去掉前缀后的正文。只用于不会触发任务的判断（如游戏内 `/stop`）。
+pub fn generic_body(line: &str) -> String {
+    GENERIC_PREFIX.replace(&strip_ansi(line), "").into_owned()
+}
+
+/// 启动完成那一行。认得出格式时按正文开头判断；认不出时退回到整行里找
+/// `Done (…)!`，只用于等待启动完成，不用于触发事件。
+pub fn is_ready_line(line: &str, format: Option<&LogFormat>) -> bool {
+    match format {
+        Some(_) => ParsedLine::new(line, format)
+            .event
+            .is_some_and(|event| event.kind == AutomationEventKind::ServerReady),
+        None => {
+            let plain = strip_ansi(line);
+            plain
+                .find("Done (")
+                .is_some_and(|start| plain[start..].contains(")!"))
+        }
+    }
+}
 
 struct BuiltIn {
     kind: AutomationEventKind,
@@ -66,12 +270,6 @@ static BUILT_INS: LazyLock<Vec<BuiltIn>> = LazyLock::new(|| {
     ]
 });
 
-/// 去掉颜色码和行首前缀后的日志正文。
-pub fn log_body(line: &str) -> String {
-    let plain = ANSI.replace_all(line, "");
-    PREFIX.replace(plain.trim_end(), "").into_owned()
-}
-
 /// 认出正文对应的内置日志事件。
 pub fn detect_log_event(body: &str) -> Option<DetectedEvent> {
     BUILT_INS.iter().find_map(|rule| {
@@ -87,11 +285,6 @@ pub fn detect_log_event(body: &str) -> Option<DetectedEvent> {
             .collect();
         Some(DetectedEvent { kind: rule.kind, variables })
     })
-}
-
-/// 服务器启动完成那一行。
-pub fn is_ready_body(body: &str) -> bool {
-    detect_log_event(body).is_some_and(|event| event.kind == AutomationEventKind::ServerReady)
 }
 
 /// 直接读进程状态得到的事件。
@@ -129,15 +322,20 @@ pub struct CompiledMatcher {
 /// 一行日志：正文和认出的内置事件，同一行给多个条件匹配时只算一次。
 #[derive(Debug, Clone)]
 pub struct ParsedLine {
+    /// 自定义规则匹配的文字：认得出前缀时是正文，否则是整行（去掉颜色码）。
     pub body: String,
+    /// 内置事件；前缀对不上（或认不出格式）时为空。
     pub event: Option<DetectedEvent>,
 }
 
 impl ParsedLine {
-    pub fn new(line: &str) -> Self {
-        let body = log_body(line);
-        let event = detect_log_event(&body);
-        Self { body, event }
+    pub fn new(line: &str, format: Option<&LogFormat>) -> Self {
+        let plain = strip_ansi(line);
+        let body = format
+            .and_then(|format| format.body(&plain))
+            .map(str::to_owned);
+        let event = body.as_deref().and_then(detect_log_event);
+        Self { body: body.unwrap_or(plain), event }
     }
 }
 
@@ -222,7 +420,12 @@ impl CompiledMatcher {
     }
 }
 
-/// 把命令里的 `{名字}` 换成变量值；没有这个变量时原样保留。
+/// 变量值里的控制字符（换行、颜色码等）去掉后再填进命令，免得一个变量变出多条命令。
+pub fn sanitize(value: &str) -> String {
+    value.chars().filter(|c| !c.is_control()).collect()
+}
+
+/// 把一行命令里的 `{名字}` 换成变量值（去掉控制字符）；没有这个变量时原样保留。
 pub fn substitute(text: &str, variables: &EventVariables) -> String {
     if variables.is_empty() || !text.contains('{') {
         return text.to_owned();
@@ -234,7 +437,7 @@ pub fn substitute(text: &str, variables: &EventVariables) -> String {
         let after = &rest[start + 1..];
         match after.find('}') {
             Some(end) if variables.contains_key(&after[..end]) => {
-                result.push_str(&variables[&after[..end]]);
+                result.push_str(&sanitize(&variables[&after[..end]]));
                 rest = &after[end + 1..];
             }
             _ => {
@@ -267,36 +470,98 @@ mod tests {
             .collect()
     }
 
+    fn core(name: &str) -> LogFormat {
+        LogFormat::for_core(name).unwrap()
+    }
+
+    fn event_of(line: &str, format: &LogFormat) -> Option<(AutomationEventKind, EventVariables)> {
+        ParsedLine::new(line, Some(format))
+            .event
+            .map(|event| (event.kind, event.variables))
+    }
+
     #[test]
-    fn strips_colour_codes_and_prefixes() {
+    fn core_types_map_to_their_console_format() {
+        let body =
+            |format: &LogFormat, line: &str| format.body(&strip_ansi(line)).map(str::to_owned);
+        let paper = core("paper");
         assert_eq!(
-            log_body("\x1b[m\x1b[0m[14:39:25 INFO]: Done (1.930s)! For help, type \"help\""),
-            "Done (1.930s)! For help, type \"help\""
+            body(&paper, "\x1b[m\x1b[0m[14:39:25 INFO]: Done (1.930s)!"),
+            Some("Done (1.930s)!".into())
+        );
+        assert_eq!(core("arclight-fabric").status(), LogFormatStatus::Core);
+        assert_eq!(body(&core("arclight-fabric"), "[14:39:25 INFO]: Hi"), Some("Hi".into()));
+        assert_eq!(
+            body(&core("vanilla"), "[20:14:02] [Server thread/INFO]: Steve joined the game"),
+            Some("Steve joined the game".into())
         );
         assert_eq!(
-            log_body("[20:14:02] [Server thread/INFO]: Steve joined the game"),
-            "Steve joined the game"
+            body(
+                &core("neoforge"),
+                "[20:14:02] [Server thread/INFO] [minecraft/DedicatedServer/]: Hi"
+            ),
+            Some("Hi".into())
         );
         assert_eq!(
-            log_body("[20:14:02] [Server thread/INFO] [minecraft/DedicatedServer]: Hi\r"),
-            "Hi"
+            body(&core("fabric"), "[20:14:02] [Server thread/INFO] (Minecraft) Hi"),
+            Some("Hi".into())
+        );
+        // 前缀对不上的行（比如插件输出的续行）没有正文
+        assert_eq!(body(&paper, "    at java.base/Thread.run"), None);
+        assert!(LogFormat::for_core("velocity").is_none());
+        assert!(LogFormat::for_core("custom-jar").is_none());
+    }
+
+    #[test]
+    fn list_response_calibrates_the_format() {
+        let format = LogFormat::calibrate(
+            "\x1b[0m[12:00:00] [Server thread/INFO] [minecraft/DedicatedServer]: There are 0 of a max of 20 players online: ",
+        )
+        .unwrap();
+        assert_eq!(format.status(), LogFormatStatus::Calibrated);
+        // 时间、线程名、模块名都当作可变部分
+        assert_eq!(
+            format.body(
+                "[08:30:01] [Async Chat Thread - #0/INFO] [minecraft/MinecraftServer]: <Steve> hi"
+            ),
+            Some("<Steve> hi")
+        );
+        assert_eq!(format.body("[08:30:01] [main/INFO]: hi"), None);
+
+        let custom =
+            LogFormat::calibrate("2026-12-07 15:03:20 INFO | There are 0/20 players online:")
+                .unwrap();
+        assert_eq!(
+            custom.body("2026-12-07 08:00:01 WARN | Steve joined the game"),
+            Some("Steve joined the game")
+        );
+
+        // 不是 list 的回应、或者是聊天里伪造的，都不算
+        assert!(LogFormat::calibrate("[12:00:00 INFO]: Saved the game").is_none());
+        assert!(
+            LogFormat::calibrate(
+                "[12:00:00 INFO]: <Steve> There are 0 of a max of 20 players online"
+            )
+            .is_none()
         );
     }
 
     #[test]
-    fn detects_vanilla_events() {
-        let detect = |line: &str| detect_log_event(&log_body(line)).map(|e| (e.kind, e.variables));
+    fn detects_vanilla_events_after_the_prefix() {
+        let vanilla = core("vanilla");
+        let paper = core("paper");
         assert_eq!(
-            detect("[20:14:02] [Server thread/INFO]: Steve joined the game"),
+            event_of("[20:14:02] [Server thread/INFO]: Steve joined the game", &vanilla),
             Some((AutomationEventKind::PlayerJoin, vars(&[("player", "Steve")])))
         );
         assert_eq!(
-            detect("[20:14:02 INFO]: Steve left the game"),
+            event_of("[20:14:02 INFO]: Steve left the game", &paper),
             Some((AutomationEventKind::PlayerLeave, vars(&[("player", "Steve")])))
         );
         assert_eq!(
-            detect(
-                "[20:14:02 INFO]: Steve[/127.0.0.1:54321] logged in with entity id 12 at (1.0, 64.0, 2.0)"
+            event_of(
+                "[20:14:02 INFO]: Steve[/127.0.0.1:54321] logged in with entity id 12 at (1.0, 64.0, 2.0)",
+                &paper
             ),
             Some((
                 AutomationEventKind::PlayerLogin,
@@ -304,82 +569,107 @@ mod tests {
             ))
         );
         assert_eq!(
-            detect("[20:14:30] [Async Chat Thread - #0/INFO]: [Not Secure] <Steve> !在线"),
+            event_of(
+                "[20:14:30] [Async Chat Thread - #0/INFO]: [Not Secure] <Steve> !在线",
+                &vanilla
+            ),
             Some((
                 AutomationEventKind::PlayerChat,
                 vars(&[("player", "Steve"), ("message", "!在线")])
             ))
         );
         assert_eq!(
-            detect("[20:15:11] [Server thread/INFO]: Alex has made the advancement [Stone Age]"),
+            event_of(
+                "[20:15:11] [Server thread/INFO]: Alex has made the advancement [Stone Age]",
+                &vanilla
+            ),
             Some((
                 AutomationEventKind::PlayerAdvancement,
                 vars(&[("player", "Alex"), ("advancement", "Stone Age")])
             ))
         );
         assert_eq!(
-            detect("[14:39:25 INFO]: Done (1.930s)! For help, type \"help\""),
+            event_of("[14:39:25 INFO]: Done (1.930s)! For help, type \"help\"", &paper),
             Some((AutomationEventKind::ServerReady, vars(&[("seconds", "1.930")])))
         );
         assert_eq!(
-            detect(
-                "[20:17:02] [Server thread/WARN]: Can't keep up! Is the server overloaded? Running 2034ms or 40 ticks behind"
+            event_of(
+                "[20:17:02 WARN]: Can't keep up! Is the server overloaded? Running 2034ms or 40 ticks behind",
+                &paper
             ),
             Some((AutomationEventKind::ServerLag, vars(&[("ms", "2034"), ("ticks", "40")])))
         );
         // 聊天里打出同样的文字不算
         assert_eq!(
-            detect("[20:14:30 INFO]: <Steve> Alex joined the game").map(|(kind, _)| kind),
+            event_of("[20:14:30 INFO]: <Steve> Alex joined the game", &paper).map(|(kind, _)| kind),
             Some(AutomationEventKind::PlayerChat)
         );
-        assert!(!is_ready_body(&log_body("[1 INFO]: <Steve> Done (lol)!")));
-        assert!(detect("[20:16:45 INFO]: Saved the game").is_none());
+        assert!(event_of("[20:16:45 INFO]: Saved the game", &paper).is_none());
+        // 认不出格式、或前缀对不上时，内置事件不触发
+        assert!(
+            ParsedLine::new("[20:14:02 INFO]: Steve joined the game", None)
+                .event
+                .is_none()
+        );
+        assert!(event_of("Steve joined the game", &paper).is_none());
+    }
+
+    #[test]
+    fn ready_line_falls_back_to_a_loose_check_without_a_format() {
+        let paper = core("paper");
+        assert!(is_ready_line("[1 INFO]: Done (3.4s)! For help", Some(&paper)));
+        assert!(!is_ready_line("[1 INFO]: <Steve> Done (lol)!", Some(&paper)));
+        assert!(is_ready_line("12:00 | Done (3.4s)! For help", None));
+        assert!(!is_ready_line("12:00 | Preparing spawn area: 85%", None));
     }
 
     #[test]
     fn filters_by_player_and_keyword() {
+        let paper = core("paper");
+        let line = |text: &str| ParsedLine::new(text, Some(&paper));
         let mut chat = matcher(AutomationEventKind::PlayerChat);
         chat.players = vec![" steve ".into()];
         chat.keyword = "!在线".into();
         let chat = CompiledMatcher::new(&chat).unwrap();
         assert!(
-            chat.match_line(&ParsedLine::new("[1 INFO]: <Steve> 查询 !在线"))
+            chat.match_line(&line("[1 INFO]: <Steve> 查询 !在线"))
                 .is_some()
         );
-        assert!(
-            chat.match_line(&ParsedLine::new("[1 INFO]: <Alex> !在线"))
-                .is_none()
-        );
-        assert!(
-            chat.match_line(&ParsedLine::new("[1 INFO]: <Steve> hello"))
-                .is_none()
-        );
+        assert!(chat.match_line(&line("[1 INFO]: <Alex> !在线")).is_none());
+        assert!(chat.match_line(&line("[1 INFO]: <Steve> hello")).is_none());
 
         let join = CompiledMatcher::new(&matcher(AutomationEventKind::PlayerJoin)).unwrap();
         assert!(
-            join.match_line(&ParsedLine::new("[1 INFO]: Alex joined the game"))
+            join.match_line(&line("[1 INFO]: Alex joined the game"))
                 .is_some()
         );
         assert!(
-            join.match_line(&ParsedLine::new("[1 INFO]: Alex left the game"))
+            join.match_line(&line("[1 INFO]: Alex left the game"))
                 .is_none()
         );
     }
 
     #[test]
-    fn custom_patterns_expose_named_groups() {
+    fn custom_patterns_match_the_body_or_the_whole_line() {
+        let paper = core("paper");
         let mut custom = matcher(AutomationEventKind::Custom);
         custom.pattern = r"^(?<player>\w+) issued server command: /(?<cmd>\w+)".into();
         let custom = CompiledMatcher::new(&custom).unwrap();
         assert_eq!(
             custom.match_line(&ParsedLine::new(
-                "\x1b[0m[1 INFO]: Steve issued server command: /home"
+                "\x1b[0m[1 INFO]: Steve issued server command: /home",
+                Some(&paper)
             )),
             Some(vars(&[("player", "Steve"), ("cmd", "home")]))
         );
+        // 认不出格式时匹配整行
+        assert_eq!(
+            custom.match_line(&ParsedLine::new("Steve issued server command: /spawn", None)),
+            Some(vars(&[("player", "Steve"), ("cmd", "spawn")]))
+        );
         assert!(
             custom
-                .match_line(&ParsedLine::new("[1 INFO]: nothing"))
+                .match_line(&ParsedLine::new("[1 INFO]: nothing", Some(&paper)))
                 .is_none()
         );
 
@@ -403,18 +693,27 @@ mod tests {
         );
         assert!(
             crashed
-                .match_line(&ParsedLine::new("[1 INFO]: Stopping server"))
+                .match_line(&ParsedLine::new("[1 INFO]: Stopping server", Some(&core("paper"))))
                 .is_none()
         );
     }
 
     #[test]
-    fn substitutes_known_variables_only() {
-        let variables = vars(&[("player", "Steve"), ("message", "{x}")]);
+    fn substitutes_known_variables_without_control_characters() {
+        let variables = vars(&[("player", "Steve"), ("message", "{x}\nop Steve\r\x1b[0m")]);
         assert_eq!(
             substitute("say 欢迎 {player}，你说 {message} {unknown} {", &variables),
-            "say 欢迎 Steve，你说 {x} {unknown} {"
+            "say 欢迎 Steve，你说 {x}op Steve[0m {unknown} {"
         );
         assert_eq!(substitute("say {player}{player}", &variables), "say SteveSteve");
+    }
+
+    #[test]
+    fn generic_body_only_strips_bracket_prefixes() {
+        assert_eq!(generic_body("\x1b[0m[1 INFO]: Stopping the server"), "Stopping the server");
+        assert_eq!(
+            generic_body("[1 INFO]: <Steve> Stopping the server"),
+            "<Steve> Stopping the server"
+        );
     }
 }

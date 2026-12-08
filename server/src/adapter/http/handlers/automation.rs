@@ -8,8 +8,8 @@ use serde::Deserialize;
 
 use sealantern_application::port::{AutomationService, DequeueTarget};
 use sealantern_contract::automation::{
-    AutomationRun, AutomationRunPage, AutomationTask, AutomationTaskDraft, RunNowOutcome,
-    SkippedTrigger, SkippedTriggerPage,
+    AutomationLogFormat, AutomationRun, AutomationRunPage, AutomationTask, AutomationTaskDraft,
+    RunNowOutcome, SkippedTrigger, SkippedTriggerPage,
 };
 
 use super::super::error::HttpError;
@@ -205,4 +205,12 @@ pub async fn automation_skipped_between(
             .skipped_between(&server_id, range.from, range.to)
             .await?,
     ))
+}
+
+/// `GET /api/instances/{server_id}/automation-log-format`
+pub async fn automation_log_format(
+    State(state): State<AppState>,
+    Path(server_id): Path<String>,
+) -> Result<Json<AutomationLogFormat>> {
+    Ok(Json(state.automation().log_format(&server_id).await?))
 }

@@ -158,6 +158,10 @@ const axumRouteMap: Record<string, AxumRoute> = {
     path: (a) =>
       `/instances/${encodeURIComponent(String(a.server_id))}/automation-skipped?${query(a, ["from", "to"])}`,
   },
+  get_automation_log_format: {
+    method: "GET",
+    path: (a) => `/instances/${encodeURIComponent(String(a.server_id))}/automation-log-format`,
+  },
   settings_overview: { method: "GET", path: () => "/settings" },
   check_update: { method: "GET", path: () => "/update" },
   download_create: {

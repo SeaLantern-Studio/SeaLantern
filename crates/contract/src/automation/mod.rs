@@ -486,6 +486,25 @@ pub struct SkippedTriggerPage {
     pub has_more: bool,
 }
 
+/// 一台服务器的日志格式认得怎么样。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LogFormatStatus {
+    /// 这次运行用 `list` 的回应校准过。
+    Calibrated,
+    /// 按核心类型的内置格式。
+    Core,
+    /// 认不出：内置日志事件不会触发，只能用自定义规则。
+    Unknown,
+}
+
+/// 编辑页用：内置日志事件能不能用，以及去掉前缀用的正则（认不出时为空）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AutomationLogFormat {
+    pub status: LogFormatStatus,
+    pub prefix: Option<String>,
+}
+
 /// 手动执行的结果：立即开始，或加入了队列。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

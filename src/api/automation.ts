@@ -303,6 +303,10 @@ export const automationApi = {
   getRun(serverId: string, runId: string): Promise<AutomationRun | null> {
     return invoke("get_automation_run", { server_id: serverId, run_id: runId });
   },
+  /** 这台服务器的日志格式（编辑页提示和规则测试用）。 */
+  logFormat(serverId: string): Promise<AutomationLogFormat> {
+    return invoke("get_automation_log_format", { server_id: serverId });
+  },
   /** 看过“未执行”列表后，把任务卡片上的未执行次数清零。 */
   markSkippedSeen(taskId: string): Promise<void> {
     return invoke("mark_automation_skipped_seen", { id: taskId });
@@ -398,6 +402,15 @@ export type AutomationNotice =
 export interface AutomationRunPage {
   runs: AutomationRun[];
   has_more: boolean;
+}
+
+/** 日志格式认得怎么样：校准过、按核心类型、认不出（内置日志事件不会触发）。 */
+export type LogFormatStatus = "calibrated" | "core" | "unknown";
+
+export interface AutomationLogFormat {
+  status: LogFormatStatus;
+  /** 去掉前缀用的正则；认不出时为空，自定义规则匹配整行。 */
+  prefix: string | null;
 }
 
 let nextActionId = 0;

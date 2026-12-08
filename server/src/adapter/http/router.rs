@@ -119,6 +119,10 @@ pub fn build_router(services: AppServices, assets: FrontendAssets<'static>) -> R
         .route(
             "/instances/{server_id}/automation-skipped",
             get(handlers::automation_skipped_between),
+        )
+        .route(
+            "/instances/{server_id}/automation-log-format",
+            get(handlers::automation_log_format),
         );
 
     let update_routes = Router::new().route("/update", get(handlers::check_update));
