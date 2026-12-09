@@ -15,6 +15,8 @@ const props = defineProps<{
   maxDepth: number;
   /** 校验出问题的步骤。 */
   invalidIds: Set<string>;
+  /** 每一步是第几步（整棵树从上往下连续数）。 */
+  numbers: Map<string, number>;
 }>();
 
 const emit = defineEmits<{ select: [id: string] }>();
@@ -45,7 +47,7 @@ function canAdd(kind: AutomationActionKind): boolean {
         }"
         @click="emit('select', action.id)"
       >
-        <span class="auto-step-index">{{ index + 1 }}</span>
+        <span class="auto-step-index">{{ numbers.get(action.id) }}</span>
         <template v-if="action.kind === 'command'">
           <span class="auto-step-prompt" aria-hidden="true">&gt;</span>
           <span class="auto-step-command" :class="{ 'is-empty': !action.text.trim() }">
@@ -75,6 +77,7 @@ function canAdd(kind: AutomationActionKind): boolean {
             :depth="depth + 1"
             :max-depth="maxDepth"
             :invalid-ids="invalidIds"
+            :numbers="numbers"
             @select="(id: string) => emit('select', id)"
           />
         </div>
@@ -86,6 +89,7 @@ function canAdd(kind: AutomationActionKind): boolean {
             :depth="depth + 1"
             :max-depth="maxDepth"
             :invalid-ids="invalidIds"
+            :numbers="numbers"
             @select="(id: string) => emit('select', id)"
           />
         </div>

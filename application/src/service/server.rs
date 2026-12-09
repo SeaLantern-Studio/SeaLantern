@@ -48,6 +48,9 @@ const POLL_INTERVAL: Duration = Duration::from_millis(200);
 const EXIT_WATCH_INTERVAL: Duration = Duration::from_secs(1);
 /// 管理员在游戏里执行 `/stop` 时服务端打出的那一行（异常退出时只有 `Stopping server`）。
 const STOP_COMMAND_BODY: &str = "Stopping the server";
+/// 控制台里发出 `stop` 后，等服务器确认（打出 [`STOP_COMMAND_BODY`] 或退出）的时间；
+/// 超过还没确认就当这次 stop 没生效（比如被插件拦下），恢复成运行中。
+const STOP_CONFIRM_TIMEOUT: Duration = Duration::from_secs(30);
 /// EULA 文件名（实例目录内）。
 const EULA_FILE_NAME: &str = "eula.txt";
 /// 自动同意 EULA 时写入的内容；与历史版本一致，无条件覆盖以修复 JVM
@@ -146,16 +149,17 @@ pub struct CoreServerService {
     processes: Mutex<HashMap<String, ManagedProcess>>,
     /// 启动中的实例集合。
     starting: Mutex<HashSet<String>>,
-    /// 停止中的实例集合。
-    stopping: Mutex<HashSet<String>>,
+    /// 停止中的实例：有人要求了停止（软件的停止、重启，控制台或游戏内的 stop），状态显示为停止中，
+    /// 退出时据此区分正常停止和异常退出。值是等服务器确认的截止时间：控制台发出的 `stop`
+    /// 先记截止时间，服务器打出停止日志或软件自己发起的停止记为已确认（`None`），见
+    /// [`STOP_CONFIRM_TIMEOUT`]。
+    stopping: Mutex<HashMap<String, Option<Instant>>>,
     /// 每个实例独立的生命周期操作锁。
     lifecycle_locks: Mutex<HashMap<String, Weak<AsyncMutex<()>>>>,
     /// 探测到并已按主版本降序缓存的本机 Java 安装列表；首次探测到结果（含“无可用
     /// Java”的空列表）时填充，之后复用，避免每次启动都扫描文件系统。`spawn_blocking`
     /// 任务被取消或 panic（探测任务本身失败）时不写入缓存，下次启动可重试。
     java_installations: Mutex<Option<Vec<JavaInfo>>>,
-    /// 已经有人要求停止的实例，退出时据此区分正常停止和异常退出。
-    stop_requested: Mutex<HashSet<String>>,
     /// 进程状态变化广播。
     lifecycle: broadcast::Sender<ServerLifecycleEvent>,
     /// 后台退出检查是否已启动。
@@ -173,10 +177,9 @@ impl CoreServerService {
             settings_service,
             processes: Mutex::new(HashMap::new()),
             starting: Mutex::new(HashSet::new()),
-            stopping: Mutex::new(HashSet::new()),
+            stopping: Mutex::new(HashMap::new()),
             lifecycle_locks: Mutex::new(HashMap::new()),
             java_installations: Mutex::new(None),
-            stop_requested: Mutex::new(HashSet::new()),
             lifecycle: broadcast::channel(64).0,
             exit_watcher: Mutex::new(None),
         }
@@ -187,18 +190,12 @@ impl CoreServerService {
         self.lifecycle.subscribe()
     }
 
-    fn mark_stop_requested(&self, id: &str) {
-        if let Ok(mut requested) = self.stop_requested.lock() {
-            requested.insert(id.to_owned());
-        }
-    }
-
-    /// 进程从进程表移除后调用一次：有人要求过停止记为停止，否则记为异常退出。
+    /// 进程从进程表移除后调用一次：有人要求过停止记为停止，否则记为异常退出。停止中的标记随之清掉。
     fn note_exit(&self, id: &str, status: Option<ExitStatus>) {
         let requested = self
-            .stop_requested
+            .stopping
             .lock()
-            .map(|mut requested| requested.remove(id))
+            .map(|mut stopping| stopping.remove(id).is_some())
             .unwrap_or(false);
         let kind = if requested {
             ServerLifecycleKind::Stopped
@@ -241,7 +238,7 @@ impl CoreServerService {
                             && generic_body(&event.line.line) == STOP_COMMAND_BODY =>
                         {
                             let Some(service) = service.upgrade() else { break };
-                            service.mark_stop_requested(&event.instance_id);
+                            service.mark_stopping(&event.instance_id);
                         }
                         Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
                         Err(broadcast::error::RecvError::Closed) => break,
@@ -285,6 +282,8 @@ impl CoreServerService {
                 spawn_recorder_shutdown(recorder);
             }
         }
+        // 先收掉已经退出的，再清没生效的 stop，免得刚好退出的被当成异常退出
+        self.expire_unconfirmed_stops();
     }
 
     async fn lock_lifecycle(&self, id: &InstanceId) -> Result<OwnedMutexGuard<()>, ServerError> {
@@ -463,7 +462,7 @@ impl CoreServerService {
     fn is_stopping(&self, id: &str) -> bool {
         self.stopping
             .lock()
-            .map(|s| s.contains(id))
+            .map(|s| s.contains_key(id))
             .unwrap_or(false)
     }
 
@@ -479,9 +478,26 @@ impl CoreServerService {
         }
     }
 
+    /// 记为停止中，已确认：软件自己发起的停止，或服务器已经打出停止日志。
     fn mark_stopping(&self, id: &str) {
         if let Ok(mut s) = self.stopping.lock() {
-            s.insert(id.to_string());
+            s.insert(id.to_string(), None);
+        }
+    }
+
+    /// 控制台发出了 `stop`：记为停止中，等服务器确认。已经是停止中时不变。
+    fn mark_stop_command(&self, id: &str) {
+        if let Ok(mut s) = self.stopping.lock() {
+            s.entry(id.to_string())
+                .or_insert_with(|| Some(Instant::now() + STOP_CONFIRM_TIMEOUT));
+        }
+    }
+
+    /// 发出 `stop` 后超时还没确认也没退出的，当作 stop 没生效，恢复成运行中。
+    fn expire_unconfirmed_stops(&self) {
+        let now = Instant::now();
+        if let Ok(mut s) = self.stopping.lock() {
+            s.retain(|_, deadline| deadline.is_none_or(|deadline| deadline > now));
         }
     }
 
@@ -641,9 +657,7 @@ impl CoreServerService {
                 return Err(error.into());
             }
         };
-        if let Ok(mut requested) = self.stop_requested.lock() {
-            requested.remove(&id_str);
-        }
+        self.clear_stopping(&id_str);
         command.stdin(std::process::Stdio::piped());
         command.stdout(std::process::Stdio::piped());
         command.stderr(std::process::Stdio::piped());
@@ -798,7 +812,7 @@ impl CoreServerService {
     fn force_stop_unlocked(&self, id: &InstanceId) -> Result<(), ServerServiceError> {
         let id_str = id.as_str().to_string();
 
-        self.mark_stop_requested(&id_str);
+        self.mark_stopping(&id_str);
         let mut processes = self.processes_lock()?;
         if let Some(mut managed) = processes.remove(&id_str) {
             if let Err(error) = managed.daemon.terminate_tree() {
@@ -873,7 +887,7 @@ impl CoreServerService {
             .map_err(|e| ServerError::OperationFailed { source: Box::new(e) })?;
         drop(processes);
         if is_stop_command(command) {
-            self.mark_stop_requested(&id_str);
+            self.mark_stop_command(&id_str);
         }
         Ok(())
     }
@@ -1139,7 +1153,7 @@ mod tests {
         );
 
         // `stop` 命令、停止按钮、游戏内 /stop 都会先记下“要求停止”
-        service.mark_stop_requested("a");
+        service.mark_stop_command("a");
         service.note_exit("a", None);
         assert_eq!(events.try_recv().expect("event").kind, ServerLifecycleKind::Stopped);
 
@@ -1149,6 +1163,27 @@ mod tests {
             events.try_recv().expect("event").kind,
             ServerLifecycleKind::Crashed { .. }
         ));
+    }
+
+    #[tokio::test]
+    async fn unconfirmed_stop_commands_expire() {
+        let root = test_root();
+        let (instances, settings) = test_services(&root).await;
+        let service = CoreServerService::new(instances, settings);
+
+        // 控制台发出 stop：停止中，等确认
+        service.mark_stop_command("a");
+        assert!(service.is_stopping("a"));
+        // 软件自己发起的停止已确认，之后的 stop 命令不会把它改回等确认
+        service.mark_stopping("b");
+        service.mark_stop_command("b");
+
+        // 模拟超时：等确认的截止时间已过
+        let past = std::time::Instant::now() - Duration::from_secs(1);
+        service.stopping.lock().unwrap().insert("a".into(), Some(past));
+        service.expire_unconfirmed_stops();
+        assert!(!service.is_stopping("a"), "超时没确认的 stop 当作没生效");
+        assert!(service.is_stopping("b"), "已确认的不会超时");
     }
 
     #[test]

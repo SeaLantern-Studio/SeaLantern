@@ -17,6 +17,9 @@
  * 本文件不依赖项目别名，供 `tests/*.mjs` 直接导入。
  */
 
+// node 测试直接加载这个文件，相对导入要带扩展名
+import { toDateKey } from "./dateKey.ts";
+
 export type ScheduleKind = "once" | "interval" | "hourly" | "daily" | "weekly" | "custom";
 
 export interface ScheduleForm {
@@ -59,11 +62,6 @@ export function defaultScheduleForm(): ScheduleForm {
 }
 
 const pad = (value: number) => String(value).padStart(2, "0");
-
-/** 本地日期的 "YYYY-MM-DD"。 */
-export function toDateKey(date: Date): string {
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
-}
 
 /** 单次执行默认选明天，避免一切换过来就是已经过去的时间。 */
 function tomorrowKey(): string {

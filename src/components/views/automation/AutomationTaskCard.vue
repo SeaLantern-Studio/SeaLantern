@@ -24,7 +24,7 @@ import { formatDateTime, formatRelative } from "./scheduleText";
 import { ACTION_ICONS, actionKindLabel, describeTrigger } from "./automationText";
 import SLTooltip from "@components/common/SLTooltip.vue";
 import TaskIcon from "./TaskIcon.vue";
-import { RUN_STATUS_ICONS, actionLabel, errorText } from "./runText";
+import { actionLabel, errorText, fullTime, RUN_STATUS_ICONS } from "./runText";
 
 const props = defineProps<{
   task: AutomationTask;
@@ -59,10 +59,6 @@ function timeText(iso: string): string {
   return Math.abs(date.getTime() - props.now) < DAY
     ? formatRelative(date, props.now)
     : formatDateTime(date);
-}
-
-function fullTime(iso: string): string {
-  return new Date(iso).toLocaleString(i18n.getLocale());
 }
 
 const lastRun = computed(() => props.task.last_run);

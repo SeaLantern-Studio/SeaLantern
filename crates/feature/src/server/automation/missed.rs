@@ -4,12 +4,12 @@
 //! 有间断的（比如工作日 9–17 点）每个连续区间一段。
 
 use chrono::{DateTime, Utc};
-use sealantern_contract::automation::MissedSegment;
+use sealantern_contract::automation::TimeSegment;
 
 /// 按时间顺序收集错过的时间点。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MissedTimes {
-    segments: Vec<MissedSegment>,
+    segments: Vec<TimeSegment>,
     count: u64,
 }
 
@@ -35,7 +35,7 @@ impl MissedTimes {
             }
         }
         self.segments
-            .push(MissedSegment { start: at, step_seconds: 0, count: 1 });
+            .push(TimeSegment { start: at, step_seconds: 0, count: 1 });
     }
 
     pub fn is_empty(&self) -> bool {
@@ -52,10 +52,10 @@ impl MissedTimes {
     }
 
     pub fn last(&self) -> Option<DateTime<Utc>> {
-        self.segments.last().map(MissedSegment::last)
+        self.segments.last().map(TimeSegment::last)
     }
 
-    pub fn into_segments(self) -> Vec<MissedSegment> {
+    pub fn into_segments(self) -> Vec<TimeSegment> {
         self.segments
     }
 }
@@ -81,7 +81,7 @@ mod tests {
         assert_eq!(times.last(), Some(at(10_077)));
         assert_eq!(
             times.into_segments(),
-            vec![MissedSegment {
+            vec![TimeSegment {
                 start: at(0),
                 step_seconds: 60,
                 count: 10_078
@@ -102,7 +102,7 @@ mod tests {
         assert_eq!(segments.len(), 2);
         assert_eq!(
             segments[1],
-            MissedSegment {
+            TimeSegment {
                 start: at(1440 + 420),
                 step_seconds: 60,
                 count: 3
@@ -117,7 +117,7 @@ mod tests {
         assert_eq!(times.last(), Some(at(5)));
         assert_eq!(
             times.into_segments(),
-            vec![MissedSegment { start: at(5), step_seconds: 0, count: 1 }]
+            vec![TimeSegment { start: at(5), step_seconds: 0, count: 1 }]
         );
     }
 
@@ -131,12 +131,12 @@ mod tests {
         assert_eq!(
             segments,
             vec![
-                MissedSegment {
+                TimeSegment {
                     start: at(0),
                     step_seconds: 420,
                     count: 3
                 },
-                MissedSegment { start: at(18), step_seconds: 0, count: 1 },
+                TimeSegment { start: at(18), step_seconds: 0, count: 1 },
             ]
         );
     }

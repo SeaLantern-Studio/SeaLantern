@@ -125,12 +125,13 @@ enum Decision {
 }
 
 /// 一次执行刚开始时的进度；任务没有动作时为空（外部改坏的 sl.json）。
-fn initial_progress(actions: &[AutomationAction], queued: usize) -> Option<RunningState> {
+/// 排队数不在这里记，读的时候按队列长度填（`task_view`）。
+fn initial_progress(actions: &[AutomationAction]) -> Option<RunningState> {
     actions.first().map(|action| RunningState {
         step: 1,
         total: actions.len() as u32,
         action: action.snapshot(),
-        queued: queued as u32,
+        queued: 0,
     })
 }
 
@@ -276,7 +277,7 @@ impl<H: AutomationHost> CoreAutomationService<H> {
                             WhenRunning::Queue => Decision::Queue,
                         }
                     }
-                } else if let Some(progress) = initial_progress(&slot.entry.actions, 0) {
+                } else if let Some(progress) = initial_progress(&slot.entry.actions) {
                     let (cancel, receiver) = watch::channel(false);
                     let run = new_run(task_id, &slot.entry.name, trigger.clone(), now, false);
                     slot.active = Some(Active { progress, run, cancel });
@@ -290,9 +291,6 @@ impl<H: AutomationHost> CoreAutomationService<H> {
                 Decision::Queue => {
                     let run = new_run(task_id, &slot.entry.name, trigger.clone(), now, true);
                     slot.queue.push_back(run.clone());
-                    if let Some(active) = &mut slot.active {
-                        active.progress.queued = slot.queue.len() as u32;
-                    }
                     Some(run)
                 }
                 _ => None,
@@ -450,12 +448,9 @@ impl<H: AutomationHost> CoreAutomationService<H> {
             database: database.clone(),
             cancel,
             skipped_any: false,
-            total: actions.len() as u32,
             early: None,
             recording: None,
             task_name: run.task_name.clone(),
-            run_id: run.id.clone(),
-            run_started_at: run.started_at,
         };
         context.save(&mut run).await;
         let variables = run.trigger.variables.clone();
@@ -500,7 +495,7 @@ impl<H: AutomationHost> CoreAutomationService<H> {
             runtime.tasks.get_mut(&task_id).and_then(|slot| {
                 slot.active = None;
                 let mut next = slot.queue.pop_front()?;
-                let Some(progress) = initial_progress(&slot.entry.actions, slot.queue.len()) else {
+                let Some(progress) = initial_progress(&slot.entry.actions) else {
                     slot.queue.clear();
                     return None;
                 };
@@ -544,7 +539,6 @@ impl<H: AutomationHost> CoreAutomationService<H> {
             task_id: task_id.to_owned(),
             task_name: run.task_name.clone(),
             run_id: run.id.clone(),
-            run_started_at: run.started_at,
             error: run.error.clone().unwrap_or(RunError {
                 step: None,
                 message: RunMessage::new("unknown"),
@@ -562,15 +556,11 @@ struct Execution<'a, H: AutomationHost> {
     database: Option<InstanceDatabase>,
     cancel: watch::Receiver<bool>,
     skipped_any: bool,
-    total: u32,
     /// 提前订阅好、留给下一个监听用的事件。
     early: Option<Subscriptions>,
     recording: Option<Recording>,
-    /// 控制台说明行里显示的任务名。
+    /// 控制台说明行里显示的任务名（写说明的地方大多拿不到 `run`）。
     task_name: String,
-    /// 这次执行的编号和开始时间，“桌面通知”动作带上，点开时打开这次执行。
-    run_id: String,
-    run_started_at: DateTime<Utc>,
 }
 
 impl<H: AutomationHost> Execution<'_, H> {
@@ -610,7 +600,6 @@ impl<H: AutomationHost> Execution<'_, H> {
             .and_then(|slot| slot.active.as_mut())
         {
             active.progress.step = step;
-            active.progress.total = self.total;
             active.progress.action = action.snapshot();
         }
     }
@@ -683,7 +672,7 @@ impl<H: AutomationHost> Execution<'_, H> {
                         }
                         None => StepResult::Done(Some(RunMessage::new("record_not_active"))),
                     },
-                    _ => self.perform(action, variables).await,
+                    _ => self.perform(action, run, variables).await,
                 };
                 let step = &mut run.steps[step_index];
                 let mut branch = None;
@@ -781,6 +770,7 @@ impl<H: AutomationHost> Execution<'_, H> {
     async fn perform(
         &mut self,
         action: &AutomationAction,
+        run: &AutomationRun,
         variables: &EventVariables,
     ) -> StepResult {
         let host = self.service.host.clone();
@@ -948,10 +938,9 @@ impl<H: AutomationHost> Execution<'_, H> {
                 let _ = self.service.notices.send(AutomationNotice::Message {
                     server_id: self.server_id.to_owned(),
                     task_id: self.task_id.to_owned(),
-                    task_name: self.task_name.clone(),
-                    run_id: self.run_id.clone(),
-                    run_started_at: self.run_started_at,
-                    title,
+                    task_name: run.task_name.clone(),
+                    run_id: run.id.clone(),
+                            title,
                     body,
                 });
                 StepResult::Done(None)

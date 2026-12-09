@@ -3,10 +3,10 @@
  * （起点、间隔、个数），这里按分段直接算每天的部分，不逐个展开时间点。
  * 不依赖翻译，单独测试。
  */
-import type { AutomationRun, MissedSegment } from "@api/automation";
+import type { AutomationRun, TimeSegment } from "@api/automation";
 
 /** 错过记录的分段；没有分段时（只有一个时间点）当作一段。 */
-export function missedSegments(run: AutomationRun): MissedSegment[] {
+export function missedSegments(run: AutomationRun): TimeSegment[] {
   if (run.missed && run.missed.length > 0) return run.missed;
   return [{ start: run.started_at, step_seconds: 0, count: 1 }];
 }
@@ -78,8 +78,8 @@ export function missedByDay(run: AutomationRun, from: Date, to: Date): MissedDay
  * 一串从早到晚的时间点合成等间隔的分段（和后端存错过的时间点用同一种分法），
  * 日程里合并的计划中用它写成时间段。
  */
-export function toSegments(times: Date[]): MissedSegment[] {
-  const segments: MissedSegment[] = [];
+export function toSegments(times: Date[]): TimeSegment[] {
+  const segments: TimeSegment[] = [];
   for (const time of times) {
     const last = segments.at(-1);
     if (last) {

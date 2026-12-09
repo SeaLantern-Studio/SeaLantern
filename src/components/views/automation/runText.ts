@@ -18,7 +18,7 @@ import { i18n } from "@language";
 import type {
   AutomationAction,
   AutomationRun,
-  MissedSegment,
+  TimeSegment,
   RunError,
   RunMessage,
   RunStatus,
@@ -26,7 +26,7 @@ import type {
   SkippedTrigger,
   StepPathPart,
 } from "@api/automation";
-import { actionKindLabel, describeAction, eventLabel } from "./automationText";
+import { actionKindLabel, describeAction, eventLabel, skippedTrigger } from "./automationText";
 
 /** 动作的一句话名称：类型加内容，例如“发送命令：say hi”。 */
 export function actionLabel(action: AutomationAction): string {
@@ -95,7 +95,7 @@ export interface PlannedRun {
   /** 第一次的时间。 */
   at: string;
   /** 计划的所有时间点，按等间隔分段（和错过的时间点同一种写法）。 */
-  times: MissedSegment[];
+  times: TimeSegment[];
   actions: AutomationAction[];
 }
 
@@ -170,12 +170,11 @@ export const SKIP_REASON_ICONS: Record<SkipReason, Component> = {
   queue_full: ListX,
 };
 
-/** 一次没执行的触发的一句话说明：原因，事件触发时再带上事件内容。 */
+/** 一次没执行的触发的一句话说明：原因加上是怎么触发的（和执行记录抽屉里的写法一致）。 */
 export function describeSkip(item: SkippedTrigger): string {
   const reason = i18n.t(`automation.skip_reason_${item.reason}`);
-  if (item.trigger.kind !== "event") return reason;
-  const values = Object.values(item.trigger.variables).join("，");
-  return values ? `${reason}：${values}` : reason;
+  const trigger = skippedTrigger(item);
+  return trigger ? `${reason}：${trigger}` : reason;
 }
 
 /** 结果标签的颜色，和任务卡片上的一致。 */

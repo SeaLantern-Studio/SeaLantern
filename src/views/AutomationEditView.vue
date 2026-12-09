@@ -37,7 +37,12 @@ import ActionList from "@components/views/automation/ActionList.vue";
 import ActionStepEditor from "@components/views/automation/ActionStepEditor.vue";
 import AdvancedSettings from "@components/views/automation/AdvancedSettings.vue";
 import { EVENT_VARIABLES } from "@components/views/automation/automationText";
-import { createAction, flatten, locate } from "@components/views/automation/actionTree";
+import {
+  createAction,
+  flatten,
+  locate,
+  stepNumbers,
+} from "@components/views/automation/actionTree";
 import "@styles/views/AutomationView.css";
 
 const route = useRoute();
@@ -218,6 +223,7 @@ onMounted(async () => {
 // ---------------------------------------------------------------- 动作
 
 const selected = computed(() => (selectedId.value ? locate(form.actions, selectedId.value) : null));
+const numbers = computed(() => stepNumbers(form.actions));
 
 /** 选中步骤能用的变量：触发事件的变量，加上所在「监听到了」分支的变量。 */
 const stepVariables = computed(() => {
@@ -234,8 +240,10 @@ const stepVariables = computed(() => {
       const action = list[part - 1];
       const branch = loc.path[i + 1];
       if (action?.kind !== "listen") break;
-      if (branch === "match") for (const name of matcherVariables(action.matcher)) names.add(name);
-      list = branch === "match" ? action.on_match : action.on_timeout;
+      if (branch === "on_match") {
+        for (const name of matcherVariables(action.matcher)) names.add(name);
+      }
+      list = branch === "on_match" ? action.on_match : action.on_timeout;
     }
   }
   return [...names];
@@ -297,16 +305,18 @@ watch(isOnce, (once, was) => {
 const scheduleErrors = computed(() => {
   if (form.triggerKind !== "schedule") return {};
   const error = validateSchedule(form.schedule);
-  if (!error) return oncePassed.value ? { time: i18n.t("cron.error_past") } : {};
+  if (!error) return oncePassed.value ? { time: i18n.t("automation.schedule_error_past") } : {};
   if (error === "expression") {
     if (!form.schedule.expression.trim()) {
-      return submitted.value ? { expression: i18n.t("cron.error_expression_required") } : {};
+      return submitted.value
+        ? { expression: i18n.t("automation.schedule_error_expression_required") }
+        : {};
     }
     return submitted.value || expressionTouched.value
-      ? { expression: i18n.t("cron.error_expression") }
+      ? { expression: i18n.t("automation.schedule_error_expression") }
       : {};
   }
-  return submitted.value ? { [error]: i18n.t(`cron.error_${error}`) } : {};
+  return submitted.value ? { [error]: i18n.t(`automation.schedule_error_${error}`) } : {};
 });
 
 const matcherErrors = computed(() =>
@@ -583,6 +593,7 @@ watch(
                 :depth="0"
                 :max-depth="form.settings.max_depth"
                 :invalid-ids="invalidIds"
+                :numbers="numbers"
                 @select="(id: string) => (selectedId = id)"
               />
               <p v-if="actionsError" class="auto-error">{{ actionsError }}</p>
@@ -592,6 +603,7 @@ watch(
                 v-if="selected"
                 :key="selected.action.id"
                 :location="selected"
+                :number="numbers.get(selected.action.id) ?? 0"
                 :variables="stepVariables"
                 :listen-max-seconds="form.settings.listen_max_seconds"
                 :errors="selectedErrors"

@@ -159,9 +159,6 @@ impl Slot {
     /// 停用：正在执行的那次照常执行完，排队的移出（没开始过，不留记录）。
     fn drop_queue(&mut self) {
         self.queue.clear();
-        if let Some(active) = &mut self.active {
-            active.progress.queued = 0;
-        }
     }
 }
 

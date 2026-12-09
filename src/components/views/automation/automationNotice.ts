@@ -1,5 +1,9 @@
 /**
  * 自动任务提醒的文字和要打开的记录（页面提示用，弹出逻辑在 `@composables/useAutomationNotices`）。
+ *
+ * 同样的提醒发成系统通知时，文字由桌面后端拼（`src-tauri/src/desktop/automation_text.rs`），
+ * 要打开的记录由 `OpenTarget::for_notice`（`crates/contract/src/automation/mod.rs`）算。
+ * 改这里的文字或打开位置时，那两处要一起改。
  */
 import { i18n } from "@language";
 import type { AutomationNotice, AutomationOpenTarget } from "@api/automation";
@@ -37,7 +41,6 @@ export function noticeTarget(notice: AutomationNotice): AutomationOpenTarget {
         server_id: notice.server_id,
         task_id: notice.task_id,
         view: "runs",
-        at: notice.run_started_at,
         run_id: notice.run_id,
       }
     : {

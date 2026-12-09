@@ -192,24 +192,7 @@ impl LogRecorder {
         // 启动说明日志（Sea Lantern 来源）：落库后同样广播实时事件，
         // 与进程输出行的"持久化 + 推送"行为保持一致。
         if let Some(writer) = &writer {
-            let instance_id = instance_id.clone();
-            let timestamp = current_timestamp_secs();
-            let line = "服务器启动中...".to_owned();
-            writer.submit(
-                LogSource::SeaLantern,
-                line.clone(),
-                Some(Box::new(move |sequence| {
-                    publish_log_event(LogEvent {
-                        instance_id,
-                        line: ConsoleLogLine {
-                            sequence,
-                            timestamp,
-                            source: "sealantern".to_owned(),
-                            line,
-                        },
-                    });
-                })),
-            );
+            submit_system_line(writer, instance_id.clone(), "服务器启动中...".to_owned());
         }
 
         Self { instance_id, writer, readers }
@@ -218,27 +201,9 @@ impl LogRecorder {
     /// 追加一条 Sea Lantern 来源日志（如停止 / 错误说明），
     /// 落库后同步广播实时事件。
     pub fn append_system_log(&self, line: impl Into<String>) {
-        let Some(writer) = &self.writer else {
-            return;
-        };
-        let instance_id = self.instance_id.clone();
-        let timestamp = current_timestamp_secs();
-        let line = line.into();
-        writer.submit(
-            LogSource::SeaLantern,
-            line.clone(),
-            Some(Box::new(move |sequence| {
-                publish_log_event(LogEvent {
-                    instance_id,
-                    line: ConsoleLogLine {
-                        sequence,
-                        timestamp,
-                        source: "sealantern".to_owned(),
-                        line,
-                    },
-                });
-            })),
-        );
+        if let Some(writer) = &self.writer {
+            submit_system_line(writer, self.instance_id.clone(), line.into());
+        }
     }
 
     /// 收敛管线：flush 剩余日志批次并结束写入任务。
@@ -268,7 +233,12 @@ pub async fn append_detached_system_log(instance_id: &str, directory: &Path, lin
         }
     };
     let writer = LogWriter::start(database);
-    let instance_id = instance_id.to_owned();
+    submit_system_line(&writer, instance_id.to_owned(), line);
+    writer.shutdown().await;
+}
+
+/// 写一条 Sea Lantern 来源日志，落库后广播实时事件。
+fn submit_system_line(writer: &LogWriter, instance_id: String, line: String) {
     let timestamp = current_timestamp_secs();
     writer.submit(
         LogSource::SeaLantern,
@@ -285,7 +255,6 @@ pub async fn append_detached_system_log(instance_id: &str, directory: &Path, lin
             });
         })),
     );
-    writer.shutdown().await;
 }
 
 /// 当前 Unix 时间戳（秒）。

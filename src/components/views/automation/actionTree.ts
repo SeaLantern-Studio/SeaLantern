@@ -1,5 +1,5 @@
 /** 动作树的增删查改（编辑页使用）。 */
-import type { AutomationAction, AutomationActionKind } from "@api/automation";
+import type { AutomationAction, AutomationActionKind, StepPathPart } from "@api/automation";
 
 let nextActionId = 0;
 
@@ -49,8 +49,8 @@ export interface ActionLocation {
   action: AutomationAction;
   /** 嵌套层数：顶层为 0，监听分支内每深一层加 1。 */
   depth: number;
-  /** 例如「3 → 监听到了 → 1」中的各段，供显示步骤位置。 */
-  path: (number | "match" | "timeout")[];
+  /** 步骤位置，和执行记录里的写法相同，例如 `[3, "on_match", 1]`。 */
+  path: StepPathPart[];
 }
 
 export function locate(
@@ -64,21 +64,26 @@ export function locate(
     if (action.id === id) return { list, index, action, depth, path: here };
     if (action.kind === "listen") {
       const found =
-        locate(action.on_match, id, depth + 1, [...here, "match"]) ??
-        locate(action.on_timeout, id, depth + 1, [...here, "timeout"]);
+        locate(action.on_match, id, depth + 1, [...here, "on_match"]) ??
+        locate(action.on_timeout, id, depth + 1, [...here, "on_timeout"]);
       if (found) return found;
     }
   }
   return null;
 }
 
-/** 所有动作（含分支内）的扁平列表，用于校验。 */
+/** 所有动作（含分支内）的扁平列表，从上往下的顺序：监听步骤之后是它的成功分支，再是超时分支。 */
 export function flatten(list: AutomationAction[]): AutomationAction[] {
   return list.flatMap((action) =>
     action.kind === "listen"
       ? [action, ...flatten(action.on_match), ...flatten(action.on_timeout)]
       : [action],
   );
+}
+
+/** 每一步是第几步：从上往下连续数（从 1 起），分支里的步骤也接着数。编辑页左边列表和右栏共用。 */
+export function stepNumbers(list: AutomationAction[]): Map<string, number> {
+  return new Map(flatten(list).map((action, index) => [action.id, index + 1]));
 }
 
 /** 监听动作紧跟在发送命令后面时，会在命令发出前开始监听。 */
