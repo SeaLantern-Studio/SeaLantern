@@ -125,7 +125,8 @@ impl Texts {
         }
     }
 
-    /// 提醒的标题和正文：标题说明发生了什么，正文写哪个服务器上的哪个任务、因为什么。
+    /// 提醒的标题和正文：标题说明发生了什么，正文写哪个服务器上的哪个任务、因为什么；
+    /// “桌面通知”动作用它自己的标题和正文。
     pub fn notice(&self, notice: &AutomationNotice, server: &str) -> (String, String) {
         match notice {
             AutomationNotice::Failed { task_name, error, .. } => (
@@ -159,6 +160,8 @@ impl Texts {
                     ),
                 )
             }
+            // 用户自己写的标题和正文，原样显示
+            AutomationNotice::Message { title, body, .. } => (title.clone(), body.clone()),
         }
     }
 }
