@@ -384,4 +384,96 @@ mod tests {
             "第一条请求就失败时不应建任何文件"
         );
     }
+
+    fn snapshot() -> DownloadSnapshot {
+        DownloadSnapshot {
+            save_path: std::path::PathBuf::from("file.zip"),
+            origin: "test".to_owned(),
+            started: true,
+            downloaded: 600,
+            total_size: 1000,
+            progress_percentage: 60.0,
+            is_finished: false,
+            error: None,
+            failure: None,
+            segments: vec![
+                sealantern_infra::download::DownloadSegment {
+                    start: 0,
+                    end: 500,
+                    done: true,
+                    active: false,
+                },
+                sealantern_infra::download::DownloadSegment {
+                    start: 500,
+                    end: 600,
+                    done: false,
+                    active: true,
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn task_info_carries_progress_and_segments() {
+        let info = to_task_info("t1", &snapshot());
+        assert_eq!(info.id, "t1");
+        assert_eq!((info.downloaded, info.total_size), (600, 1000));
+        assert_eq!(info.status, DownloadTaskStatus::Downloading);
+        assert_eq!((info.error_code, info.http_status), (None, None));
+        assert_eq!(
+            info.segments,
+            vec![
+                DownloadSegment {
+                    start: 0,
+                    end: 500,
+                    done: true,
+                    active: false
+                },
+                DownloadSegment {
+                    start: 500,
+                    end: 600,
+                    done: false,
+                    active: true
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn task_info_carries_failure_code_and_http_status() {
+        let mut failed = snapshot();
+        failed.is_finished = true;
+        failed.error = Some("HTTP 429".into());
+        failed.failure = Some(sealantern_infra::download::DownloadFailure {
+            kind: DownloadFailureKind::RateLimited,
+            http_status: Some(429),
+        });
+        let info = to_task_info("t1", &failed);
+        assert_eq!(info.error_code, Some(DownloadFailureCode::RateLimited));
+        assert_eq!(info.http_status, Some(429));
+        assert!(matches!(info.status, DownloadTaskStatus::Error(_)));
+    }
+
+    #[test]
+    fn every_failure_kind_has_its_own_code() {
+        use DownloadFailureKind as Kind;
+        let kinds = [
+            Kind::RateLimited,
+            Kind::NotFound,
+            Kind::AccessDenied,
+            Kind::ServerError,
+            Kind::RangeUnsupported,
+            Kind::FileChanged,
+            Kind::Network,
+            Kind::FileWrite,
+            Kind::ChecksumMismatch,
+            Kind::Cancelled,
+            Kind::Other,
+        ];
+        let codes: std::collections::HashSet<_> = kinds
+            .into_iter()
+            .map(|kind| format!("{:?}", to_failure_code(kind)))
+            .collect();
+        assert_eq!(codes.len(), kinds.len());
+    }
 }

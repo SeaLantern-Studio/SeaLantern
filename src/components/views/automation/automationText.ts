@@ -22,7 +22,7 @@ import type {
   SkippedTrigger,
 } from "@api/automation";
 import { parseExpression } from "@utils/cronSchedule";
-import { describeSchedule } from "@components/views/cron/scheduleText";
+import { describeSchedule } from "./scheduleText";
 
 /** 事件分组：编辑器的事件选择和筛选菜单共用。 */
 export const EVENT_GROUPS: { key: string; events: AutomationEventKind[] }[] = [

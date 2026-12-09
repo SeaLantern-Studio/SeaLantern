@@ -33,8 +33,7 @@ mod update;
 mod update_install;
 
 pub use automation::{
-    AutomationChanged, AutomationHost, CoreAutomationService, ForegroundCheck, HostError,
-    ServerHost,
+    AutomationHost, CoreAutomationService, HostError, PLANNED_PER_TASK, ServerHost,
 };
 pub use backup::CoreBackupService;
 pub use catalog::CoreServerCatalogService;
@@ -48,7 +47,7 @@ pub use log_recorder::{
     forward_to_capture_senders, register_capture_sender, subscribe_log_events,
 };
 pub use map::CoreWorldMapService;
-pub use notification::{SystemNotifications, SystemNotifier};
+pub use notification::SystemNotifications;
 pub use online_tunnel::CoreOnlineTunnelService;
 pub use player::CorePlayerService;
 pub use player_position::CorePlayerPositionService;

@@ -20,7 +20,7 @@ import {
 import { i18n } from "@language";
 import type { AutomationTask } from "@api/automation";
 import { onceAt, parseExpression } from "@utils/cronSchedule";
-import { formatDateTime, formatRelative } from "@components/views/cron/scheduleText";
+import { formatDateTime, formatRelative } from "./scheduleText";
 import { ACTION_ICONS, actionKindLabel, describeTrigger } from "./automationText";
 import SLTooltip from "@components/common/SLTooltip.vue";
 import TaskIcon from "./TaskIcon.vue";

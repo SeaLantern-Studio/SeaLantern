@@ -27,12 +27,6 @@ impl<E: std::fmt::Display> From<E> for HostError {
     }
 }
 
-/// 软件是否在前台（主窗口显示着、没最小化、有焦点）。只有桌面端软件提供；
-/// “桌面通知”动作据此决定发页面提示还是系统通知。独立服务端没有桌面，不提供。
-pub trait ForegroundCheck: Send + Sync + 'static {
-    fn is_foreground(&self) -> bool;
-}
-
 /// 自动任务需要的服务器能力。
 #[async_trait]
 pub trait AutomationHost: Send + Sync + 'static {

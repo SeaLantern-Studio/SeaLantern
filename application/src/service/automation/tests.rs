@@ -1397,7 +1397,7 @@ struct FakeNotifier {
     sent: std::sync::Mutex<Vec<sealantern_contract::notification::SystemNotification>>,
 }
 
-impl crate::service::SystemNotifier for FakeNotifier {
+impl crate::port::SystemNotifier for FakeNotifier {
     fn notify(&self, notification: sealantern_contract::notification::SystemNotification) {
         self.sent.lock().unwrap().push(notification);
     }
@@ -1405,7 +1405,7 @@ impl crate::service::SystemNotifier for FakeNotifier {
 
 struct FakeForeground(bool);
 
-impl super::ForegroundCheck for FakeForeground {
+impl crate::port::ForegroundCheck for FakeForeground {
     fn is_foreground(&self) -> bool {
         self.0
     }
@@ -1512,4 +1512,76 @@ async fn notify_action_shows_a_page_message_without_a_desktop() {
     assert_eq!(run.status, RunStatus::Succeeded);
     assert_eq!(run.steps[0].status, StepStatus::Succeeded);
     assert_eq!(messages.try_recv().unwrap().title, "提醒");
+}
+
+// ---------------------------------------------------------------- 日程里的计划时间
+
+fn schedule_draft(name: &str, cron_expression: &str) -> AutomationTaskDraft {
+    let mut task = draft(vec![wait("a1", 1)]);
+    task.name = name.into();
+    task.trigger = AutomationTrigger::Schedule { cron_expression: cron_expression.into() };
+    task
+}
+
+#[tokio::test]
+async fn planned_times_follow_the_real_schedule() {
+    let fixture = Fixture::new(false).await;
+    // 自定义表达式（每天 3:30 和 15:30）也能算出来
+    let custom = fixture
+        .service
+        .create(schedule_draft("自定义", "0 30 3,15 * * *"))
+        .await
+        .unwrap();
+    let hourly = fixture
+        .service
+        .create(schedule_draft("每小时", "0 0 * * * *"))
+        .await
+        .unwrap();
+    let mut disabled = schedule_draft("停用", "0 0 * * * *");
+    disabled.enabled = false;
+    fixture.service.create(disabled).await.unwrap();
+
+    let now = chrono::Utc::now();
+    let to = now + chrono::Duration::days(2);
+    let planned = fixture
+        .service
+        .planned_between(SERVER, now - chrono::Duration::days(1), to)
+        .await
+        .unwrap();
+
+    let custom_times: Vec<_> = planned.iter().filter(|p| p.task_id == custom.id).collect();
+    assert_eq!(custom_times.len(), 4, "两天里每天两次");
+    assert!(custom_times.iter().all(|p| p.task_name == "自定义"));
+    let hourly_count = planned.iter().filter(|p| p.task_id == hourly.id).count();
+    assert!((47..=48).contains(&hourly_count), "{hourly_count}");
+    assert!(
+        planned
+            .iter()
+            .all(|p| p.task_id == custom.id || p.task_id == hourly.id)
+    );
+    // 从现在算起，按时间排好
+    assert!(planned.iter().all(|p| p.at > now && p.at < to));
+    assert!(planned.windows(2).all(|pair| pair[0].at <= pair[1].at));
+}
+
+#[tokio::test]
+async fn planned_times_stop_at_the_remaining_run_count() {
+    let fixture = Fixture::new(false).await;
+    let mut limited = schedule_draft("限次", "0 0 * * * *");
+    limited.settings.max_runs = Some(3);
+    let task = fixture.service.create(limited).await.unwrap();
+    fixture
+        .service
+        .trigger(&task.id, schedule_trigger(), TriggerMode::Auto)
+        .await
+        .unwrap();
+    fixture.settle(&task.id).await;
+
+    let now = chrono::Utc::now();
+    let planned = fixture
+        .service
+        .planned_between(SERVER, now, now + chrono::Duration::days(1))
+        .await
+        .unwrap();
+    assert_eq!(planned.len(), 2, "总共 3 次，已经执行过 1 次");
 }

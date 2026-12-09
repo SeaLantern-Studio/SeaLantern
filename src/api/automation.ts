@@ -313,6 +313,17 @@ export const automationApi = {
       to: to.toISOString(),
     });
   },
+  /**
+   * 某个服务器在一段时间内计划执行的时间点，日程视图用。由后端按实际执行用的定时规则计算：
+   * 只算启用中的定时任务，从现在起，设了总执行次数的只算到剩余次数。
+   */
+  plannedBetween(serverId: string, from: Date, to: Date): Promise<AutomationPlannedRun[]> {
+    return invoke("list_automation_planned_between", {
+      server_id: serverId,
+      from: from.toISOString(),
+      to: to.toISOString(),
+    });
+  },
   /** 按编号取一次执行（包括已删除任务的），从提醒打开详情时用。 */
   getRun(serverId: string, runId: string): Promise<AutomationRun | null> {
     return invoke("get_automation_run", { server_id: serverId, run_id: runId });
@@ -387,6 +398,13 @@ export const automationApi = {
 
 /** 触发了但没执行的原因：次数保护拦截、正在执行时跳过、排队已满。 */
 export type SkipReason = "rate_limit" | "running" | "queue_full";
+
+/** 日程里“计划中”的一次：启用中的定时任务将来会在 `at` 执行。 */
+export interface AutomationPlannedRun {
+  task_id: string;
+  task_name: string;
+  at: string;
+}
 
 /** 一次没执行的触发。 */
 export interface SkippedTrigger {
@@ -486,12 +504,4 @@ export interface PatternTest {
   /** 规则写错时的说明（后端正则引擎的原文）。 */
   error: string | null;
   lines: PatternTestLine[];
-}
-
-let nextActionId = 0;
-
-/** 生成动作的本地标识，用于编辑器里的列表 key 和选中状态。 */
-export function newActionId(): string {
-  nextActionId += 1;
-  return `a${Date.now().toString(36)}${nextActionId}`;
 }

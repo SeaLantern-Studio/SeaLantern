@@ -10,7 +10,7 @@ mod app_id;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use sealantern_application::service::SystemNotifier;
+use sealantern_application::port::SystemNotifier;
 use sealantern_contract::notification::SystemNotification;
 use tauri::{AppHandle, Manager};
 use tauri_plugin_notification::NotificationExt;

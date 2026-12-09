@@ -4,15 +4,23 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use sealantern_contract::AutomationServiceError;
 use sealantern_contract::automation::{
-    AutomationLogFormat, AutomationRun, AutomationRunPage, AutomationTask, AutomationTaskDraft,
+    AutomationChanged, AutomationLogFormat, AutomationMessage, AutomationNotice,
+    AutomationPlannedRun, AutomationRun, AutomationRunPage, AutomationTask, AutomationTaskDraft,
     PatternTest, RunNowOutcome, SkippedTrigger, SkippedTriggerPage,
 };
+use tokio::sync::broadcast;
 
 /// 要移出队列的排队执行。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DequeueTarget {
     All,
     Runs(Vec<String>),
+}
+
+/// 软件是否在前台（主窗口显示着、没最小化、有焦点）。只有桌面端软件提供；
+/// “桌面通知”动作据此决定发页面提示还是系统通知。独立服务端没有桌面，不提供。
+pub trait ForegroundCheck: Send + Sync + 'static {
+    fn is_foreground(&self) -> bool;
 }
 
 /// 自动任务宿主能力端口。
@@ -112,6 +120,16 @@ pub trait AutomationService: Send + Sync {
         to: DateTime<Utc>,
     ) -> Result<Vec<SkippedTrigger>, AutomationServiceError>;
 
+    /// 某服务器在时间区间内计划执行的时间点（日程用）：启用中的定时任务，从区间开始和
+    /// 现在中较晚的那个算起；设了总执行次数的只算到剩余次数，每个任务最多
+    /// [`PLANNED_PER_TASK`](crate::service::PLANNED_PER_TASK) 个。
+    async fn planned_between(
+        &self,
+        server_id: &str,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+    ) -> Result<Vec<AutomationPlannedRun>, AutomationServiceError>;
+
     /// 这台服务器的日志格式认得怎么样（编辑页提示和规则测试用）。
     async fn log_format(
         &self,
@@ -125,4 +143,13 @@ pub trait AutomationService: Send + Sync {
         pattern: &str,
         lines: Vec<String>,
     ) -> Result<PatternTest, AutomationServiceError>;
+
+    /// 订阅执行失败、未执行的提醒。
+    fn subscribe_notices(&self) -> broadcast::Receiver<AutomationNotice>;
+
+    /// 订阅“桌面通知”动作在前台（或没有桌面）时发的页面提示。
+    fn subscribe_messages(&self) -> broadcast::Receiver<AutomationMessage>;
+
+    /// 订阅任务状态变化。
+    fn subscribe_changes(&self) -> broadcast::Receiver<AutomationChanged>;
 }

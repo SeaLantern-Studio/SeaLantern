@@ -8,8 +8,8 @@ use serde::Deserialize;
 
 use sealantern_application::port::{AutomationService, DequeueTarget};
 use sealantern_contract::automation::{
-    AutomationLogFormat, AutomationRun, AutomationRunPage, AutomationTask, AutomationTaskDraft,
-    PatternTest, RunNowOutcome, SkippedTrigger, SkippedTriggerPage,
+    AutomationLogFormat, AutomationPlannedRun, AutomationRun, AutomationRunPage, AutomationTask,
+    AutomationTaskDraft, PatternTest, RunNowOutcome, SkippedTrigger, SkippedTriggerPage,
 };
 
 use super::super::error::HttpError;
@@ -203,6 +203,20 @@ pub async fn automation_skipped_between(
         state
             .automation()
             .skipped_between(&server_id, range.from, range.to)
+            .await?,
+    ))
+}
+
+/// `GET /api/instances/{server_id}/automation-planned?from=&to=`
+pub async fn automation_planned_between(
+    State(state): State<AppState>,
+    Path(server_id): Path<String>,
+    Query(range): Query<RangeQuery>,
+) -> Result<Json<Vec<AutomationPlannedRun>>> {
+    Ok(Json(
+        state
+            .automation()
+            .planned_between(&server_id, range.from, range.to)
             .await?,
     ))
 }

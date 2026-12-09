@@ -5,8 +5,8 @@ use sealantern_application::port::{AutomationService, DequeueTarget};
 use sealantern_application::services::AppServices;
 use sealantern_contract::AutomationServiceError;
 use sealantern_contract::automation::{
-    AutomationLogFormat, AutomationRun, AutomationRunPage, AutomationTask, AutomationTaskDraft,
-    PatternTest, RunNowOutcome, SkippedTrigger, SkippedTriggerPage,
+    AutomationLogFormat, AutomationPlannedRun, AutomationRun, AutomationRunPage, AutomationTask,
+    AutomationTaskDraft, PatternTest, RunNowOutcome, SkippedTrigger, SkippedTriggerPage,
 };
 use tauri::State;
 
@@ -171,6 +171,20 @@ pub async fn list_automation_skipped_between(
     services
         .automation()
         .skipped_between(&server_id, from, to)
+        .await
+}
+
+/// 某服务器在时间区间内计划执行的时间点（日程用）。
+#[tauri::command(rename_all = "snake_case")]
+pub async fn list_automation_planned_between(
+    services: State<'_, AppServices>,
+    server_id: String,
+    from: DateTime<Utc>,
+    to: DateTime<Utc>,
+) -> Result<Vec<AutomationPlannedRun>> {
+    services
+        .automation()
+        .planned_between(&server_id, from, to)
         .await
 }
 

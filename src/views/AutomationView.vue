@@ -7,6 +7,7 @@ import { i18n } from "@language";
 import { useServerStore } from "@stores/serverStore";
 import {
   automationApi,
+  type AutomationPlannedRun,
   type AutomationRun,
   type AutomationTask,
   type SkippedTrigger,
@@ -66,6 +67,7 @@ const historyFocusSkipId = ref<string | null>(null);
 const tasks = ref<AutomationTask[]>([]);
 const runs = ref<AutomationRun[]>([]);
 const skipped = ref<SkippedTrigger[]>([]);
+const planned = ref<AutomationPlannedRun[]>([]);
 const loading = ref(false);
 const loaded = ref(false);
 const now = ref(Date.now());
@@ -273,13 +275,33 @@ async function loadTasks(silent = false, reorder = !silent) {
 async function loadRuns() {
   if (!serverId.value || tab.value !== "schedule") return;
   const { from, to } = bounds.value;
-  [runs.value, skipped.value] = await Promise.all([
+  [runs.value, skipped.value, planned.value] = await Promise.all([
     automationApi.runs(serverId.value, from, to),
     automationApi.skippedBetween(serverId.value, from, to),
+    automationApi.plannedBetween(serverId.value, from, to),
   ]);
 }
 
 watch([tab, () => range.value, serverId], () => loadRuns());
+
+// 计划时间由后端按任务定义算：启停、改定时、改次数、删除任务后重新取
+const plannedKey = computed(() =>
+  JSON.stringify(
+    tasks.value.map((task) => [
+      task.id,
+      task.name,
+      task.enabled,
+      task.trigger,
+      task.settings.max_runs,
+      task.run_count,
+    ]),
+  ),
+);
+watch(plannedKey, async () => {
+  if (!serverId.value || tab.value !== "schedule") return;
+  const { from, to } = bounds.value;
+  planned.value = await automationApi.plannedBetween(serverId.value, from, to);
+});
 
 watch(serverId, () => {
   taskFilters.value = { triggers: [], statuses: [], actions: [] };
@@ -635,6 +657,7 @@ onDeactivated(() => {
       :tasks="tasks"
       :runs="runs"
       :skipped="skipped"
+      :planned="planned"
       :from="bounds.from"
       :to="bounds.to"
       :now="now"

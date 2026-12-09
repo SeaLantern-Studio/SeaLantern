@@ -5,7 +5,7 @@
 //! - `automation-message`：“桌面通知”动作在前台时的页面提示（引擎决定发哪种）；
 //! - `automation-changed`：某个任务的进度、状态有变化，前端据此刷新。
 
-use sealantern_application::port::{InstanceService, SettingsService};
+use sealantern_application::port::{AutomationService, InstanceService, SettingsService};
 use sealantern_application::services::AppServices;
 use sealantern_contract::automation::{AutomationNotice, OpenTarget};
 use sealantern_contract::notification::SystemNotification;
