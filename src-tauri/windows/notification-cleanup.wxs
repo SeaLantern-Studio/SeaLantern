@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  卸载时删掉软件发系统通知前登记的程序 ID（见 src-tauri/src/desktop/notification/app_id.rs）。
+  由 tauri.conf.json 的 bundle.windows.wix.fragmentPaths / componentRefs 引入。
+  MSI 的组件必须有一个 KeyPath，这里照 Tauri 模板里其他组件的做法，
+  在安装包本来就写的 HKCU\Software\FPS_Z\Sea Lantern 下记一个标记值，卸载时一起删掉。
+-->
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Fragment>
+    <DirectoryRef Id="INSTALLDIR">
+      <Component Id="NotificationAppIdCleanup" Guid="*">
+        <RegistryValue Root="HKCU" Key="Software\FPS_Z\Sea Lantern" Name="Notification Cleanup" Type="integer" Value="1" KeyPath="yes" />
+        <RemoveRegistryKey Root="HKCU" Key="Software\Classes\AppUserModelId\com.fpsz.sea-lantern" Action="removeOnUninstall" />
+      </Component>
+    </DirectoryRef>
+  </Fragment>
+</Wix>

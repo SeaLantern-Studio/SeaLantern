@@ -26,10 +26,12 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use sealantern_contract::AutomationServiceError;
 use sealantern_contract::automation::{
-    AutomationLogFormat, AutomationNotice, AutomationRun, AutomationRunPage, AutomationTask,
-    AutomationTaskDraft, AutomationTrigger, PatternTest, RunError, RunMessage, RunNowOutcome,
-    RunStatus, RunTrigger, RunningState, SkippedTrigger, SkippedTriggerPage,
+    AutomationLogFormat, AutomationMessage, AutomationNotice, AutomationRun, AutomationRunPage,
+    AutomationTask, AutomationTaskDraft, AutomationTrigger, OpenTarget, PatternTest, RunError,
+    RunMessage, RunNowOutcome, RunStatus, RunTrigger, RunningState, SkippedTrigger,
+    SkippedTriggerPage,
 };
+use sealantern_contract::notification::SystemNotification;
 use sealantern_core::instance::InstanceId;
 use sealantern_feature::config::instance::{AutomationTaskEntry, DocumentStore};
 use sealantern_feature::server::automation::event::is_ready_line;
@@ -41,11 +43,11 @@ use sealantern_feature::server::{
 };
 use tokio::sync::{Mutex, broadcast, watch};
 
-pub use host::{AutomationHost, DesktopNotifier, HostError, ServerHost};
+pub use host::{AutomationHost, ForegroundCheck, HostError, ServerHost};
 
 use crate::port::{AutomationService, DequeueTarget, InstanceService};
 
-use super::{CoreInstanceService, LogEvent, ServerLifecycleEvent};
+use super::{CoreInstanceService, LogEvent, ServerLifecycleEvent, SystemNotifications};
 use engine::TriggerMode;
 
 const TARGET: &str = "sealantern.application.automation";
@@ -190,8 +192,12 @@ pub struct CoreAutomationService<H: AutomationHost = ServerHost> {
     scheduler: Mutex<Option<SchedulerHandle>>,
     /// 每台服务器这次运行的日志格式。
     logs: std::sync::Mutex<HashMap<String, log_format::ServerLog>>,
-    /// 桌面通知；没有桌面（独立服务端）时为空，“桌面通知”动作跳过。
-    notifier: std::sync::OnceLock<Arc<dyn DesktopNotifier>>,
+    /// “桌面通知”动作在前台时发的页面提示。
+    messages: broadcast::Sender<AutomationMessage>,
+    /// 软件是否在前台；没有桌面（独立服务端）时为空，“桌面通知”动作一律发页面提示。
+    foreground: std::sync::OnceLock<Arc<dyn ForegroundCheck>>,
+    /// 系统通知的发送入口。
+    notifications: Arc<SystemNotifications>,
 }
 
 fn storage_error(error: impl std::fmt::Display) -> AutomationServiceError {
@@ -210,7 +216,11 @@ fn draft_error(problem: DraftProblem) -> AutomationServiceError {
 }
 
 impl<H: AutomationHost> CoreAutomationService<H> {
-    pub fn new(instance: Arc<CoreInstanceService>, host: H) -> Arc<Self> {
+    pub fn new(
+        instance: Arc<CoreInstanceService>,
+        host: H,
+        notifications: Arc<SystemNotifications>,
+    ) -> Arc<Self> {
         Arc::new_cyclic(|me| Self {
             me: me.clone(),
             instance,
@@ -220,15 +230,43 @@ impl<H: AutomationHost> CoreAutomationService<H> {
             changes: broadcast::channel(256).0,
             scheduler: Mutex::new(None),
             logs: std::sync::Mutex::new(HashMap::new()),
-            notifier: std::sync::OnceLock::new(),
+            messages: broadcast::channel(64).0,
+            foreground: std::sync::OnceLock::new(),
+            notifications,
         })
     }
 
-    /// 桌面端启动时接上桌面通知。只能接一次。
-    pub fn set_desktop_notifier(&self, notifier: Arc<dyn DesktopNotifier>) {
-        if self.notifier.set(notifier).is_err() {
-            tracing::warn!(target: TARGET, "desktop notifier already set");
+    /// 桌面端启动时接上前台判断。只能接一次。
+    pub fn set_foreground_check(&self, check: Arc<dyn ForegroundCheck>) {
+        if self.foreground.set(check).is_err() {
+            tracing::warn!(target: TARGET, "foreground check already set");
         }
+    }
+
+    /// 订阅“桌面通知”动作在前台（或没有桌面）时发的页面提示。
+    pub fn subscribe_messages(&self) -> broadcast::Receiver<AutomationMessage> {
+        self.messages.subscribe()
+    }
+
+    /// “桌面通知”动作：软件不在前台时发系统通知，点开打开这次执行；
+    /// 在前台或没有桌面（独立服务端、浏览器）时发页面提示。
+    fn deliver_message(&self, message: AutomationMessage) {
+        let background = self
+            .foreground
+            .get()
+            .is_some_and(|check| !check.is_foreground());
+        if background {
+            let notification = SystemNotification {
+                title: message.title.clone(),
+                body: message.body.clone(),
+                kind: OpenTarget::NOTIFICATION_KIND.to_owned(),
+                data: serde_json::to_string(&OpenTarget::for_message(&message)).unwrap_or_default(),
+            };
+            if self.notifications.notify(notification) {
+                return;
+            }
+        }
+        let _ = self.messages.send(message);
     }
 
     /// 订阅执行失败、未执行的提醒。

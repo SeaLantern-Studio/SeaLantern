@@ -45,13 +45,16 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
-    "resources": ["../LICENSE", "../NOTICE"],
+    "resources": ["../LICENSE", "../NOTICE", "icons/128x128.png"],
     "windows": {
       "wix": {
-        "language": "zh-CN"
+        "language": "zh-CN",
+        "fragmentPaths": ["windows/notification-cleanup.wxs"],
+        "componentRefs": ["NotificationAppIdCleanup"]
       },
       "nsis": {
-        "languages": ["SimpChinese"]
+        "languages": ["SimpChinese"],
+        "installerHooks": "windows/installer-hooks.nsh"
       }
     },
     "linux": {

@@ -8,10 +8,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use async_trait::async_trait;
 use sealantern_contract::AutomationServiceError;
 use sealantern_contract::automation::{
-    AutomationAction, AutomationEventKind, AutomationNotice, AutomationSettings,
+    AutomationAction, AutomationEventKind, AutomationNotice, AutomationRun, AutomationSettings,
     AutomationTaskDraft, AutomationTrigger, BackupWhenRunning, EventMatcher, ListenBranch,
-    LogFormatStatus, RunNowOutcome, RunStatus, RunTriggerKind, SkipReason, StepPathPart,
-    StepStatus, WhenRunning, WhenUnmet,
+    LogFormatStatus, OpenTarget, RunNowOutcome, RunStatus, RunTriggerKind, SkipReason,
+    StepPathPart, StepStatus, WhenRunning, WhenUnmet,
 };
 use sealantern_contract::backup::BackupContentType;
 use sealantern_contract::console::ConsoleLogLine;
@@ -220,7 +220,11 @@ impl Fixture {
         InstanceService::create(instance.as_ref(), spec(dir.clone()))
             .await
             .unwrap();
-        let service = CoreAutomationService::new(instance, FakeHost::new(print_ready));
+        let service = CoreAutomationService::new(
+            instance,
+            FakeHost::new(print_ready),
+            Arc::new(super::SystemNotifications::default()),
+        );
         Self { service, dir, _root: TempRoot(root) }
     }
 
@@ -859,7 +863,11 @@ async fn unfinished_runs_are_marked_interrupted_on_recovery() {
 
     // 模拟软件退出后重新启动：新的服务读同一份数据
     let instance = fixture.service.instance.clone();
-    let restarted = CoreAutomationService::new(instance, FakeHost::new(false));
+    let restarted = CoreAutomationService::new(
+        instance,
+        FakeHost::new(false),
+        Arc::new(super::SystemNotifications::default()),
+    );
     restarted.recover().await;
     let page = restarted
         .task_runs(SERVER, &task.id, None, 10)
@@ -1386,12 +1394,42 @@ async fn new_and_re_enabled_tasks_do_not_count_earlier_times_as_missed() {
 
 #[derive(Default)]
 struct FakeNotifier {
-    sent: std::sync::Mutex<Vec<sealantern_contract::automation::AutomationMessage>>,
+    sent: std::sync::Mutex<Vec<sealantern_contract::notification::SystemNotification>>,
 }
 
-impl super::DesktopNotifier for FakeNotifier {
-    fn notify(&self, message: sealantern_contract::automation::AutomationMessage) {
-        self.sent.lock().unwrap().push(message);
+impl crate::service::SystemNotifier for FakeNotifier {
+    fn notify(&self, notification: sealantern_contract::notification::SystemNotification) {
+        self.sent.lock().unwrap().push(notification);
+    }
+}
+
+struct FakeForeground(bool);
+
+impl super::ForegroundCheck for FakeForeground {
+    fn is_foreground(&self) -> bool {
+        self.0
+    }
+}
+
+impl Fixture {
+    /// 接上桌面：软件是否在前台由 `foreground` 决定。
+    fn with_desktop(&self, foreground: bool) -> Arc<FakeNotifier> {
+        let notifier = Arc::new(FakeNotifier::default());
+        self.service.notifications.set_notifier(notifier.clone());
+        self.service
+            .set_foreground_check(Arc::new(FakeForeground(foreground)));
+        notifier
+    }
+
+    async fn run_notify(&self, title: &str, message: &str) -> AutomationRun {
+        let task = self
+            .service
+            .create(draft(vec![notify("a1", title, message)]))
+            .await
+            .unwrap();
+        self.service.run_now(&task.id).await.unwrap();
+        self.settle(&task.id).await;
+        self.only_run(&task.id).await
     }
 }
 
@@ -1404,10 +1442,10 @@ fn notify(id: &str, title: &str, message: &str) -> AutomationAction {
 }
 
 #[tokio::test]
-async fn notify_action_fills_variables_and_points_at_the_run() {
+async fn notify_action_sends_a_system_notification_in_the_background() {
     let fixture = Fixture::new(false).await;
-    let notifier = Arc::new(FakeNotifier::default());
-    fixture.service.set_desktop_notifier(notifier.clone());
+    let notifier = fixture.with_desktop(false);
+    let mut messages = fixture.service.subscribe_messages();
     let mut welcome = draft(vec![notify("a1", "欢迎 {player}", "来自 {ip}\n{unknown}")]);
     welcome.trigger = AutomationTrigger::Event(matcher(AutomationEventKind::PlayerLogin));
     let task = fixture.service.create(welcome).await.unwrap();
@@ -1434,10 +1472,14 @@ async fn notify_action_fills_variables_and_points_at_the_run() {
     // 变量里的换行去掉；正文自己的换行和不认识的变量原样保留
     assert_eq!(sent[0].title, "欢迎 Steve");
     assert_eq!(sent[0].body, "来自 1.2.3.4\n{unknown}");
+    // 点开时交回的内容指向这次执行
+    assert_eq!(sent[0].kind, OpenTarget::NOTIFICATION_KIND);
+    let target: OpenTarget = serde_json::from_str(&sent[0].data).unwrap();
     assert_eq!(
-        (sent[0].run_id.as_str(), sent[0].run_started_at),
-        (run.id.as_str(), run.started_at)
+        (target.run_id.as_deref(), target.at, target.view.as_str()),
+        (Some(run.id.as_str()), run.started_at, "runs")
     );
+    assert!(messages.try_recv().is_err(), "不在前台时不发页面提示");
     assert!(
         fixture
             .host()
@@ -1450,18 +1492,24 @@ async fn notify_action_fills_variables_and_points_at_the_run() {
 }
 
 #[tokio::test]
-async fn notify_action_is_skipped_without_a_desktop() {
+async fn notify_action_shows_a_page_message_in_the_foreground() {
     let fixture = Fixture::new(false).await;
-    let task = fixture
-        .service
-        .create(draft(vec![notify("a1", "提醒", ""), wait("a2", 1)]))
-        .await
-        .unwrap();
-    fixture.service.run_now(&task.id).await.unwrap();
-    fixture.settle(&task.id).await;
-    let run = fixture.only_run(&task.id).await;
-    assert_eq!(run.status, RunStatus::SucceededWithSkips);
-    assert_eq!(run.steps[0].status, StepStatus::Skipped);
-    assert_eq!(run.steps[0].message.as_ref().unwrap().code, "no_desktop");
-    assert_eq!(run.steps[1].status, StepStatus::Succeeded);
+    let notifier = fixture.with_desktop(true);
+    let mut messages = fixture.service.subscribe_messages();
+    let run = fixture.run_notify("提醒", "正文").await;
+    assert_eq!(run.status, RunStatus::Succeeded);
+    assert!(notifier.sent.lock().unwrap().is_empty());
+    let message = messages.try_recv().unwrap();
+    assert_eq!((message.title.as_str(), message.body.as_str()), ("提醒", "正文"));
+    assert_eq!(message.run_id, run.id);
+}
+
+#[tokio::test]
+async fn notify_action_shows_a_page_message_without_a_desktop() {
+    let fixture = Fixture::new(false).await;
+    let mut messages = fixture.service.subscribe_messages();
+    let run = fixture.run_notify("提醒", "").await;
+    assert_eq!(run.status, RunStatus::Succeeded);
+    assert_eq!(run.steps[0].status, StepStatus::Succeeded);
+    assert_eq!(messages.try_recv().unwrap().title, "提醒");
 }
