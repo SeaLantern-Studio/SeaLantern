@@ -1744,7 +1744,6 @@
       "msg_server_exited": "服务器在启动过程中退出",
       "msg_ready_in": "启动完成，用时 {{seconds}} 秒",
       "msg_ended_as_failed": "由「结束任务」结束，记为失败",
-      "msg_no_desktop": "没有桌面环境，已跳过",
       "msg_cancelled": "已取消",
       "msg_server_running": "服务器正在运行",
       "msg_backup_done": "已备份为 {{name}}",
