@@ -8,7 +8,8 @@ import { CalendarDays } from "lucide-vue-next";
 import { i18n } from "@language";
 import SLPopover from "@components/common/SLPopover.vue";
 import SLDateRangeCalendar from "@components/common/SLDateRangeCalendar.vue";
-import { rangeBounds, toDateInput, type DateRange, type RangePreset } from "./filters";
+import { toDateKey } from "@utils/dateKey";
+import { rangeBounds, type DateRange, type RangePreset } from "./filters";
 
 const PRESETS: RangePreset[] = [
   "recent",
@@ -32,7 +33,7 @@ function presetDays(preset: RangePreset): { from: string; to: string } {
   const bounds = rangeBounds({ ...draft, preset });
   const last = new Date(bounds.to);
   last.setDate(last.getDate() - 1);
-  return { from: toDateInput(bounds.from), to: toDateInput(last) };
+  return { from: toDateKey(bounds.from), to: toDateKey(last) };
 }
 
 watch(open, (value) => {

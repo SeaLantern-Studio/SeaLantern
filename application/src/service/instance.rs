@@ -113,7 +113,7 @@ impl CoreInstanceService {
             .find(|item| item.instance.document.id.as_str() == id.as_str())
     }
 
-    /// 受信任实例的目录列表，供实例文档级访问者（cron/备份等）按
+    /// 受信任实例的目录列表，供实例文档级访问者（自动任务/备份等）按
     /// `DocumentStore` 打开 `sl.json`。未标记/已忽略的实例不在列——
     /// 它们的任务不应被自动调度执行。
     pub(crate) async fn trusted_instance_dirs(&self) -> Result<Vec<PathBuf>, InstanceError> {

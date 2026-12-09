@@ -6,12 +6,16 @@
 use chrono::{DateTime, TimeZone, Utc};
 use rusqlite::Row;
 use sealantern_contract::automation::{
-    AutomationRun, LastRun, MissedSegment, RunStatus, SkipReason, SkippedTrigger,
+    AutomationRun, LastRun, RunStatus, SkipReason, SkippedTrigger, TimeSegment,
 };
 use sealantern_infra::persistence::{Migration, PersistenceError, SqlValue, SqliteDatabase};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+/// 自动任务的全部表。自动任务没有随任何版本发布过，表结构有变化直接改这里，不追加新版本。
+///
+/// 错过合成一条执行记录，时间点分段存在 `automation_runs.missed`；调度把检查到的时间点记在
+/// `automation_task_state.checked_until`，软件重新运行时据此算出错过了哪些。
 pub(crate) const MIGRATION: Migration = Migration {
     version: 2,
     name: "automation",
@@ -27,7 +31,8 @@ pub(crate) const MIGRATION: Migration = Migration {
          status TEXT NOT NULL,\
          error TEXT,\
          steps TEXT NOT NULL,\
-         recordings TEXT NOT NULL\
+         recordings TEXT NOT NULL,\
+         missed TEXT\
      );\
      CREATE INDEX automation_runs_task ON automation_runs (task_id, started_at);\
      CREATE INDEX automation_runs_started ON automation_runs (started_at);\
@@ -46,17 +51,9 @@ pub(crate) const MIGRATION: Migration = Migration {
      CREATE TABLE automation_task_state (\
          task_id TEXT PRIMARY KEY NOT NULL,\
          run_count INTEGER NOT NULL DEFAULT 0,\
-         skipped_unseen INTEGER NOT NULL DEFAULT 0\
+         skipped_unseen INTEGER NOT NULL DEFAULT 0,\
+         checked_until INTEGER\
      );",
-};
-
-/// 错过合成一条记录（时间点分段存在 `missed` 列），调度记下检查到的时间点，
-/// 软件重新运行时据此算出错过了哪些。
-pub(crate) const MIGRATION_MISSED: Migration = Migration {
-    version: 3,
-    name: "automation_missed",
-    sql: "ALTER TABLE automation_runs ADD COLUMN missed TEXT;\
-     ALTER TABLE automation_task_state ADD COLUMN checked_until INTEGER;",
 };
 
 /// 卡片上的计数。
@@ -121,7 +118,7 @@ const RUN_COLUMNS: &str = "id, task_id, task_name, task_deleted, trigger, queued
                            finished_at, status, error, steps, recordings, missed";
 
 /// 错过的时间点存成 `[[起点（秒）, 间隔（秒）, 个数], …]`，比逐个写时间短得多。
-fn missed_json(segments: &[MissedSegment]) -> SqlValue {
+fn missed_json(segments: &[TimeSegment]) -> SqlValue {
     if segments.is_empty() {
         return SqlValue::Null;
     }
@@ -138,7 +135,7 @@ fn missed_json(segments: &[MissedSegment]) -> SqlValue {
     json(&packed)
 }
 
-fn parse_missed(raw: Option<String>) -> Vec<MissedSegment> {
+fn parse_missed(raw: Option<String>) -> Vec<TimeSegment> {
     let Some(raw) = raw else {
         return Vec::new();
     };
@@ -146,7 +143,7 @@ fn parse_missed(raw: Option<String>) -> Vec<MissedSegment> {
     packed
         .into_iter()
         .filter_map(|[start, step, count]| {
-            Some(MissedSegment {
+            Some(TimeSegment {
                 start: Utc.timestamp_opt(start, 0).single()?,
                 step_seconds: u32::try_from(step).ok()?,
                 count: u32::try_from(count).ok()?,
@@ -277,16 +274,17 @@ pub async fn last_run(
 ) -> Result<Option<LastRun>, PersistenceError> {
     database
         .query_one(
-            "SELECT CASE WHEN status = 'missed' THEN COALESCE(finished_at, started_at) \
+            "SELECT id, CASE WHEN status = 'missed' THEN COALESCE(finished_at, started_at) \
                     ELSE started_at END, status, error FROM automation_runs \
              WHERE task_id = ?1 AND status NOT IN ('running', 'queued') \
              ORDER BY started_at DESC LIMIT 1",
             [text(task_id)],
             |row| {
-                let error: Option<String> = row.get(2)?;
+                let error: Option<String> = row.get(3)?;
                 Ok(LastRun {
-                    at: from_millis(row.get(0)?),
-                    status: parse_enum(row, 1)?,
+                    id: row.get(0)?,
+                    at: from_millis(row.get(1)?),
+                    status: parse_enum(row, 2)?,
                     error: error.and_then(|raw| serde_json::from_str(&raw).ok()),
                 })
             },
@@ -737,12 +735,12 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let database = open_instance_database(directory.path()).await.unwrap();
         let segments = vec![
-            MissedSegment {
+            TimeSegment {
                 start: from_millis(60_000),
                 step_seconds: 60,
                 count: 100,
             },
-            MissedSegment {
+            TimeSegment {
                 start: from_millis(10_000_000),
                 step_seconds: 0,
                 count: 1,
@@ -785,7 +783,10 @@ mod tests {
         missed.finished_at = Some(from_millis(5_000));
         save_run(&database, &missed).await.unwrap();
         let last = last_run(&database, "t1").await.unwrap().unwrap();
-        assert_eq!((last.at, last.status), (from_millis(5_000), RunStatus::Missed));
+        assert_eq!(
+            (last.id.as_str(), last.at, last.status),
+            ("m1", from_millis(5_000), RunStatus::Missed)
+        );
     }
 
     #[tokio::test]

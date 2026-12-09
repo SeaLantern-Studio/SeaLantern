@@ -43,7 +43,7 @@ export interface PlayerProfile {
  *
  * 参数键名约定：所有 `invoke` 调用统一用 snake_case，与后端
  * `#[tauri::command(rename_all = "snake_case")]` 对齐。其它子模块
- * (instance / console / cron / download 等) 同样遵守此约定。
+ * (instance / console / automation / download 等) 同样遵守此约定。
  */
 export const playerApi = {
   /**

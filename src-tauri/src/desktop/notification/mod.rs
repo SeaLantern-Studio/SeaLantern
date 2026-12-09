@@ -1,8 +1,7 @@
 //! 系统通知：发送，以及把点击交回给发出它的功能。
 //!
-//! 各功能通过 [`SystemNotifications`](sealantern_application::service::SystemNotifications)
-//! 发通知，这里是它在桌面端的实现（[`TauriSystemNotifier`]）。通知里带着发送方的
-//! `kind` 和 `data`；点开时找到这个 `kind` 用 [`on_click`] 注册的处理函数，把 `data`
+//! 各功能在桌面端决定要发系统通知时调用 [`show`]（应用层只说发生了什么，发不发系统通知
+//! 由桌面端决定）。通知里带着发送方的 `kind` 和 `data`；点开时找到这个 `kind` 用 [`on_click`] 注册的处理函数，把 `data`
 //! 交给它，其他什么都不做（要不要打开窗口、去哪个页面由该功能自己决定）。
 
 mod app_id;
@@ -10,14 +9,26 @@ mod app_id;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use sealantern_application::port::SystemNotifier;
-use sealantern_contract::notification::SystemNotification;
 use tauri::{AppHandle, Manager};
 use tauri_plugin_notification::NotificationExt;
 
 const TARGET: &str = "sealantern.tauri.notification";
 const EXTRA_KIND: &str = "kind";
 const EXTRA_DATA: &str = "data";
+
+/// 要发出的一条系统通知。
+///
+/// 点开时把 `data` 原样交给 `kind` 对应的功能处理（由该功能自己注册），
+/// 通知本身不决定点开后做什么。
+#[derive(Debug, Clone)]
+pub struct SystemNotification {
+    pub title: String,
+    pub body: String,
+    /// 发出通知的功能，例如 `automation`。
+    pub kind: String,
+    /// 点开时交回给该功能的内容，格式由该功能自己定（通常是 JSON 文本）。
+    pub data: String,
+}
 
 type ClickHandler = Arc<dyn Fn(&AppHandle, &str) + Send + Sync>;
 
@@ -92,22 +103,5 @@ pub fn show(app: &AppHandle, notification: &SystemNotification) {
         .show();
     if let Err(error) = shown {
         tracing::warn!(target: TARGET, %error, "failed to show notification");
-    }
-}
-
-/// 桌面端的系统通知实现，启动时接到应用层的发送入口上。
-pub struct TauriSystemNotifier {
-    app: AppHandle,
-}
-
-impl TauriSystemNotifier {
-    pub fn new(app: AppHandle) -> Arc<Self> {
-        Arc::new(Self { app })
-    }
-}
-
-impl SystemNotifier for TauriSystemNotifier {
-    fn notify(&self, notification: SystemNotification) {
-        show(&self.app, &notification);
     }
 }

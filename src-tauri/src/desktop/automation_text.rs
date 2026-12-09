@@ -1,7 +1,9 @@
 //! 自动任务系统通知的文字。
 //!
 //! 系统通知可能在页面不在时发出（轻量模式下窗口已销毁），所以由这里拼文字，
-//! 直接读前端的语言文件，写法和前端页面提示（`automationNotice.ts`）一致。
+//! 直接读前端的语言文件，写法和前端页面提示一致。页面提示的文字在
+//! `src/components/views/automation/automationNotice.ts` 的 `noticeText`，
+//! 改这里的文字时那边要一起改，反过来也一样。
 //! 自动任务的文案只有简体中文和英文，其他语言和前端一样回退到英文。
 
 use std::sync::LazyLock;
@@ -181,7 +183,6 @@ mod tests {
             task_id: "t1".into(),
             task_name: "每日备份".into(),
             run_id: "r1".into(),
-            run_started_at: Utc::now(),
             error: RunError {
                 step,
                 message: RunMessage::new("server_not_running"),

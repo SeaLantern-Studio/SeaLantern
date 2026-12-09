@@ -7,13 +7,13 @@
 use sealantern_application::port::{AutomationService, InstanceService, SettingsService};
 use sealantern_application::services::AppServices;
 use sealantern_contract::automation::{AutomationNotice, OpenTarget};
-use sealantern_contract::notification::SystemNotification;
 use sealantern_core::instance::InstanceId;
 use tauri::{AppHandle, Emitter};
 use tokio::sync::broadcast::{Receiver, error::RecvError};
 
-use crate::desktop::automation_notice;
 use crate::desktop::automation_text::Texts;
+use crate::desktop::notification::{self, SystemNotification};
+use crate::desktop::automation_notice;
 
 const TARGET: &str = "sealantern.tauri.automation";
 
@@ -39,12 +39,9 @@ fn spawn_notice_forwarder(
             match receiver.recv().await {
                 Ok(notice) => {
                     let foreground = automation_notice::is_foreground(&app);
-                    if deliver_by_system(notice.wants_system(), foreground)
-                        && show_system_notice(&services, &notice).await
-                    {
-                        continue;
-                    }
-                    if let Err(error) = app.emit("automation-notice", &notice) {
+                    if deliver_by_system(notice.wants_system(), foreground) {
+                        show_system_notice(&app, &services, &notice).await;
+                    } else if let Err(error) = app.emit("automation-notice", &notice) {
                         tracing::warn!(target: TARGET, error = %error, "failed to emit automation notice");
                     }
                 }
@@ -57,8 +54,8 @@ fn spawn_notice_forwarder(
     });
 }
 
-/// 按软件当前的语言拼好文字，发系统通知；没发出去时返回 `false`，改发页面提示。
-async fn show_system_notice(services: &AppServices, notice: &AutomationNotice) -> bool {
+/// 按软件当前的语言拼好文字，发系统通知。
+async fn show_system_notice(app: &AppHandle, services: &AppServices, notice: &AutomationNotice) {
     let server_id = notice.server_id();
     let server_name = match InstanceId::new(server_id) {
         Ok(id) => services
@@ -78,12 +75,13 @@ async fn show_system_notice(services: &AppServices, notice: &AutomationNotice) -
         .map(|settings| settings.language)
         .unwrap_or_default();
     let (title, body) = Texts::new(&language).notice(notice, &server_name);
-    services.notifications().notify(SystemNotification {
+    let notification = SystemNotification {
         title,
         body,
-        kind: OpenTarget::NOTIFICATION_KIND.to_owned(),
+        kind: automation_notice::NOTIFICATION_KIND.to_owned(),
         data: serde_json::to_string(&OpenTarget::for_notice(notice)).unwrap_or_default(),
-    })
+    };
+    notification::show(app, &notification);
 }
 
 fn spawn_forwarder<T>(app: AppHandle, event: &'static str, mut receiver: Receiver<T>)

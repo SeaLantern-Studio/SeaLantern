@@ -10,7 +10,6 @@ pub mod backup;
 pub mod config;
 /// 服务器控制台日志领域错误。
 pub mod console;
-/// 服务器定时任务领域错误。
 /// 下载任务管理领域错误。
 pub mod download;
 /// 实例管理领域错误。

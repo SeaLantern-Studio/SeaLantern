@@ -258,7 +258,7 @@ fn main() {
             //实例启动配置（sl.json 的 startup 段）命令
             read_sl_config,
             write_sl_config,
-            //服务器定时任务契约命令
+            //服务器自动任务契约命令
             list_automation_tasks,
             get_automation_task,
             create_automation_task,
@@ -441,9 +441,6 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
 
     // 先接收通知的点击，再开始转发提醒：之前发出的通知点了不会报告
     desktop::notification::setup(&app_handle);
-    services
-        .notifications()
-        .set_notifier(desktop::notification::TauriSystemNotifier::new(app_handle.clone()));
     desktop::automation_notice::setup(&app_handle);
     adapter::tauri::events::automation::forward(app_handle.clone(), &services);
     app.manage(services);

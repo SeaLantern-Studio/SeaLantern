@@ -352,6 +352,8 @@ pub struct RunError {
 /// 卡片上显示的上一次执行。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LastRun {
+    /// 这次执行的编号，打开记录时按它定位。
+    pub id: String,
     pub at: DateTime<Utc>,
     pub status: RunStatus,
     pub error: Option<RunError>,
@@ -453,19 +455,19 @@ pub struct AutomationRun {
     /// 状态为错过时：这一段错过的所有时间点，按等间隔分段、从早到晚。
     /// `started_at`、`finished_at` 是第一个和最后一个。其他状态为空。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub missed: Vec<MissedSegment>,
+    pub missed: Vec<TimeSegment>,
 }
 
-/// 一段等间隔的错过时间点：从 `start` 起每隔 `step_seconds` 秒一次，共 `count` 次。
-/// 只有一次时 `step_seconds` 为 0。
+/// 一段等间隔的时间点：从 `start` 起每隔 `step_seconds` 秒一次，共 `count` 次。
+/// 只有一次时 `step_seconds` 为 0。错过的记录、日程里计划中的时间都用它表示。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct MissedSegment {
+pub struct TimeSegment {
     pub start: DateTime<Utc>,
     pub step_seconds: u32,
     pub count: u32,
 }
 
-impl MissedSegment {
+impl TimeSegment {
     /// 这一段最后一个时间点。
     pub fn last(&self) -> DateTime<Utc> {
         self.start
@@ -592,7 +594,6 @@ pub enum AutomationNotice {
         task_id: String,
         task_name: String,
         run_id: String,
-        run_started_at: DateTime<Utc>,
         error: RunError,
         /// 任务设置成了系统通知。
         system: bool,
@@ -611,7 +612,6 @@ pub enum AutomationNotice {
         task_id: String,
         task_name: String,
         run_id: String,
-        run_started_at: DateTime<Utc>,
         title: String,
         body: String,
     },
@@ -657,7 +657,9 @@ pub struct OpenTarget {
     pub task_id: String,
     /// `runs`（执行记录）或 `skipped`（未执行）。
     pub view: String,
-    pub at: DateTime<Utc>,
+    /// 未执行记录的时间：任务已经删除时按这一天去找这条记录。执行记录按编号直接取，不带它。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<DateTime<Utc>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -665,29 +667,26 @@ pub struct OpenTarget {
 }
 
 impl OpenTarget {
-    /// 系统通知里标明是自动任务发的（[`crate::notification::SystemNotification::kind`]）。
-    pub const NOTIFICATION_KIND: &'static str = "automation";
-
+    /// 点开这条提醒要打开的记录（系统通知用）。页面提示在前端算
+    /// （`src/components/views/automation/automationNotice.ts` 的 `noticeTarget`），改这里时那边要一起改。
     pub fn for_notice(notice: &AutomationNotice) -> Self {
         match notice {
             AutomationNotice::Failed {
                 server_id,
                 task_id,
                 run_id,
-                run_started_at,
                 ..
             }
             | AutomationNotice::Message {
                 server_id,
                 task_id,
                 run_id,
-                run_started_at,
                 ..
             } => Self {
                 server_id: server_id.clone(),
                 task_id: task_id.clone(),
                 view: "runs".into(),
-                at: *run_started_at,
+                at: None,
                 run_id: Some(run_id.clone()),
                 skip_id: None,
             },
@@ -695,7 +694,7 @@ impl OpenTarget {
                 server_id: server_id.clone(),
                 task_id: task_id.clone(),
                 view: "skipped".into(),
-                at: skip.at,
+                at: Some(skip.at),
                 run_id: None,
                 skip_id: Some(skip.id.clone()),
             },

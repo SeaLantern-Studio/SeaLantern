@@ -16,6 +16,9 @@ use super::window_state::MAIN_WINDOW_LABEL;
 
 const TARGET: &str = "sealantern.tauri.automation_notice";
 
+/// 系统通知里标明是自动任务发的（[`notification::SystemNotification::kind`]）。
+pub const NOTIFICATION_KIND: &str = "automation";
+
 /// 点开通知后还没被前端取走的记录。
 #[derive(Default)]
 pub struct AutomationNoticeState {
@@ -37,7 +40,7 @@ impl AutomationNoticeState {
 /// 启动时调用（在通用通知模块的 `setup` 之后）：管理状态，处理自动任务通知的点击。
 pub fn setup(app: &AppHandle) {
     app.manage(AutomationNoticeState::default());
-    notification::on_click(app, OpenTarget::NOTIFICATION_KIND, |handle, data| {
+    notification::on_click(app, NOTIFICATION_KIND, |handle, data| {
         let target = match serde_json::from_str::<OpenTarget>(data) {
             Ok(target) => target,
             Err(error) => {

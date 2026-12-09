@@ -36,8 +36,8 @@ import { missedCount, missedRangeText } from "./missedTimes";
 
 const props = defineProps<{
   task: AutomationTask | null;
-  /** 打开时直接进入这次执行的详情（按开始时间匹配），返回后是列表。 */
-  focusAt?: string | null;
+  /** 打开时直接进入这次执行的详情（按编号匹配），返回后是列表。 */
+  focusRunId?: string | null;
   now: number;
   scope?: string | HTMLElement | null;
   /** 打开时显示哪个标签页。 */
@@ -154,8 +154,14 @@ watch(open, async (value) => {
   if (tab.value !== initial) tab.value = initial;
   else if (initial === "skipped") void enterSkipped();
   await Promise.all([load(true), loadActive()]);
-  if (props.focusAt) {
-    selected.value = runs.value.find((run) => run.started_at === props.focusAt) ?? null;
+  const focusId = props.focusRunId;
+  const task = props.task;
+  if (focusId && task) {
+    // 不在已加载的这一页时按编号单独取
+    const found =
+      runs.value.find((run) => run.id === focusId) ??
+      (await automationApi.getRun(task.server_id, focusId));
+    if (open.value && props.task?.id === task.id) selected.value = found;
   }
 });
 

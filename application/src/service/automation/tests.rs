@@ -1420,17 +1420,17 @@ async fn notify_action_sends_a_message_notice() {
     let notice = notices.try_recv().unwrap();
     // 总是想要系统通知；发哪种由宿主决定
     assert!(notice.wants_system());
-    let AutomationNotice::Message { title, body, run_id, run_started_at, .. } = &notice else {
+    let AutomationNotice::Message { title, body, run_id, .. } = &notice else {
         panic!("expected a message notice, got {notice:?}");
     };
     // 变量里的换行去掉；正文自己的换行和不认识的变量原样保留
     assert_eq!((title.as_str(), body.as_str()), ("欢迎 Steve", "来自 1.2.3.4\n{unknown}"));
     // 点开时打开这次执行
-    assert_eq!((run_id, *run_started_at), (&run.id, run.started_at));
+    assert_eq!(run_id, &run.id);
     let target = OpenTarget::for_notice(&notice);
     assert_eq!(
         (target.run_id.as_deref(), target.at, target.view.as_str()),
-        (Some(run.id.as_str()), run.started_at, "runs")
+        (Some(run.id.as_str()), None, "runs")
     );
     assert!(notices.try_recv().is_err(), "只发一条");
     assert!(

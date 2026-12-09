@@ -2,7 +2,7 @@
  * 错过记录写成文字（详情、记录列表）。按天拆开在 missedDays.ts。
  */
 import { i18n } from "@language";
-import type { AutomationRun, MissedSegment } from "@api/automation";
+import type { AutomationRun, TimeSegment } from "@api/automation";
 
 export { missedByDay, missedCount, missedSegments, toSegments } from "./missedDays";
 
@@ -29,7 +29,7 @@ function stepText(seconds: number): string {
 }
 
 /** 一段：只有一次时就是那个时间，否则“起 – 止，每 X，×N”。 */
-export function segmentText(segment: MissedSegment): string {
+export function segmentText(segment: TimeSegment): string {
   const start = new Date(segment.start);
   if (segment.count <= 1) return shortTime(start);
   const end = new Date(start.getTime() + segment.step_seconds * 1000 * (segment.count - 1));

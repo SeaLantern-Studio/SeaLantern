@@ -5,6 +5,7 @@ import { useToast } from "cmzya-modern-ui";
 import { CalendarClock, Plus, Search, SearchX, X } from "lucide-vue-next";
 import { i18n } from "@language";
 import { useServerStore } from "@stores/serverStore";
+import { isBrowserEnv } from "@api/tauri";
 import {
   automationApi,
   type AutomationPlannedRun,
@@ -61,7 +62,7 @@ const detailRecord = ref<RunRecord | null>(null);
 const historyOpen = ref(false);
 const historyTaskId = ref<string | null>(null);
 /** 从“上次执行”标签打开时，直接进入那次执行的详情。 */
-const historyFocusAt = ref<string | null>(null);
+const historyFocusRunId = ref<string | null>(null);
 const historyFocusSkipId = ref<string | null>(null);
 
 const tasks = ref<AutomationTask[]>([]);
@@ -284,24 +285,28 @@ async function loadRuns() {
 
 watch([tab, () => range.value, serverId], () => loadRuns());
 
-// 计划时间由后端按任务定义算：启停、改定时、改次数、删除任务后重新取
-const plannedKey = computed(() =>
-  JSON.stringify(
-    tasks.value.map((task) => [
-      task.id,
-      task.name,
-      task.enabled,
-      task.trigger,
-      task.settings.max_runs,
-      task.run_count,
-    ]),
-  ),
-);
-watch(plannedKey, async () => {
-  if (!serverId.value || tab.value !== "schedule") return;
-  const { from, to } = bounds.value;
-  planned.value = await automationApi.plannedBetween(serverId.value, from, to);
-});
+// 计划时间由后端按任务定义算：启停、改定时、改次数、删除任务后要重新取。
+// 桌面端这些变化后端都会推送，收到后连同计划时间一起刷新（watchChanges）；
+// 网页模式还没有推送，改成任务数据一变就重新取。
+if (isBrowserEnv()) {
+  const plannedKey = computed(() =>
+    JSON.stringify(
+      tasks.value.map((task) => [
+        task.id,
+        task.name,
+        task.enabled,
+        task.trigger,
+        task.settings.max_runs,
+        task.run_count,
+      ]),
+    ),
+  );
+  watch(plannedKey, async () => {
+    if (!serverId.value || tab.value !== "schedule") return;
+    const { from, to } = bounds.value;
+    planned.value = await automationApi.plannedBetween(serverId.value, from, to);
+  });
+}
 
 watch(serverId, () => {
   taskFilters.value = { triggers: [], statuses: [], actions: [] };
@@ -380,7 +385,7 @@ function openHistory(
   drawerTab: "runs" | "skipped" = "runs",
 ) {
   historyTaskId.value = task.id;
-  historyFocusAt.value = focusLast ? (task.last_run?.at ?? null) : null;
+  historyFocusRunId.value = focusLast ? (task.last_run?.id ?? null) : null;
   historyFocusSkipId.value = null;
   historyTab.value = drawerTab;
   historyOpen.value = true;
@@ -445,7 +450,7 @@ async function applyOpenQuery() {
     await nextTick();
   }
   openHistory(task, false, view === "skipped" ? "skipped" : "runs");
-  if (typeof run === "string" && typeof at === "string") historyFocusAt.value = at;
+  if (typeof run === "string") historyFocusRunId.value = run;
   if (typeof skip === "string") historyFocusSkipId.value = skip;
 }
 
@@ -672,7 +677,7 @@ onDeactivated(() => {
     <TaskRunsDrawer
       v-model:open="historyOpen"
       :task="historyTask"
-      :focus-at="historyFocusAt"
+      :focus-run-id="historyFocusRunId"
       :focus-skip-id="historyFocusSkipId"
       :tab="historyTab"
       :now="now"

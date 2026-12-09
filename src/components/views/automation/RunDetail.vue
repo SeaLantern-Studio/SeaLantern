@@ -22,7 +22,7 @@ import {
   type RunRecord,
 } from "./runText";
 import { MISSED_SEGMENTS_SHOWN, missedCount, missedSegments, segmentText } from "./missedTimes";
-import type { MissedSegment } from "@api/automation";
+import type { TimeSegment } from "@api/automation";
 
 const props = defineProps<{ record: RunRecord | null }>();
 
@@ -148,7 +148,7 @@ const variables = computed(() =>
   Object.entries((run.value ?? skip.value)?.trigger.variables ?? {}),
 );
 
-function plannedCount(times: MissedSegment[]): number {
+function plannedCount(times: TimeSegment[]): number {
   return times.reduce((sum, segment) => sum + segment.count, 0);
 }
 
@@ -158,7 +158,7 @@ function plannedCount(times: MissedSegment[]): number {
  */
 const timeList = computed(() => {
   let heading: string;
-  let segments: MissedSegment[];
+  let segments: TimeSegment[];
   const current = run.value;
   if (current && current.status === "missed" && missedCount(current) > 1) {
     heading = i18n.t("automation.run_detail_missed_times");
