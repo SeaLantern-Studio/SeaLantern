@@ -132,6 +132,7 @@ pub fn is_foreground(app: &AppHandle) -> bool {
 
 /// 发一条系统通知，点开时打开 `target`。
 pub fn show(app: &AppHandle, title: &str, body: &str, target: &OpenTarget) {
+    super::notification_id::ensure(app);
     let shown = app
         .notification()
         .builder()

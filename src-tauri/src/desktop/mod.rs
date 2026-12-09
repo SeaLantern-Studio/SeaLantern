@@ -9,6 +9,7 @@ pub mod automation_text;
 pub mod dialog;
 mod effects;
 pub mod lightweight;
+mod notification_id;
 mod theme;
 pub mod tray;
 pub mod window_state;
