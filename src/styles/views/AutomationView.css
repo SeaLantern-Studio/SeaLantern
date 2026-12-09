@@ -1418,7 +1418,7 @@ button.auto-subrow {
   font-size: var(--sl-font-size-sm);
 }
 
-.auto-run-drawer-step-path {
+.auto-run-drawer-step-number {
   flex-shrink: 0;
   font-size: var(--sl-font-size-xs);
   font-variant-numeric: tabular-nums;

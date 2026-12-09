@@ -9,9 +9,9 @@ use async_trait::async_trait;
 use sealantern_contract::AutomationServiceError;
 use sealantern_contract::automation::{
     AutomationAction, AutomationEventKind, AutomationNotice, AutomationSettings,
-    AutomationTaskDraft, AutomationTrigger, BackupWhenRunning, EventMatcher, ListenBranch,
-    LogFormatStatus, OpenTarget, RunNowOutcome, RunStatus, RunTriggerKind, SkipReason,
-    StepPathPart, StepStatus, WhenRunning, WhenUnmet,
+    AutomationTaskDraft, AutomationTrigger, BackupWhenRunning, EventMatcher, LogFormatStatus,
+    OpenTarget, RunNowOutcome, RunStatus, RunTriggerKind, SkipReason, StepStatus, WhenRunning,
+    WhenUnmet,
 };
 use sealantern_contract::backup::BackupContentType;
 use sealantern_contract::console::ConsoleLogLine;
@@ -486,7 +486,7 @@ async fn run_now_executes_commands_and_records_each_step() {
     let run = fixture.only_run(&task.id).await;
     assert_eq!(run.status, RunStatus::Succeeded);
     assert_eq!(run.steps.len(), 1);
-    assert_eq!(run.steps[0].path, vec![StepPathPart::Index(1)]);
+    assert_eq!(run.steps[0].number, 1);
     assert_eq!(run.steps[0].status, StepStatus::Succeeded);
     assert!(run.finished_at.is_some());
 
@@ -515,7 +515,7 @@ async fn unmet_conditions_skip_or_fail_as_configured() {
     let run = fixture.only_run(&task.id).await;
     assert_eq!(run.status, RunStatus::Failed);
     let error = run.error.unwrap();
-    assert_eq!(error.step, Some(vec![StepPathPart::Index(2)]));
+    assert_eq!(error.step, Some(2));
     assert_eq!(error.message.code, "server_not_running");
     let statuses: Vec<_> = run.steps.iter().map(|step| step.status).collect();
     assert_eq!(statuses, vec![StepStatus::Skipped, StepStatus::Failed]);
@@ -966,20 +966,9 @@ async fn listen_after_a_command_catches_the_immediate_reply() {
     assert_eq!(fixture.host().commands(), vec!["list", "say 在线 3", "say 结束 {count}"]);
     let run = fixture.only_run(&task.id).await;
     assert_eq!(run.status, RunStatus::Succeeded, "{run:?}");
-    let paths: Vec<_> = run.steps.iter().map(|step| step.path.clone()).collect();
-    assert_eq!(
-        paths,
-        vec![
-            vec![StepPathPart::Index(1)],
-            vec![StepPathPart::Index(2)],
-            vec![
-                StepPathPart::Index(2),
-                StepPathPart::Branch(ListenBranch::OnMatch),
-                StepPathPart::Index(1)
-            ],
-            vec![StepPathPart::Index(3)],
-        ]
-    );
+    // 从上往下连续编号：超时分支（第 4 步）没走，监听之后的那一步是第 5 步
+    let numbers: Vec<_> = run.steps.iter().map(|step| step.number).collect();
+    assert_eq!(numbers, vec![1, 2, 3, 5]);
     assert_eq!(run.steps[1].message.as_ref().unwrap().code, "listen_matched");
 }
 
@@ -1003,14 +992,8 @@ async fn listen_timeout_runs_the_timeout_branch() {
     let run = fixture.only_run(&task.id).await;
     assert_eq!(run.status, RunStatus::Failed);
     assert_eq!(run.steps[0].message.as_ref().unwrap().code, "listen_timeout");
-    assert_eq!(
-        run.error.unwrap().step.unwrap(),
-        vec![
-            StepPathPart::Index(1),
-            StepPathPart::Branch(ListenBranch::OnTimeout),
-            StepPathPart::Index(1)
-        ]
-    );
+    // 监听第 1 步，成功分支第 2 步，超时分支的「结束」是第 3 步
+    assert_eq!(run.error.unwrap().step, Some(3));
     assert!(fixture.host().commands().is_empty());
 }
 

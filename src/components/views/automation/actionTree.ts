@@ -1,5 +1,5 @@
 /** 动作树的增删查改（编辑页使用）。 */
-import type { AutomationAction, AutomationActionKind, StepPathPart } from "@api/automation";
+import type { AutomationAction, AutomationActionKind, EventMatcher } from "@api/automation";
 
 let nextActionId = 0;
 
@@ -49,23 +49,22 @@ export interface ActionLocation {
   action: AutomationAction;
   /** 嵌套层数：顶层为 0，监听分支内每深一层加 1。 */
   depth: number;
-  /** 步骤位置，和执行记录里的写法相同，例如 `[3, "on_match", 1]`。 */
-  path: StepPathPart[];
+  /** 这一步所在的各层「监听到了」分支对应的监听条件，由外到内；分支里能用这些监听的变量。 */
+  matchedBy: EventMatcher[];
 }
 
 export function locate(
   list: AutomationAction[],
   id: string,
   depth = 0,
-  path: ActionLocation["path"] = [],
+  matchedBy: EventMatcher[] = [],
 ): ActionLocation | null {
   for (const [index, action] of list.entries()) {
-    const here = [...path, index + 1];
-    if (action.id === id) return { list, index, action, depth, path: here };
+    if (action.id === id) return { list, index, action, depth, matchedBy };
     if (action.kind === "listen") {
       const found =
-        locate(action.on_match, id, depth + 1, [...here, "on_match"]) ??
-        locate(action.on_timeout, id, depth + 1, [...here, "on_timeout"]);
+        locate(action.on_match, id, depth + 1, [...matchedBy, action.matcher]) ??
+        locate(action.on_timeout, id, depth + 1, matchedBy);
       if (found) return found;
     }
   }

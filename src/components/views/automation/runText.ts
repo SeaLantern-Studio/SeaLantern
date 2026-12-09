@@ -24,8 +24,8 @@ import type {
   RunStatus,
   SkipReason,
   SkippedTrigger,
-  StepPathPart,
 } from "@api/automation";
+import { flatten } from "./actionTree";
 import { actionKindLabel, describeAction, eventLabel, skippedTrigger } from "./automationText";
 
 /** 动作的一句话名称：类型加内容，例如“发送命令：say hi”。 */
@@ -34,19 +34,6 @@ export function actionLabel(action: AutomationAction): string {
   const kind = actionKindLabel(action.kind);
   const detail = describeAction(action);
   return detail ? i18n.t("automation.step_label", { kind, detail }) : kind;
-}
-
-/** 步骤位置，例如“3 → 成功 → 1”。 */
-export function stepPathText(path: StepPathPart[]): string {
-  return path
-    .map((part) =>
-      part === "on_match"
-        ? i18n.t("automation.branch_match")
-        : part === "on_timeout"
-          ? i18n.t("automation.branch_timeout")
-          : String(part),
-    )
-    .join(" → ");
 }
 
 /** 后端给的说明代码翻成当前语言；新代码还没有译文时直接显示代码。 */
@@ -58,11 +45,8 @@ export function messageText(message: RunMessage): string {
 /** 失败原因，带上是第几步。 */
 export function errorText(error: RunError): string {
   const reason = messageText(error.message);
-  if (!error.step || error.step.length === 0) return reason;
-  const step =
-    error.step.length === 1
-      ? i18n.t("automation.step_n", { n: error.step[0] })
-      : stepPathText(error.step);
+  if (error.step === null) return reason;
+  const step = i18n.t("automation.step_n", { n: error.step });
   return i18n.t("automation.error_at_step", { step, reason });
 }
 
@@ -113,21 +97,11 @@ export function isPlanned(record: RunRecord): record is PlannedRun {
   return "planned" in record;
 }
 
-/** 计划中的那次要执行的动作，按执行顺序展开监听的两个分支，带上步骤位置。 */
+/** 计划中的那次要执行的动作，展开监听的两个分支，带上第几步（和编辑页的编号一致）。 */
 export function plannedSteps(
   actions: AutomationAction[],
-  path: StepPathPart[] = [],
-): { path: StepPathPart[]; action: AutomationAction }[] {
-  return actions.flatMap((action, index) => {
-    const here = [...path, index + 1];
-    const step = { path: here, action };
-    if (action.kind !== "listen") return [step];
-    return [
-      step,
-      ...plannedSteps(action.on_match, [...here, "on_match"]),
-      ...plannedSteps(action.on_timeout, [...here, "on_timeout"]),
-    ];
-  });
+): { number: number; action: AutomationAction }[] {
+  return flatten(actions).map((action, index) => ({ number: index + 1, action }));
 }
 
 /** 记录的时间和结果，详情抽屉标题、列表行共用。 */
