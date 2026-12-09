@@ -1,26 +1,21 @@
 /**
- * 自动任务的页面提示：执行失败或没执行时在右上角弹提示框，点“查看”打开这个任务的记录。
+ * 自动任务的页面提示：执行失败、没执行、“桌面通知”动作时在右上角弹提示框，
+ * 点“查看”打开这个任务的记录。
  *
- * 弹不弹、弹哪种由后端按任务的提醒设置决定：设成系统通知、软件又不在前台时，
- * 桌面端直接发系统通知（文字由后端按同一份语言文件拼），不推到这里。
+ * 发系统通知还是页面提示由宿主决定：桌面端想要系统通知、软件又不在前台时直接发系统通知
+ * （文字由后端按同一份语言文件拼），不推到这里。
  */
 import { onMounted, onUnmounted } from "vue";
 import { useRouter } from "vue-router";
 import { useToast } from "cmzya-modern-ui";
 import { i18n } from "@language";
 import { useServerStore } from "@stores/serverStore";
-import {
-  automationApi,
-  type AutomationMessage,
-  type AutomationNotice,
-  type AutomationOpenTarget,
-} from "@api/automation";
+import { automationApi, type AutomationNotice, type AutomationOpenTarget } from "@api/automation";
 import { noticeTarget, noticeText } from "@components/views/automation/automationNotice";
 
 /**
  * 在根组件里调用一次，整个软件里都能收到提醒：
- * - 执行失败、未执行的页面提示；
- * - “桌面通知”动作在软件前台时改发的页面提示；
+ * - 执行失败、未执行、“桌面通知”动作的页面提示；
  * - 点开系统通知后（可能是刚把窗口重新打开）切到对应的记录。
  */
 export function useAutomationNotices() {
@@ -63,20 +58,12 @@ export function useAutomationNotices() {
     });
   }
 
+  const tones = { failed: "error", skipped: "warning", message: "info" } as const;
+
   function showNotice(notice: AutomationNotice) {
     const server = serverStore.servers.find((item) => item.id === notice.server_id);
     const { title, body } = noticeText(notice, server?.name ?? notice.server_id);
-    push(notice.kind === "failed" ? "error" : "warning", title, body, noticeTarget(notice));
-  }
-
-  function showMessage(message: AutomationMessage) {
-    push("info", message.title, message.body, {
-      server_id: message.server_id,
-      task_id: message.task_id,
-      view: "runs",
-      at: message.run_started_at,
-      run_id: message.run_id,
-    });
+    push(tones[notice.kind], title, body, noticeTarget(notice));
   }
 
   async function openPending() {
@@ -91,7 +78,6 @@ export function useAutomationNotices() {
   onMounted(() => {
     stops.push(
       automationApi.onNotice(showNotice),
-      automationApi.onMessage(showMessage),
       automationApi.onOpenRequest(() => void openPending()),
     );
     // 点通知时窗口可能是重新创建的：页面起来后看看有没有要打开的

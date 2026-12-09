@@ -106,7 +106,6 @@ impl AppServices {
                         settings: settings.clone(),
                         backup,
                     },
-                    notifications.clone(),
                 ),
                 notifications,
                 system: Arc::new(CoreSystemService::new(

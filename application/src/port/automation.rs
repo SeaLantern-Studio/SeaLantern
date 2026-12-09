@@ -4,9 +4,9 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use sealantern_contract::AutomationServiceError;
 use sealantern_contract::automation::{
-    AutomationChanged, AutomationLogFormat, AutomationMessage, AutomationNotice,
-    AutomationPlannedRun, AutomationRun, AutomationRunPage, AutomationTask, AutomationTaskDraft,
-    PatternTest, RunNowOutcome, SkippedTrigger, SkippedTriggerPage,
+    AutomationChanged, AutomationLogFormat, AutomationNotice, AutomationPlannedRun, AutomationRun,
+    AutomationRunPage, AutomationTask, AutomationTaskDraft, PatternTest, RunNowOutcome,
+    SkippedTrigger, SkippedTriggerPage,
 };
 use tokio::sync::broadcast;
 
@@ -15,12 +15,6 @@ use tokio::sync::broadcast;
 pub enum DequeueTarget {
     All,
     Runs(Vec<String>),
-}
-
-/// 软件是否在前台（主窗口显示着、没最小化、有焦点）。只有桌面端软件提供；
-/// “桌面通知”动作据此决定发页面提示还是系统通知。独立服务端没有桌面，不提供。
-pub trait ForegroundCheck: Send + Sync + 'static {
-    fn is_foreground(&self) -> bool;
 }
 
 /// 自动任务宿主能力端口。
@@ -144,11 +138,8 @@ pub trait AutomationService: Send + Sync {
         lines: Vec<String>,
     ) -> Result<PatternTest, AutomationServiceError>;
 
-    /// 订阅执行失败、未执行的提醒。
+    /// 订阅要告诉用户的事：执行失败、未执行、“桌面通知”动作。怎么显示由宿主决定。
     fn subscribe_notices(&self) -> broadcast::Receiver<AutomationNotice>;
-
-    /// 订阅“桌面通知”动作在前台（或没有桌面）时发的页面提示。
-    fn subscribe_messages(&self) -> broadcast::Receiver<AutomationMessage>;
 
     /// 订阅任务状态变化。
     fn subscribe_changes(&self) -> broadcast::Receiver<AutomationChanged>;

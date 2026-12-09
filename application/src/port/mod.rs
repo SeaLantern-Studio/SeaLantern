@@ -24,7 +24,7 @@ pub mod settings;
 pub mod system;
 pub mod update;
 
-pub use automation::{AutomationService, DequeueTarget, ForegroundCheck};
+pub use automation::{AutomationService, DequeueTarget};
 pub use backup::BackupService;
 pub use catalog::ServerCatalogService;
 pub use console::ConsoleService;

@@ -348,10 +348,6 @@ export const automationApi = {
   onChanged(handler: (change: AutomationChanged) => void): () => void {
     return subscribe("automation-changed", handler);
   },
-  /** 订阅“桌面通知”动作在软件前台时改发的页面提示。 */
-  onMessage(handler: (message: AutomationMessage) => void): () => void {
-    return subscribe("automation-message", handler);
-  },
   /** 订阅“点开了系统通知”：收到后用 takeOpenTarget 取要打开的记录。 */
   onOpenRequest(handler: () => void): () => void {
     return subscribe("automation-open", handler);
@@ -426,8 +422,8 @@ export interface SkippedTriggerPage {
 }
 
 /**
- * 执行失败或没执行时后端发来的提醒。后端按任务的提醒设置决定怎么提醒：
- * 软件在前台或设置为页面提示时发给前端弹提示框，其余情况弹系统通知。
+ * 要告诉用户的事：执行失败、没执行、“桌面通知”动作。发系统通知还是页面提示由宿主决定
+ * （桌面端：想要系统通知且软件不在前台时发系统通知，不推到这里；网页只有页面提示）。
  */
 export type AutomationNotice =
   | {
@@ -439,7 +435,7 @@ export type AutomationNotice =
       /** 这次执行的开始时间，点开提醒时用它定位到这次执行。 */
       run_started_at: string;
       error: RunError;
-      /** 任务设成了系统通知（软件不在前台时后端已经发了系统通知，不会推到这里）。 */
+      /** 任务设成了系统通知。 */
       system: boolean;
     }
   | {
@@ -449,18 +445,18 @@ export type AutomationNotice =
       task_name: string;
       skip: SkippedTrigger;
       system: boolean;
+    }
+  | {
+      /** “桌面通知”动作：标题和正文里的变量已经填好，原样显示；点开打开发出它的那次执行。 */
+      kind: "message";
+      server_id: string;
+      task_id: string;
+      task_name: string;
+      run_id: string;
+      run_started_at: string;
+      title: string;
+      body: string;
     };
-
-/** “桌面通知”动作发出的通知，标题和内容里的变量已经填好。点开打开发出它的那次执行。 */
-export interface AutomationMessage {
-  server_id: string;
-  task_id: string;
-  task_name: string;
-  run_id: string;
-  run_started_at: string;
-  title: string;
-  body: string;
-}
 
 /** 点开提醒或通知后要打开的记录：执行记录（runs）或未执行（skipped）里的某一条。 */
 export interface AutomationOpenTarget {
