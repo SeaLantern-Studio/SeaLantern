@@ -626,6 +626,21 @@ pub struct AutomationMessage {
     pub body: String,
 }
 
+/// 任务状态有变化（进度、结束、自动停用），前端据此刷新。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AutomationChanged {
+    pub server_id: String,
+    pub task_id: String,
+}
+
+/// 日程里“计划中”的一次：启用中的定时任务将来会在 `at` 执行。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AutomationPlannedRun {
+    pub task_id: String,
+    pub task_name: String,
+    pub at: DateTime<Utc>,
+}
+
 /// 点开提醒或通知后要打开的记录，和页面提示“查看”跳转用的参数一致。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OpenTarget {

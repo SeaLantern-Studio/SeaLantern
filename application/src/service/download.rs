@@ -12,7 +12,7 @@ use sealantern_contract::DownloadServiceError;
 use sealantern_contract::download::{
     DownloadFailureCode, DownloadRequest, DownloadSegment, DownloadTaskInfo, DownloadTaskStatus,
 };
-use sealantern_infra::download::{DownloadFailureKind, DownloadManager};
+use sealantern_infra::download::{DownloadFailureKind, DownloadManager, DownloadSnapshot};
 use sealantern_infra::net::{ClientProvider, global_client_provider};
 
 use crate::error::DownloadError;
@@ -87,32 +87,11 @@ impl DownloadService for CoreDownloadService {
 
     async fn poll(&self, id: &str) -> Result<Option<DownloadTaskInfo>, DownloadServiceError> {
         let task_id = parse_task_id(id)?;
-        let Some(snapshot) = self.manager.get_progress(task_id).await else {
-            return Ok(None);
-        };
-
-        Ok(Some(DownloadTaskInfo {
-            id: id.to_string(),
-            total_size: snapshot.total_size,
-            downloaded: snapshot.downloaded,
-            progress: snapshot.progress_percentage,
-            status: to_frontend_status(&snapshot),
-            is_finished: snapshot.is_finished,
-            error_code: snapshot
-                .failure
-                .map(|failure| to_failure_code(failure.kind)),
-            http_status: snapshot.failure.and_then(|failure| failure.http_status),
-            segments: snapshot
-                .segments
-                .iter()
-                .map(|seg| DownloadSegment {
-                    start: seg.start,
-                    end: seg.end,
-                    done: seg.done,
-                    active: seg.active,
-                })
-                .collect(),
-        }))
+        Ok(self
+            .manager
+            .get_progress(task_id)
+            .await
+            .map(|snapshot| to_task_info(id, &snapshot)))
     }
 
     async fn cancel(&self, id: &str) -> Result<(), DownloadServiceError> {
@@ -125,6 +104,32 @@ impl DownloadService for CoreDownloadService {
 /// 解析任务 ID 字符串为 UUID。
 fn parse_task_id(id: &str) -> Result<uuid::Uuid, DownloadError> {
     uuid::Uuid::parse_str(id).map_err(|_| DownloadError::InvalidInput)
+}
+
+/// 将 infra 的下载快照映射为契约里的任务信息。
+fn to_task_info(id: &str, snapshot: &DownloadSnapshot) -> DownloadTaskInfo {
+    DownloadTaskInfo {
+        id: id.to_string(),
+        total_size: snapshot.total_size,
+        downloaded: snapshot.downloaded,
+        progress: snapshot.progress_percentage,
+        status: to_frontend_status(snapshot),
+        is_finished: snapshot.is_finished,
+        error_code: snapshot
+            .failure
+            .map(|failure| to_failure_code(failure.kind)),
+        http_status: snapshot.failure.and_then(|failure| failure.http_status),
+        segments: snapshot
+            .segments
+            .iter()
+            .map(|seg| DownloadSegment {
+                start: seg.start,
+                end: seg.end,
+                done: seg.done,
+                active: seg.active,
+            })
+            .collect(),
+    }
 }
 
 /// 将 infra 的失败类别映射为契约失败码。
@@ -143,9 +148,7 @@ fn to_failure_code(kind: DownloadFailureKind) -> DownloadFailureCode {
 }
 
 /// 将后端下载快照映射为前端任务状态。
-fn to_frontend_status(
-    snapshot: &sealantern_infra::download::DownloadSnapshot,
-) -> DownloadTaskStatus {
+fn to_frontend_status(snapshot: &DownloadSnapshot) -> DownloadTaskStatus {
     if let Some(error) = &snapshot.error {
         DownloadTaskStatus::Error(error.clone())
     } else if snapshot.is_finished {
@@ -216,5 +219,92 @@ mod tests {
             .await
             .expect_err("zero threads must fail");
         assert_eq!(error, DownloadServiceError::InvalidInput);
+    }
+
+    fn snapshot() -> DownloadSnapshot {
+        DownloadSnapshot {
+            downloaded: 600,
+            total_size: 1000,
+            progress_percentage: 60.0,
+            is_finished: false,
+            error: None,
+            failure: None,
+            segments: vec![
+                sealantern_infra::download::DownloadSegment {
+                    start: 0,
+                    end: 500,
+                    done: true,
+                    active: false,
+                },
+                sealantern_infra::download::DownloadSegment {
+                    start: 500,
+                    end: 600,
+                    done: false,
+                    active: true,
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn task_info_carries_progress_and_segments() {
+        let info = to_task_info("t1", &snapshot());
+        assert_eq!(info.id, "t1");
+        assert_eq!((info.downloaded, info.total_size), (600, 1000));
+        assert_eq!(info.status, DownloadTaskStatus::Downloading);
+        assert_eq!((info.error_code, info.http_status), (None, None));
+        assert_eq!(
+            info.segments,
+            vec![
+                DownloadSegment {
+                    start: 0,
+                    end: 500,
+                    done: true,
+                    active: false
+                },
+                DownloadSegment {
+                    start: 500,
+                    end: 600,
+                    done: false,
+                    active: true
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn task_info_carries_failure_code_and_http_status() {
+        let mut failed = snapshot();
+        failed.is_finished = true;
+        failed.error = Some("HTTP 429".into());
+        failed.failure = Some(sealantern_infra::download::DownloadFailure {
+            kind: DownloadFailureKind::RateLimited,
+            http_status: Some(429),
+        });
+        let info = to_task_info("t1", &failed);
+        assert_eq!(info.error_code, Some(DownloadFailureCode::RateLimited));
+        assert_eq!(info.http_status, Some(429));
+        assert!(matches!(info.status, DownloadTaskStatus::Error(_)));
+    }
+
+    #[test]
+    fn every_failure_kind_has_its_own_code() {
+        use DownloadFailureKind as Kind;
+        let kinds = [
+            Kind::RateLimited,
+            Kind::NotFound,
+            Kind::AccessDenied,
+            Kind::ServerError,
+            Kind::RangeUnsupported,
+            Kind::Network,
+            Kind::FileWrite,
+            Kind::Cancelled,
+            Kind::Other,
+        ];
+        let codes: std::collections::HashSet<_> = kinds
+            .into_iter()
+            .map(|kind| format!("{:?}", to_failure_code(kind)))
+            .collect();
+        assert_eq!(codes.len(), kinds.len());
     }
 }

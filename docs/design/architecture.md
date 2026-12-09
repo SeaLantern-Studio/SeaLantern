@@ -44,7 +44,7 @@ flowchart TD
 | `server`          | Web 进程入口、单一 Axum RESTful API、插件 RPC、Vite dev/static SPA 组装和监听生命周期                       | Desktop 窗口与 Tauri 状态                       |
 | `crates/vendor`   | 独立许可的 vendored crate，例如 `java-manager` 和 `sysproxy`                                                | 项目公共领域规则                                |
 
-`application::port` 是能力契约，`AppServices` 是由 composition root 创建并显式传入宿主状态的服务聚合句柄，二者都不属于 `contract`。`contract` 只拥有跨宿主传输所需的数据和错误形状；需要 `core` 领域对象或功能实现的服务 trait 放在 `application/src/port`，由应用实现完成转换和错误收敛。业务实现和适配器不得通过隐式全局 locator 获取服务。宿主退出前必须调用 `AppServices::shutdown()`，停止 Cron、系统代理监控和在线隧道；不能依赖丢弃句柄回收后台任务。
+`application::port` 是能力契约，`AppServices` 是由 composition root 创建并显式传入宿主状态的服务聚合句柄，二者都不属于 `contract`。`contract` 只拥有跨宿主传输所需的数据和错误形状；需要 `core` 领域对象或功能实现的服务 trait 放在 `application/src/port`，由应用实现完成转换和错误收敛。业务实现和适配器不得通过隐式全局 locator 获取服务。宿主退出前必须调用 `AppServices::shutdown()`，停止自动任务调度、系统代理监控和在线隧道；不能依赖丢弃句柄回收后台任务。
 
 ## 依赖与调用边界
 
@@ -85,7 +85,7 @@ contract ──────────────────────► n
 
 `server/src/main.rs` 调用 `AppServices::build()`，将返回的句柄显式传入 `AppState`，再构建 Vite 配置并启动 Axum。服务正常退出或监听服务出错前都会调用 `AppServices::shutdown()`。它只创建一个 `TcpListener`；`server/src/adapter/http/router.rs` 是生产路由入口，将普通业务 RESTful API、插件 v2 RPC 和 SPA 路由组装在同一个 Axum 应用中。
 
-普通业务当前路由族包括实例与服务器生命周期、供给检查、设置、系统资源、定时任务、更新和下载；插件能力调用是单独的 `/api/rpc/plugin/v2/invoke` RPC 路由，并有自己的 Bearer 认证边界。`server/src/rpc/router.rs` 的通用 RPC 注册器是迁移残留，目前仅由自身测试使用，没有第二个监听入口。
+普通业务当前路由族包括实例与服务器生命周期、供给检查、设置、系统资源、自动任务、更新和下载；插件能力调用是单独的 `/api/rpc/plugin/v2/invoke` RPC 路由，并有自己的 Bearer 认证边界。`server/src/rpc/router.rs` 的通用 RPC 注册器是迁移残留，目前仅由自身测试使用，没有第二个监听入口。
 
 默认 Web 监听地址是 `127.0.0.1:3000`。`SEALANTERN_SERVER_ADDR` 可完全覆盖地址，`SEALANTERN_SERVER_BIND_PUBLIC=1` 或 `true` 才会改变默认绑定策略。
 

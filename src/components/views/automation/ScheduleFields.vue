@@ -11,12 +11,7 @@ import {
   type ScheduleForm,
   type ScheduleKind,
 } from "@utils/cronSchedule";
-import {
-  describeSchedule,
-  formatDateTime,
-  formatLongDate,
-  zoneLabel,
-} from "@components/views/cron/scheduleText";
+import { describeSchedule, formatDateTime, formatLongDate, zoneLabel } from "./scheduleText";
 import SLPopover from "@components/common/SLPopover.vue";
 import SLDateRangeCalendar from "@components/common/SLDateRangeCalendar.vue";
 import SLTimeInput from "@components/common/SLTimeInput.vue";

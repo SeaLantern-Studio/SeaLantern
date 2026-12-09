@@ -19,6 +19,8 @@ use sealantern_contract::automation::{
     PatternTest, PatternTestLine,
 };
 
+use crate::server::log::strip_ansi;
+
 /// 事件带出的变量，在命令里用 `{名字}` 引用。
 pub type EventVariables = BTreeMap<String, String>;
 
@@ -29,11 +31,6 @@ pub struct DetectedEvent {
     pub variables: EventVariables,
 }
 
-static ANSI: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\x1b\[[0-9;?]*[ -/]*[@-~]").expect("ansi pattern"));
-/// 不依赖格式识别的粗略前缀：开头连续的 `[...]` 和随后的冒号。
-static GENERIC_PREFIX: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^\[[^\]]*\]\s*(\[[^\]]*\]\s*)*:?\s*").expect("prefix pattern"));
 /// `list` 的回应：新版 `There are 0 of a max of 20 players online`，旧版 `There are 0/20 players online`。
 static LIST_RESPONSE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"There are \d+(?: of a max(?: of)? \d+| ?/ ?\d+) players online")
@@ -205,16 +202,6 @@ fn kind_of(c: char) -> CharKind {
     } else {
         CharKind::Other
     }
-}
-
-/// 去掉颜色码和行尾空白。
-pub fn strip_ansi(line: &str) -> String {
-    ANSI.replace_all(line, "").trim_end().to_owned()
-}
-
-/// 不依赖格式识别、粗略去掉前缀后的正文。只用于不会触发任务的判断（如游戏内 `/stop`）。
-pub fn generic_body(line: &str) -> String {
-    GENERIC_PREFIX.replace(&strip_ansi(line), "").into_owned()
 }
 
 /// 启动完成那一行。认得出格式时按正文开头判断；认不出时退回到整行里找
@@ -793,15 +780,6 @@ mod tests {
             "say 欢迎 Steve，你说 {x}op Steve[0m {unknown} {"
         );
         assert_eq!(substitute("say {player}{player}", &variables), "say SteveSteve");
-    }
-
-    #[test]
-    fn generic_body_only_strips_bracket_prefixes() {
-        assert_eq!(generic_body("\x1b[0m[1 INFO]: Stopping the server"), "Stopping the server");
-        assert_eq!(
-            generic_body("[1 INFO]: <Steve> Stopping the server"),
-            "<Steve> Stopping the server"
-        );
     }
 
     #[test]

@@ -26,10 +26,10 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use sealantern_contract::AutomationServiceError;
 use sealantern_contract::automation::{
-    AutomationLogFormat, AutomationMessage, AutomationNotice, AutomationRun, AutomationRunPage,
-    AutomationTask, AutomationTaskDraft, AutomationTrigger, OpenTarget, PatternTest, RunError,
-    RunMessage, RunNowOutcome, RunStatus, RunTrigger, RunningState, SkippedTrigger,
-    SkippedTriggerPage,
+    AutomationChanged, AutomationLogFormat, AutomationMessage, AutomationNotice,
+    AutomationPlannedRun, AutomationRun, AutomationRunPage, AutomationTask, AutomationTaskDraft,
+    AutomationTrigger, OpenTarget, PatternTest, RunError, RunMessage, RunNowOutcome, RunStatus,
+    RunTrigger, RunningState, SkippedTrigger, SkippedTriggerPage,
 };
 use sealantern_contract::notification::SystemNotification;
 use sealantern_core::instance::InstanceId;
@@ -39,13 +39,13 @@ use sealantern_feature::server::automation::{
     CompiledMatcher, DraftProblem, ParsedLine, Schedule, normalize_draft, store,
 };
 use sealantern_feature::server::{
-    INSTANCE_DATABASE_FILE, InstanceDatabase, open_instance_database,
+    InstanceDatabase, instance_database_exists, open_instance_database,
 };
 use tokio::sync::{Mutex, broadcast, watch};
 
-pub use host::{AutomationHost, ForegroundCheck, HostError, ServerHost};
+pub use host::{AutomationHost, HostError, ServerHost};
 
-use crate::port::{AutomationService, DequeueTarget, InstanceService};
+use crate::port::{AutomationService, DequeueTarget, ForegroundCheck, InstanceService};
 
 use super::{CoreInstanceService, LogEvent, ServerLifecycleEvent, SystemNotifications};
 use engine::TriggerMode;
@@ -59,12 +59,8 @@ const RELOAD_EVERY_TICKS: u32 = 30;
 /// 同一任务的失败提醒间隔。
 const FAILURE_NOTICE_INTERVAL: chrono::Duration = chrono::Duration::minutes(1);
 
-/// 任务状态有变化（进度、结束、自动停用），前端据此刷新。
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-pub struct AutomationChanged {
-    pub server_id: String,
-    pub task_id: String,
-}
+/// 日程里每个任务最多列出的计划时间点数。
+pub const PLANNED_PER_TASK: usize = 500;
 
 /// 正在执行的一次。
 struct Active {
@@ -243,11 +239,6 @@ impl<H: AutomationHost> CoreAutomationService<H> {
         }
     }
 
-    /// 订阅“桌面通知”动作在前台（或没有桌面）时发的页面提示。
-    pub fn subscribe_messages(&self) -> broadcast::Receiver<AutomationMessage> {
-        self.messages.subscribe()
-    }
-
     /// “桌面通知”动作：软件不在前台时发系统通知，点开打开这次执行；
     /// 在前台或没有桌面（独立服务端、浏览器）时发页面提示。
     fn deliver_message(&self, message: AutomationMessage) {
@@ -267,16 +258,6 @@ impl<H: AutomationHost> CoreAutomationService<H> {
             }
         }
         let _ = self.messages.send(message);
-    }
-
-    /// 订阅执行失败、未执行的提醒。
-    pub fn subscribe_notices(&self) -> broadcast::Receiver<AutomationNotice> {
-        self.notices.subscribe()
-    }
-
-    /// 订阅任务状态变化。
-    pub fn subscribe_changes(&self) -> broadcast::Receiver<AutomationChanged> {
-        self.changes.subscribe()
     }
 
     fn changed(&self, server_id: &str, task_id: &str) {
@@ -379,7 +360,7 @@ impl<H: AutomationHost> CoreAutomationService<H> {
         };
         let mut checked = HashMap::new();
         // 没有数据库文件说明从没记过
-        if fresh.is_empty() || !dir.join(INSTANCE_DATABASE_FILE).exists() {
+        if fresh.is_empty() || !instance_database_exists(dir) {
             return checked;
         }
         let database = match open_instance_database(dir).await {
@@ -641,7 +622,7 @@ impl<H: AutomationHost> CoreAutomationService<H> {
         };
         for (server_id, dir) in servers {
             // 没有数据库文件说明从没记过，不为此创建文件
-            if !dir.join(INSTANCE_DATABASE_FILE).exists() {
+            if !instance_database_exists(&dir) {
                 continue;
             }
             let result = match open_instance_database(&dir).await {
@@ -942,7 +923,7 @@ impl<H: AutomationHost> AutomationService for CoreAutomationService<H> {
         })
         .await?;
         self.runtime.lock().await.tasks.remove(task_id);
-        if dir.join(INSTANCE_DATABASE_FILE).exists() {
+        if instance_database_exists(&dir) {
             let database = self.database(&dir).await?;
             store::mark_task_deleted(&database, task_id)
                 .await
@@ -1080,7 +1061,7 @@ impl<H: AutomationHost> AutomationService for CoreAutomationService<H> {
         to: DateTime<Utc>,
     ) -> Result<Vec<AutomationRun>, AutomationServiceError> {
         let dir = self.server_dir(server_id).await?;
-        let mut runs = if dir.join(INSTANCE_DATABASE_FILE).exists() {
+        let mut runs = if instance_database_exists(&dir) {
             let database = self.database(&dir).await?;
             store::runs_between(&database, from, to)
                 .await
@@ -1119,7 +1100,7 @@ impl<H: AutomationHost> AutomationService for CoreAutomationService<H> {
         limit: u32,
     ) -> Result<AutomationRunPage, AutomationServiceError> {
         let dir = self.server_dir(server_id).await?;
-        if !dir.join(INSTANCE_DATABASE_FILE).exists() {
+        if !instance_database_exists(&dir) {
             return Ok(AutomationRunPage { runs: Vec::new(), has_more: false });
         }
         let database = self.database(&dir).await?;
@@ -1166,7 +1147,7 @@ impl<H: AutomationHost> AutomationService for CoreAutomationService<H> {
             }
         }
         let dir = self.server_dir(server_id).await?;
-        if !dir.join(INSTANCE_DATABASE_FILE).exists() {
+        if !instance_database_exists(&dir) {
             return Ok(None);
         }
         let database = self.database(&dir).await?;
@@ -1183,7 +1164,7 @@ impl<H: AutomationHost> AutomationService for CoreAutomationService<H> {
         limit: u32,
     ) -> Result<SkippedTriggerPage, AutomationServiceError> {
         let dir = self.server_dir(server_id).await?;
-        if !dir.join(INSTANCE_DATABASE_FILE).exists() {
+        if !instance_database_exists(&dir) {
             return Ok(SkippedTriggerPage { items: Vec::new(), has_more: false });
         }
         let database = self.database(&dir).await?;
@@ -1203,13 +1184,78 @@ impl<H: AutomationHost> AutomationService for CoreAutomationService<H> {
         to: DateTime<Utc>,
     ) -> Result<Vec<SkippedTrigger>, AutomationServiceError> {
         let dir = self.server_dir(server_id).await?;
-        if !dir.join(INSTANCE_DATABASE_FILE).exists() {
+        if !instance_database_exists(&dir) {
             return Ok(Vec::new());
         }
         let database = self.database(&dir).await?;
         store::skips_between(&database, from, to)
             .await
             .map_err(storage_error)
+    }
+
+    async fn planned_between(
+        &self,
+        server_id: &str,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+    ) -> Result<Vec<AutomationPlannedRun>, AutomationServiceError> {
+        let dir = self.server_dir(server_id).await?;
+        let start = from.max(Utc::now());
+        if start >= to {
+            return Ok(Vec::new());
+        }
+        let tasks: Vec<(String, String, Schedule, Option<u32>)> = {
+            let runtime = self.runtime.lock().await;
+            runtime
+                .tasks
+                .iter()
+                .filter(|(_, slot)| slot.server_id == server_id && slot.entry.enabled)
+                .filter_map(|(id, slot)| {
+                    let schedule = slot.schedule.clone()?;
+                    Some((
+                        id.clone(),
+                        slot.entry.name.clone(),
+                        schedule,
+                        slot.entry.settings.max_runs,
+                    ))
+                })
+                .collect()
+        };
+        let database = if instance_database_exists(&dir) {
+            Some(self.database(&dir).await?)
+        } else {
+            None
+        };
+        let mut planned = Vec::new();
+        for (task_id, task_name, schedule, max_runs) in tasks {
+            let mut limit = PLANNED_PER_TASK;
+            if let Some(max_runs) = max_runs {
+                let used = match &database {
+                    Some(database) => {
+                        store::counters(database, &task_id)
+                            .await
+                            .map_err(storage_error)?
+                            .run_count
+                    }
+                    None => 0,
+                };
+                limit = limit.min(max_runs.saturating_sub(used) as usize);
+            }
+            let mut after = start;
+            for _ in 0..limit {
+                let Some(at) = schedule.next_after(after).filter(|at| *at < to) else {
+                    break;
+                };
+                planned.push(AutomationPlannedRun {
+                    task_id: task_id.clone(),
+                    task_name: task_name.clone(),
+                    at,
+                });
+                after = at;
+            }
+        }
+        planned.sort_by_key(|item| item.at);
+        Ok(planned)
     }
 
     async fn log_format(
@@ -1226,6 +1272,18 @@ impl<H: AutomationHost> AutomationService for CoreAutomationService<H> {
         lines: Vec<String>,
     ) -> Result<PatternTest, AutomationServiceError> {
         self.pattern_test(server_id, pattern, lines).await
+    }
+
+    fn subscribe_notices(&self) -> broadcast::Receiver<AutomationNotice> {
+        self.notices.subscribe()
+    }
+
+    fn subscribe_messages(&self) -> broadcast::Receiver<AutomationMessage> {
+        self.messages.subscribe()
+    }
+
+    fn subscribe_changes(&self) -> broadcast::Receiver<AutomationChanged> {
+        self.changes.subscribe()
     }
 }
 
