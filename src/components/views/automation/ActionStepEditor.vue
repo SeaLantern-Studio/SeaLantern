@@ -13,6 +13,8 @@ const varToken = (name: string) => `{${name}}`;
 
 const props = defineProps<{
   location: ActionLocation;
+  /** 从上往下数是第几步。 */
+  number: number;
   /** 这一步可以使用的变量。 */
   variables: string[];
   listenMaxSeconds: number;
@@ -23,17 +25,7 @@ const emit = defineEmits<{ remove: []; move: [delta: -1 | 1] }>();
 
 const action = computed(() => props.location.action);
 
-const pathText = computed(() =>
-  props.location.path
-    .map((part) =>
-      part === "match"
-        ? i18n.t("automation.branch_match")
-        : part === "timeout"
-          ? i18n.t("automation.branch_timeout")
-          : i18n.t("automation.step_n", { n: part }),
-    )
-    .join(" / "),
-);
+const stepText = computed(() => i18n.t("automation.step_n", { n: props.number }));
 
 const BACKUP_CONTENTS: BackupContent[] = ["world", "config", "plugins", "core", "logs"];
 
@@ -89,7 +81,7 @@ function numberInput(value: string, min: number, max: number): number {
       <component :is="ACTION_ICONS[action.kind]" :size="18" class="auto-step-editor-icon" />
       <div class="auto-step-editor-title">
         <span class="auto-step-editor-kind">{{ actionKindLabel(action.kind) }}</span>
-        <span class="auto-step-editor-path">{{ pathText }}</span>
+        <span class="auto-step-editor-path">{{ stepText }}</span>
       </div>
       <div class="auto-step-editor-tools">
         <cmz-tooltip :content="i18n.t('automation.move_up')">

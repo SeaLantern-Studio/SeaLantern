@@ -1,4 +1,5 @@
 /** 列表页筛选相关的类型与计算。 */
+import { toDateKey } from "@utils/dateKey";
 
 export interface FilterOption {
   value: string;
@@ -36,18 +37,12 @@ function startOfDay(date: Date, offsetDays = 0): Date {
   return result;
 }
 
-const pad = (value: number) => String(value).padStart(2, "0");
-
-export function toDateInput(date: Date): string {
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
-}
-
 export function defaultRange(): DateRange {
   const now = new Date();
   return {
     preset: "recent",
-    from: toDateInput(startOfDay(now, -1)),
-    to: toDateInput(startOfDay(now, 2)),
+    from: toDateKey(startOfDay(now, -1)),
+    to: toDateKey(startOfDay(now, 2)),
   };
 }
 

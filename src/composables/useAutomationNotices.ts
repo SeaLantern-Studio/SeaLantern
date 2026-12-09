@@ -31,7 +31,7 @@ export function useAutomationNotices() {
         open: target.task_id,
         server: target.server_id,
         view: target.view,
-        at: target.at,
+        ...(target.at ? { at: target.at } : {}),
         ...(target.run_id ? { run: target.run_id } : {}),
         ...(target.skip_id ? { skip: target.skip_id } : {}),
       },

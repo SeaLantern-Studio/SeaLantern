@@ -10,6 +10,7 @@
 import { computed, ref, watch } from "vue";
 import { ChevronLeft, ChevronRight } from "lucide-vue-next";
 import { i18n } from "@language";
+import { toDateKey } from "@utils/dateKey";
 
 const from = defineModel<string>("from", { required: true });
 const to = defineModel<string>("to", { required: true });
@@ -24,9 +25,6 @@ const emit = defineEmits<{
   pick: [key: string];
 }>();
 
-const pad = (value: number) => String(value).padStart(2, "0");
-const toKey = (date: Date) =>
-  `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 const fromKey = (key: string) => new Date(`${key}T00:00:00`);
 /** 从公元 0 年起的月序号，方便比较和加减。 */
 const monthIndex = (date: Date) => date.getFullYear() * 12 + date.getMonth();
@@ -57,7 +55,7 @@ watch([from, to], () => {
   if (!picking.value) anchor.value = fitAnchor(anchor.value);
 });
 
-const todayKey = toKey(new Date());
+const todayKey = toDateKey(new Date());
 
 const weekdays = computed(() =>
   Array.from({ length: 7 }, (_, index) =>
@@ -83,7 +81,7 @@ const panes = computed(() =>
         const day = date.getDate();
         const outside = date.getMonth() !== first.getMonth();
         return {
-          key: toKey(date),
+          key: toDateKey(date),
           day,
           outside,
           // 区间底色在行首行尾、月初月末收成圆角

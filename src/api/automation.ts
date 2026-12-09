@@ -176,7 +176,8 @@ export interface RunError {
 export interface AutomationTask extends AutomationTaskDraft {
   id: string;
   next_run_at: string | null;
-  last_run: { at: string; status: RunStatus; error: RunError | null } | null;
+  /** 上一次执行完的摘要；`id` 是这次执行的编号，打开记录时按它定位。 */
+  last_run: { id: string; at: string; status: RunStatus; error: RunError | null } | null;
   /** 上次查看之后没执行的触发次数，打开“未执行”列表后清零。 */
   skipped_unseen: number;
   /** 自动触发已经执行的次数，用来和 `settings.max_runs` 比较；修改次数或重新启用时清零。 */
@@ -231,11 +232,11 @@ export interface AutomationRun {
    * 状态为 missed 时：这一段错过的所有时间点，按等间隔分段、从早到晚。
    * started_at、finished_at 是第一个和最后一个。
    */
-  missed?: MissedSegment[];
+  missed?: TimeSegment[];
 }
 
-/** 一段等间隔的错过时间点：从 start 起每隔 step_seconds 秒一次，共 count 次（只有一次时间隔为 0）。 */
-export interface MissedSegment {
+/** 一段等间隔的时间点：从 start 起每隔 step_seconds 秒一次，共 count 次（只有一次时间隔为 0）。错过的记录、日程里计划中的时间都用它表示。 */
+export interface TimeSegment {
   start: string;
   step_seconds: number;
   count: number;
@@ -432,8 +433,6 @@ export type AutomationNotice =
       task_id: string;
       task_name: string;
       run_id: string;
-      /** 这次执行的开始时间，点开提醒时用它定位到这次执行。 */
-      run_started_at: string;
       error: RunError;
       /** 任务设成了系统通知。 */
       system: boolean;
@@ -453,7 +452,6 @@ export type AutomationNotice =
       task_id: string;
       task_name: string;
       run_id: string;
-      run_started_at: string;
       title: string;
       body: string;
     };
@@ -463,7 +461,8 @@ export interface AutomationOpenTarget {
   server_id: string;
   task_id: string;
   view: "runs" | "skipped";
-  at: string;
+  /** 未执行记录的时间：任务已经删除时按这一天去找这条记录。执行记录按编号直接取，不带它。 */
+  at?: string;
   run_id?: string;
   skip_id?: string;
 }

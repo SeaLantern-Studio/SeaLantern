@@ -6,11 +6,11 @@ import { i18n } from "@language";
 import {
   INTERVAL_MAX,
   previewNextRun,
-  toDateKey,
   validateSchedule,
   type ScheduleForm,
   type ScheduleKind,
 } from "@utils/cronSchedule";
+import { toDateKey } from "@utils/dateKey";
 import { describeSchedule, formatDateTime, formatLongDate, zoneLabel } from "./scheduleText";
 import SLPopover from "@components/common/SLPopover.vue";
 import SLDateRangeCalendar from "@components/common/SLDateRangeCalendar.vue";
@@ -27,7 +27,7 @@ const emit = defineEmits<{ expressionBlur: [] }>();
 
 const KINDS: ScheduleKind[] = ["interval", "hourly", "daily", "weekly", "once", "custom"];
 const kindTabs = computed(() =>
-  KINDS.map((kind) => ({ key: kind, label: i18n.t(`cron.kind_${kind}`) })),
+  KINDS.map((kind) => ({ key: kind, label: i18n.t(`automation.schedule_kind_${kind}`) })),
 );
 
 /** 周一在前、周日在后。 */
@@ -66,9 +66,9 @@ const nextRun = computed(() =>
 );
 /** 时间都按本机时区；偏移取下次执行那一刻的（跨夏令时切换时和现在不同）。 */
 const preview = computed(() => {
-  if (props.schedule.kind === "custom") return i18n.t("cron.preview_custom");
+  if (props.schedule.kind === "custom") return i18n.t("automation.schedule_preview_custom");
   if (!nextRun.value) return "";
-  return i18n.t("cron.preview_next", {
+  return i18n.t("automation.schedule_preview_next", {
     time: formatDateTime(nextRun.value),
     zone: zoneLabel(nextRun.value),
   });
@@ -77,7 +77,7 @@ const preview = computed(() => {
 
 <template>
   <div class="auto-field">
-    <span class="auto-field-label">{{ i18n.t("cron.field_schedule") }}</span>
+    <span class="auto-field-label">{{ i18n.t("automation.schedule_field_schedule") }}</span>
     <div class="auto-field-control">
       <cmz-tab-bar
         :model-value="schedule.kind"
@@ -90,10 +90,10 @@ const preview = computed(() => {
   </div>
 
   <div v-if="schedule.kind === 'interval'" class="auto-field">
-    <span class="auto-field-label">{{ i18n.t("cron.interval_label") }}</span>
+    <span class="auto-field-label">{{ i18n.t("automation.schedule_interval_label") }}</span>
     <div class="auto-field-control">
       <div class="auto-inline">
-        <span>{{ i18n.t("cron.interval_every") }}</span>
+        <span>{{ i18n.t("automation.schedule_interval_every") }}</span>
         <cmz-input
           :model-value="String(schedule.intervalMinutes)"
           type="number"
@@ -103,16 +103,18 @@ const preview = computed(() => {
               (schedule.intervalMinutes = clampNumber(v, 1, INTERVAL_MAX, schedule.intervalMinutes))
           "
         />
-        <span>{{ i18n.t("cron.interval_unit") }}</span>
+        <span>{{ i18n.t("automation.schedule_interval_unit") }}</span>
       </div>
-      <p class="auto-hint">{{ i18n.t("cron.interval_hint", { max: INTERVAL_MAX }) }}</p>
+      <p class="auto-hint">
+        {{ i18n.t("automation.schedule_interval_hint", { max: INTERVAL_MAX }) }}
+      </p>
     </div>
   </div>
 
   <div v-else-if="schedule.kind === 'hourly'" class="auto-field">
-    <span class="auto-field-label">{{ i18n.t("cron.time_at") }}</span>
+    <span class="auto-field-label">{{ i18n.t("automation.schedule_time_at") }}</span>
     <div class="auto-field-control auto-inline">
-      <span>{{ i18n.t("cron.hourly_at") }}</span>
+      <span>{{ i18n.t("automation.schedule_hourly_at") }}</span>
       <cmz-input
         :model-value="String(schedule.minute)"
         type="number"
@@ -121,7 +123,7 @@ const preview = computed(() => {
           (v: string) => (schedule.minute = clampNumber(v, 0, 59, schedule.minute))
         "
       />
-      <span>{{ i18n.t("cron.hourly_unit") }}</span>
+      <span>{{ i18n.t("automation.schedule_hourly_unit") }}</span>
     </div>
   </div>
 
@@ -129,7 +131,7 @@ const preview = computed(() => {
     v-else-if="schedule.kind === 'daily' || schedule.kind === 'weekly' || schedule.kind === 'once'"
   >
     <div v-if="schedule.kind === 'once'" class="auto-field">
-      <span class="auto-field-label">{{ i18n.t("cron.date") }}</span>
+      <span class="auto-field-label">{{ i18n.t("automation.schedule_date") }}</span>
       <div class="auto-field-control">
         <SLPopover v-model:open="dateOpen">
           <template #trigger="{ toggle }">
@@ -159,7 +161,7 @@ const preview = computed(() => {
       </div>
     </div>
     <div v-if="schedule.kind === 'weekly'" class="auto-field">
-      <span class="auto-field-label">{{ i18n.t("cron.weekdays") }}</span>
+      <span class="auto-field-label">{{ i18n.t("automation.schedule_weekdays") }}</span>
       <div class="auto-field-control">
         <div class="auto-weekdays">
           <button
@@ -171,14 +173,14 @@ const preview = computed(() => {
             :aria-pressed="schedule.weekdays.includes(day)"
             @click="toggleWeekday(day)"
           >
-            {{ i18n.t(`cron.weekday_${day}`) }}
+            {{ i18n.t(`automation.schedule_weekday_${day}`) }}
           </button>
         </div>
         <p v-if="errors.weekdays" class="auto-error">{{ errors.weekdays }}</p>
       </div>
     </div>
     <div class="auto-field">
-      <span class="auto-field-label">{{ i18n.t("cron.time_at") }}</span>
+      <span class="auto-field-label">{{ i18n.t("automation.schedule_time_at") }}</span>
       <div class="auto-field-control">
         <SLTimeInput v-model="schedule.time" :invalid="!!errors.time" />
         <p v-if="errors.time" class="auto-error">{{ errors.time }}</p>
@@ -188,7 +190,7 @@ const preview = computed(() => {
 
   <div v-else class="auto-field">
     <span class="auto-field-label">
-      {{ i18n.t("cron.expression") }}<span class="auto-required">*</span>
+      {{ i18n.t("automation.schedule_expression") }}<span class="auto-required">*</span>
     </span>
     <div class="auto-field-control" @focusout="emit('expressionBlur')">
       <cmz-input
@@ -198,7 +200,9 @@ const preview = computed(() => {
         :invalid="!!errors.expression"
       />
       <p v-if="errors.expression" class="auto-error">{{ errors.expression }}</p>
-      <p class="auto-hint">{{ i18n.t("cron.expression_hint", { zone: zoneLabel() }) }}</p>
+      <p class="auto-hint">
+        {{ i18n.t("automation.schedule_expression_hint", { zone: zoneLabel() }) }}
+      </p>
     </div>
   </div>
 
