@@ -17,6 +17,7 @@ mod java;
 mod log_recorder;
 mod map;
 mod network_settings;
+mod notification;
 mod online_tunnel;
 mod player;
 mod player_position;
@@ -32,7 +33,7 @@ mod update;
 mod update_install;
 
 pub use automation::{
-    AutomationChanged, AutomationHost, CoreAutomationService, DesktopNotifier, HostError,
+    AutomationChanged, AutomationHost, CoreAutomationService, ForegroundCheck, HostError,
     ServerHost,
 };
 pub use backup::CoreBackupService;
@@ -47,6 +48,7 @@ pub use log_recorder::{
     forward_to_capture_senders, register_capture_sender, subscribe_log_events,
 };
 pub use map::CoreWorldMapService;
+pub use notification::{SystemNotifications, SystemNotifier};
 pub use online_tunnel::CoreOnlineTunnelService;
 pub use player::CorePlayerService;
 pub use player_position::CorePlayerPositionService;

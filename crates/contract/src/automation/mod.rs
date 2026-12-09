@@ -626,6 +626,63 @@ pub struct AutomationMessage {
     pub body: String,
 }
 
+/// 点开提醒或通知后要打开的记录，和页面提示“查看”跳转用的参数一致。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpenTarget {
+    pub server_id: String,
+    pub task_id: String,
+    /// `runs`（执行记录）或 `skipped`（未执行）。
+    pub view: String,
+    pub at: DateTime<Utc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skip_id: Option<String>,
+}
+
+impl OpenTarget {
+    /// 系统通知里标明是自动任务发的（[`crate::notification::SystemNotification::kind`]）。
+    pub const NOTIFICATION_KIND: &'static str = "automation";
+
+    pub fn for_notice(notice: &AutomationNotice) -> Self {
+        match notice {
+            AutomationNotice::Failed {
+                server_id,
+                task_id,
+                run_id,
+                run_started_at,
+                ..
+            } => Self {
+                server_id: server_id.clone(),
+                task_id: task_id.clone(),
+                view: "runs".into(),
+                at: *run_started_at,
+                run_id: Some(run_id.clone()),
+                skip_id: None,
+            },
+            AutomationNotice::Skipped { server_id, task_id, skip, .. } => Self {
+                server_id: server_id.clone(),
+                task_id: task_id.clone(),
+                view: "skipped".into(),
+                at: skip.at,
+                run_id: None,
+                skip_id: Some(skip.id.clone()),
+            },
+        }
+    }
+
+    pub fn for_message(message: &AutomationMessage) -> Self {
+        Self {
+            server_id: message.server_id.clone(),
+            task_id: message.task_id.clone(),
+            view: "runs".into(),
+            at: message.run_started_at,
+            run_id: Some(message.run_id.clone()),
+            skip_id: None,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

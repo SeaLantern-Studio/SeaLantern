@@ -18,7 +18,7 @@ use crate::service::{
     CorePlayerService, CoreProvisioningService, CoreServerCatalogService, CoreServerConfigService,
     CoreServerPluginService, CoreServerService, CoreServerStartupService, CoreSettingsService,
     CoreSystemService, CoreUpdateCheckService, CoreUpdateInstallService, CoreWorldMapService,
-    ProxyMonitoringService, ServerHost,
+    ProxyMonitoringService, ServerHost, SystemNotifications,
 };
 
 /// 应用服务聚合句柄；由宿主 composition root 创建并显式传递。
@@ -60,6 +60,8 @@ pub struct AppServicesInner {
     pub console: Arc<CoreConsoleService>,
     /// 服务器自动任务服务。
     pub automation: Arc<CoreAutomationService>,
+    /// 系统通知的发送入口；桌面端启动时接上。
+    pub notifications: Arc<SystemNotifications>,
     /// 设置信息服务。
     pub settings: Arc<CoreSettingsService>,
     /// 系统代理轮询服务。
@@ -90,6 +92,7 @@ impl AppServices {
         let server = Arc::new(CoreServerService::new(instance.clone(), settings.clone()));
         let backup =
             Arc::new(CoreBackupService::new(instance.clone(), server.clone(), settings.clone()));
+        let notifications = Arc::new(SystemNotifications::default());
         Self {
             inner: Arc::new(AppServicesInner {
                 background_started: AtomicBool::new(false),
@@ -103,7 +106,9 @@ impl AppServices {
                         settings: settings.clone(),
                         backup,
                     },
+                    notifications.clone(),
                 ),
+                notifications,
                 system: Arc::new(CoreSystemService::new(
                     instance.clone(),
                     server.clone(),
@@ -237,6 +242,11 @@ impl AppServices {
         self.inner.automation.stop_scheduler().await;
         self.inner.proxy_monitoring.stop().await;
         self.inner.online_tunnel.shutdown().await
+    }
+
+    /// 访问系统通知的发送入口（`Arc` 共享句柄，clone 廉价）。
+    pub fn notifications(&self) -> &Arc<SystemNotifications> {
+        &self.inner.notifications
     }
 
     /// 访问服务器自动任务服务（`Arc` 共享句柄，clone 廉价）。

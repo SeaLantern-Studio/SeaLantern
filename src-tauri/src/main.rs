@@ -439,6 +439,10 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     }
 
     // 先接收通知的点击，再开始转发提醒：之前发出的通知点了不会报告
+    desktop::notification::setup(&app_handle);
+    services
+        .notifications()
+        .set_notifier(desktop::notification::TauriSystemNotifier::new(app_handle.clone()));
     desktop::automation_notice::setup(&app_handle);
     adapter::tauri::events::automation::forward(app_handle.clone(), &services);
     app.manage(services);

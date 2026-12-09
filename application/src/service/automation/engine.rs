@@ -941,15 +941,11 @@ impl<H: AutomationHost> Execution<'_, H> {
                 StepResult::End(*success)
             }
             AutomationAction::Notify { title, message, .. } => {
-                let Some(notifier) = self.service.notifier.get() else {
-                    self.note("桌面通知：没有桌面环境，跳过").await;
-                    return StepResult::Skipped(RunMessage::new("no_desktop"));
-                };
                 // 和发送命令一样填变量：变量里的换行等控制字符会被去掉
                 let title = events::substitute(title.trim(), variables);
                 let body = events::substitute(message.trim(), variables);
                 self.note(format!("桌面通知：{title}")).await;
-                notifier.notify(AutomationMessage {
+                let message = AutomationMessage {
                     server_id: self.server_id.to_owned(),
                     task_id: self.task_id.to_owned(),
                     task_name: self.task_name.clone(),
@@ -957,7 +953,8 @@ impl<H: AutomationHost> Execution<'_, H> {
                     run_started_at: self.run_started_at,
                     title,
                     body,
-                });
+                };
+                self.service.deliver_message(message);
                 StepResult::Done(None)
             }
             // 在 run_list 里处理

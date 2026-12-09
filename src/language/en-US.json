@@ -1738,7 +1738,6 @@
       "msg_server_exited": "The server exited while starting",
       "msg_ready_in": "Ready in {{seconds}} s",
       "msg_ended_as_failed": "Ended by \"End task\" and marked as failed",
-      "msg_no_desktop": "No desktop environment, skipped",
       "msg_cancelled": "Cancelled",
       "msg_server_running": "The server is running",
       "msg_backup_done": "Backed up as {{name}}",

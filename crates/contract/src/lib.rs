@@ -26,6 +26,8 @@ pub mod instance;
 pub mod java;
 /// 世界地图渲染相关模型。
 pub mod map;
+/// 系统通知模型。
+pub mod notification;
 /// 在线隧道相关模型。
 pub mod online;
 /// 玩家查询相关模型。
