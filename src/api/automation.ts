@@ -164,12 +164,10 @@ export interface RunMessage {
   params: Record<string, string | number>;
 }
 
-/** 步骤在动作树里的位置，例如 `[3, "on_match", 1]` 是第 3 步“监听到了”分支的第 1 步。 */
-export type StepPathPart = number | "on_match" | "on_timeout";
-
 /** 执行失败的原因；`step` 为空时和具体步骤无关（例如软件退出）。 */
 export interface RunError {
-  step: StepPathPart[] | null;
+  /** 第几步（见 `RunStep.number`）。 */
+  step: number | null;
   message: RunMessage;
 }
 
@@ -184,6 +182,7 @@ export interface AutomationTask extends AutomationTaskDraft {
   run_count: number;
   /** 正在执行时的进度。 */
   running: {
+    /** 正在执行第几步（见 `RunStep.number`）和任务一共几步（含分支里的）。 */
     step: number;
     total: number;
     /** 正在执行的动作。 */
@@ -194,7 +193,8 @@ export interface AutomationTask extends AutomationTaskDraft {
 }
 
 export interface RunStep {
-  path: StepPathPart[];
+  /** 第几步：从上往下连续数，分支里的也接着数，和编辑页的编号一致；执行时算好存下。 */
+  number: number;
   /** 执行时的动作（监听动作不带分支内容）。 */
   action: AutomationAction;
   status: "succeeded" | "skipped" | "failed" | "running";

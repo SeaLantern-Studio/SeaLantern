@@ -231,20 +231,8 @@ const stepVariables = computed(() => {
   if (form.triggerKind === "event") {
     for (const name of matcherVariables(form.matcher)) names.add(name);
   }
-  const loc = selected.value;
-  if (loc) {
-    let list = form.actions;
-    for (let i = 0; i < loc.path.length - 1; i += 1) {
-      const part = loc.path[i];
-      if (typeof part !== "number") continue;
-      const action = list[part - 1];
-      const branch = loc.path[i + 1];
-      if (action?.kind !== "listen") break;
-      if (branch === "on_match") {
-        for (const name of matcherVariables(action.matcher)) names.add(name);
-      }
-      list = branch === "on_match" ? action.on_match : action.on_timeout;
-    }
+  for (const matcher of selected.value?.matchedBy ?? []) {
+    for (const name of matcherVariables(matcher)) names.add(name);
   }
   return [...names];
 });
