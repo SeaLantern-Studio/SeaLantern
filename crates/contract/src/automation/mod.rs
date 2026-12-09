@@ -172,6 +172,19 @@ impl AutomationAction {
         }
     }
 
+    /// 这组动作一共几步，监听分支里的也算。
+    pub fn count(actions: &[Self]) -> u32 {
+        actions
+            .iter()
+            .map(|action| match action {
+                Self::Listen { on_match, on_timeout, .. } => {
+                    1 + Self::count(on_match) + Self::count(on_timeout)
+                }
+                _ => 1,
+            })
+            .sum()
+    }
+
     /// 执行记录里的动作快照：监听的分支只看各自的步骤，这里清空，避免整棵树重复存。
     pub fn snapshot(&self) -> Self {
         match self {
@@ -324,28 +337,10 @@ impl RunMessage {
     }
 }
 
-/// 监听动作的分支。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ListenBranch {
-    OnMatch,
-    OnTimeout,
-}
-
-/// 步骤路径的一段：第几步（从 1 起），或进入了监听的哪个分支。
-///
-/// 例如 `[3, "on_match", 1]` 是第 3 步监听到之后分支里的第 1 步。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum StepPathPart {
-    Index(u32),
-    Branch(ListenBranch),
-}
-
-/// 执行失败的原因：哪一步（不属于某一步时为空）、为什么。
+/// 执行失败的原因：第几步（见 [`RunStep::number`]，不属于某一步时为空）、为什么。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunError {
-    pub step: Option<Vec<StepPathPart>>,
+    pub step: Option<u32>,
     pub message: RunMessage,
 }
 
@@ -362,7 +357,7 @@ pub struct LastRun {
 /// 正在执行时的进度。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunningState {
-    /// 顶层的第几步（从 1 起）和总步数。
+    /// 正在执行第几步（见 [`RunStep::number`]）和任务一共几步（含分支里的）。
     pub step: u32,
     pub total: u32,
     /// 正在执行的动作（快照）。
@@ -426,7 +421,9 @@ pub enum StepStatus {
 /// 执行过的一个步骤。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunStep {
-    pub path: Vec<StepPathPart>,
+    /// 第几步：任务里从上往下连续数（从 1 起），监听的成功分支、超时分支里的步骤也接着数，
+    /// 和编辑页的编号一致。执行时算好存下，任务之后被修改也不变。
+    pub number: u32,
     /// 执行时的动作快照（任务之后被修改也不影响记录）。
     pub action: AutomationAction,
     pub status: StepStatus,
@@ -731,13 +728,25 @@ mod tests {
     }
 
     #[test]
-    fn step_paths_mix_numbers_and_branches() {
-        let path = vec![
-            StepPathPart::Index(3),
-            StepPathPart::Branch(ListenBranch::OnMatch),
-            StepPathPart::Index(1),
-        ];
-        assert_eq!(serde_json::to_value(&path).unwrap(), serde_json::json!([3, "on_match", 1]));
+    fn count_includes_both_listen_branches() {
+        let say = |id: &str| AutomationAction::Command {
+            id: id.into(),
+            text: "say".into(),
+            when_unmet: WhenUnmet::Skip,
+        };
+        let listen = AutomationAction::Listen {
+            id: "l".into(),
+            matcher: EventMatcher {
+                event: AutomationEventKind::ServerReady,
+                players: vec![],
+                keyword: String::new(),
+                pattern: String::new(),
+            },
+            timeout_seconds: 10,
+            on_match: vec![say("m1"), say("m2")],
+            on_timeout: vec![say("t1")],
+        };
+        assert_eq!(AutomationAction::count(&[say("a"), listen, say("b")]), 6);
     }
 
     #[test]

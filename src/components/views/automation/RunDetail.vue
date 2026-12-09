@@ -18,7 +18,6 @@ import {
   isSkip,
   messageText,
   plannedSteps,
-  stepPathText,
   type RunRecord,
 } from "./runText";
 import { MISSED_SEGMENTS_SHOWN, missedCount, missedSegments, segmentText } from "./missedTimes";
@@ -285,7 +284,7 @@ function stepIcon(step: RunStep) {
           />
           <div class="auto-run-drawer-step-main">
             <div class="auto-run-drawer-step-line">
-              <span class="auto-run-drawer-step-path">{{ stepPathText(step.path) }}</span>
+              <span class="auto-run-drawer-step-number">{{ step.number }}</span>
               <span class="auto-run-drawer-step-label">{{ actionLabel(step.action) }}</span>
               <span class="auto-run-drawer-step-time">{{ stepTime(step.at) }}</span>
             </div>
@@ -307,7 +306,7 @@ function stepIcon(step: RunStep) {
           <CircleDashed :size="15" class="auto-run-drawer-step-icon" />
           <div class="auto-run-drawer-step-main">
             <div class="auto-run-drawer-step-line">
-              <span class="auto-run-drawer-step-path">{{ stepPathText(step.path) }}</span>
+              <span class="auto-run-drawer-step-number">{{ step.number }}</span>
               <span class="auto-run-drawer-step-label">{{ actionLabel(step.action) }}</span>
             </div>
           </div>

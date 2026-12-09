@@ -9,7 +9,7 @@
 use std::sync::LazyLock;
 
 use sealantern_contract::automation::{
-    AutomationNotice, ListenBranch, RunError, RunTriggerKind, SkippedTrigger, StepPathPart,
+    AutomationNotice, RunError, RunTriggerKind, SkippedTrigger,
 };
 use serde_json::Value;
 
@@ -90,25 +90,10 @@ impl Texts {
             .map(|(name, value)| (name.as_str(), value.as_str()))
             .collect();
         let reason = self.message(&error.message.code, &params);
-        let Some(step) = error.step.as_ref().filter(|step| !step.is_empty()) else {
+        let Some(step) = error.step else {
             return reason;
         };
-        let step = match step.as_slice() {
-            [StepPathPart::Index(n)] => self.t("automation.step_n", &[("n", &n.to_string())]),
-            parts => parts
-                .iter()
-                .map(|part| match part {
-                    StepPathPart::Index(n) => n.to_string(),
-                    StepPathPart::Branch(ListenBranch::OnMatch) => {
-                        self.t("automation.branch_match", &[])
-                    }
-                    StepPathPart::Branch(ListenBranch::OnTimeout) => {
-                        self.t("automation.branch_timeout", &[])
-                    }
-                })
-                .collect::<Vec<_>>()
-                .join(" → "),
-        };
+        let step = self.t("automation.step_n", &[("n", &step.to_string())]);
         self.t("automation.error_at_step", &[("step", &step), ("reason", &reason)])
     }
 
@@ -177,7 +162,7 @@ mod tests {
 
     use super::*;
 
-    fn failed(step: Option<Vec<StepPathPart>>) -> AutomationNotice {
+    fn failed(step: Option<u32>) -> AutomationNotice {
         AutomationNotice::Failed {
             server_id: "s1".into(),
             task_id: "t1".into(),
@@ -194,20 +179,13 @@ mod tests {
     #[test]
     fn failure_text_matches_the_page_notice() {
         let texts = Texts::new("zh-CN");
-        let (title, body) = texts.notice(&failed(Some(vec![StepPathPart::Index(2)])), "生存服");
+        let (title, body) = texts.notice(&failed(Some(2)), "生存服");
         assert_eq!(title, "自动任务执行失败");
         assert!(body.starts_with("生存服 上的「每日备份」执行失败，第 2 步："), "{body}");
         assert!(!body.contains("{{"), "{body}");
 
-        let nested = texts.notice(
-            &failed(Some(vec![
-                StepPathPart::Index(3),
-                StepPathPart::Branch(ListenBranch::OnTimeout),
-                StepPathPart::Index(1),
-            ])),
-            "生存服",
-        );
-        assert!(nested.1.contains("3 → 超时 → 1："), "{}", nested.1);
+        let (_, body) = texts.notice(&failed(None), "生存服");
+        assert!(!body.contains("步"), "{body}");
     }
 
     #[test]

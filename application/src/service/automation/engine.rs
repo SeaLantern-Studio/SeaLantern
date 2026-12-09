@@ -8,8 +8,8 @@ use chrono::{DateTime, SubsecRound, Utc};
 use sealantern_contract::AutomationServiceError;
 use sealantern_contract::automation::{
     AutomationAction, AutomationEventKind, AutomationNotice, AutomationRun, BackupWhenRunning,
-    EventMatcher, FailureNotice, ListenBranch, RunError, RunMessage, RunStatus, RunStep,
-    RunTrigger, RunTriggerKind, RunningState, SkipNotice, SkipReason, SkippedTrigger, StepPathPart,
+    EventMatcher, FailureNotice, RunError, RunMessage, RunStatus, RunStep,
+    RunTrigger, RunTriggerKind, RunningState, SkipNotice, SkipReason, SkippedTrigger,
     StepStatus, WhenRunning, WhenUnmet,
 };
 use sealantern_contract::backup::BackupContentType;
@@ -129,7 +129,7 @@ enum Decision {
 fn initial_progress(actions: &[AutomationAction]) -> Option<RunningState> {
     actions.first().map(|action| RunningState {
         step: 1,
-        total: actions.len() as u32,
+        total: AutomationAction::count(actions),
         action: action.snapshot(),
         queued: 0,
     })
@@ -169,7 +169,8 @@ enum Flow {
     /// “结束”动作：立即结束，记为成功或失败。
     End {
         success: bool,
-        path: Vec<StepPathPart>,
+        /// 「结束」动作是第几步。
+        step: u32,
     },
     Failed(RunError),
     Cancelled,
@@ -454,7 +455,7 @@ impl<H: AutomationHost> CoreAutomationService<H> {
         };
         context.save(&mut run).await;
         let variables = run.trigger.variables.clone();
-        let flow = context.run_list(&mut run, &actions, &[], &variables).await;
+        let flow = context.run_list(&mut run, &actions, 1, &variables).await;
         // 没有「结束记录」的记录在任务结束时结束
         if let Some(recording) = context.recording.take() {
             run.recordings.push(recording.finish().await);
@@ -467,10 +468,10 @@ impl<H: AutomationHost> CoreAutomationService<H> {
                 (RunStatus::SucceededWithSkips, None)
             }
             Flow::Continue | Flow::End { success: true, .. } => (RunStatus::Succeeded, None),
-            Flow::End { success: false, path } => (
+            Flow::End { success: false, step } => (
                 RunStatus::Failed,
                 Some(RunError {
-                    step: Some(path),
+                    step: Some(step),
                     message: RunMessage::new("ended_as_failed"),
                 }),
             ),
@@ -589,10 +590,7 @@ impl<H: AutomationHost> Execution<'_, H> {
         self.service.changed(self.server_id, self.task_id);
     }
 
-    async fn set_progress(&self, path: &[StepPathPart], action: &AutomationAction) {
-        let Some(StepPathPart::Index(step)) = path.first().copied() else {
-            return;
-        };
+    async fn set_progress(&self, step: u32, action: &AutomationAction) {
         let mut runtime = self.service.runtime.lock().await;
         if let Some(active) = runtime
             .tasks
@@ -619,27 +617,30 @@ impl<H: AutomationHost> Execution<'_, H> {
         }
     }
 
-    /// 按顺序执行一组动作，`prefix` 是这组动作所在的路径，`variables` 是这里能用的变量。
+    /// 按顺序执行一组动作，`first` 是第一个动作是第几步（见 [`RunStep::number`]），
+    /// `variables` 是这里能用的变量。
     fn run_list<'b>(
         &'b mut self,
         run: &'b mut AutomationRun,
         actions: &'b [AutomationAction],
-        prefix: &'b [StepPathPart],
+        first: u32,
         variables: &'b EventVariables,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Flow> + Send + 'b>>
     where
         H: 'b,
     {
         Box::pin(async move {
+            let mut number = first;
             for (index, action) in actions.iter().enumerate() {
                 if self.cancelled() {
                     return Flow::Cancelled;
                 }
-                let mut path = prefix.to_vec();
-                path.push(StepPathPart::Index(index as u32 + 1));
-                self.set_progress(&path, action).await;
+                // 这一步的编号；监听的分支紧跟在它后面编号，下一步要跳过两个分支
+                let current = number;
+                number += AutomationAction::count(std::slice::from_ref(action));
+                self.set_progress(current, action).await;
                 run.steps.push(RunStep {
-                    path: path.clone(),
+                    number: current,
                     action: action.snapshot(),
                     status: StepStatus::Running,
                     at: record_time(),
@@ -691,11 +692,11 @@ impl<H: AutomationHost> Execution<'_, H> {
                     StepResult::Failed(message) => {
                         step.status = StepStatus::Failed;
                         step.message = Some(message.clone());
-                        Flow::Failed(RunError { step: Some(path.clone()), message })
+                        Flow::Failed(RunError { step: Some(current), message })
                     }
                     StepResult::End(success) => {
                         step.status = StepStatus::Succeeded;
-                        Flow::End { success, path: path.clone() }
+                        Flow::End { success, step: current }
                     }
                     StepResult::Cancelled => {
                         step.status = StepStatus::Skipped;
@@ -716,19 +717,17 @@ impl<H: AutomationHost> Execution<'_, H> {
                 if let (Some(matched), AutomationAction::Listen { on_match, on_timeout, .. }) =
                     (branch, action)
                 {
-                    let mut branch_path = path;
+                    let on_match_first = current + 1;
                     let flow = match matched {
                         Some(found) => {
-                            branch_path.push(StepPathPart::Branch(ListenBranch::OnMatch));
                             // 匹配到的事件变量只在这个分支里可用
                             let mut scoped = variables.clone();
                             scoped.extend(found);
-                            self.run_list(run, on_match, &branch_path, &scoped).await
+                            self.run_list(run, on_match, on_match_first, &scoped).await
                         }
                         None => {
-                            branch_path.push(StepPathPart::Branch(ListenBranch::OnTimeout));
-                            self.run_list(run, on_timeout, &branch_path, variables)
-                                .await
+                            let first = on_match_first + AutomationAction::count(on_match);
+                            self.run_list(run, on_timeout, first, variables).await
                         }
                     };
                     if !matches!(flow, Flow::Continue) {
