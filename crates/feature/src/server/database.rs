@@ -25,7 +25,7 @@ use tokio::sync::Mutex;
 use super::{automation, log};
 
 /// 实例数据库文件名（存放在实例根目录下）。
-pub const INSTANCE_DATABASE_FILE: &str = "sea_lantern_logs.sqlite";
+pub(crate) const INSTANCE_DATABASE_FILE: &str = "sea_lantern_logs.sqlite";
 
 /// 实例数据库的表结构，按版本号依次执行。
 ///
@@ -65,6 +65,11 @@ type Registry = HashMap<PathBuf, Weak<SqliteDatabase>>;
 fn registry() -> &'static Mutex<Registry> {
     static REGISTRY: OnceLock<Mutex<Registry>> = OnceLock::new();
     REGISTRY.get_or_init(Mutex::default)
+}
+
+/// `instance_dir` 里已经有实例数据库文件（只想读、不想为此创建文件时先查这个）。
+pub fn instance_database_exists(instance_dir: &Path) -> bool {
+    instance_dir.join(INSTANCE_DATABASE_FILE).exists()
 }
 
 /// 取 `instance_dir` 的实例数据库：已经打开就共享同一个连接，否则打开并确保表结构是最新的。

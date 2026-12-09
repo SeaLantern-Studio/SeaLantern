@@ -15,10 +15,10 @@ use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 use adapter::tauri::commands::automation::{
     cancel_automation_run, create_automation_task, delete_automation_task, dequeue_automation_runs,
     get_automation_log_format, get_automation_run, get_automation_task,
-    list_automation_active_runs, list_automation_runs, list_automation_skipped,
-    list_automation_skipped_between, list_automation_task_runs, list_automation_tasks,
-    mark_automation_skipped_seen, run_automation_task, set_automation_task_enabled,
-    test_automation_pattern, update_automation_task,
+    list_automation_active_runs, list_automation_planned_between, list_automation_runs,
+    list_automation_skipped, list_automation_skipped_between, list_automation_task_runs,
+    list_automation_tasks, mark_automation_skipped_seen, run_automation_task,
+    set_automation_task_enabled, test_automation_pattern, update_automation_task,
 };
 use adapter::tauri::commands::backup::{
     create_backup, delete_backup, get_backup_dir, get_backup_list, get_backup_settings,
@@ -275,6 +275,7 @@ fn main() {
             get_automation_run,
             list_automation_skipped,
             list_automation_skipped_between,
+            list_automation_planned_between,
             get_automation_log_format,
             test_automation_pattern,
             desktop::automation_notice::take_automation_open_target,
@@ -497,6 +498,7 @@ mod tests {
         "get_automation_run",
         "list_automation_skipped",
         "list_automation_skipped_between",
+        "list_automation_planned_between",
         "get_automation_log_format",
         "test_automation_pattern",
         "get_default_run_path",

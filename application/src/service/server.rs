@@ -29,7 +29,7 @@ use sealantern_core::process::{
     WindowsConsoleEncoding, build_command,
 };
 use sealantern_feature::java::detect_java_installations;
-use sealantern_feature::server::automation::event::generic_body;
+use sealantern_feature::server::log::generic_body;
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard, broadcast};
 
 use crate::error::ServerError;

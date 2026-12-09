@@ -8,7 +8,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use sealantern_application::service::ForegroundCheck;
+use sealantern_application::port::ForegroundCheck;
 use sealantern_contract::automation::OpenTarget;
 use tauri::{AppHandle, Emitter, Manager};
 

@@ -1,5 +1,13 @@
 /** 动作树的增删查改（编辑页使用）。 */
-import { newActionId, type AutomationAction, type AutomationActionKind } from "@api/automation";
+import type { AutomationAction, AutomationActionKind } from "@api/automation";
+
+let nextActionId = 0;
+
+/** 生成动作的本地标识，用于编辑器里的列表 key 和选中状态。 */
+export function newActionId(): string {
+  nextActionId += 1;
+  return `a${Date.now().toString(36)}${nextActionId}`;
+}
 
 export function createAction(kind: AutomationActionKind): AutomationAction {
   const id = newActionId();

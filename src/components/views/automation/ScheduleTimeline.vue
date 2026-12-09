@@ -10,8 +10,12 @@
 import { computed, ref, watch, type Component } from "vue";
 import { ChevronRight, CircleAlert } from "lucide-vue-next";
 import { i18n } from "@language";
-import type { AutomationRun, AutomationTask, SkippedTrigger } from "@api/automation";
-import { occurrencesBetween, parseExpression } from "@utils/cronSchedule";
+import type {
+  AutomationPlannedRun,
+  AutomationRun,
+  AutomationTask,
+  SkippedTrigger,
+} from "@api/automation";
 import {
   RUN_STATUS_ICONS as STATUS_ICONS,
   SKIP_REASON_ICONS,
@@ -30,6 +34,8 @@ const props = defineProps<{
   tasks: AutomationTask[];
   runs: AutomationRun[];
   skipped: SkippedTrigger[];
+  /** 计划中的时间点，后端算好的。 */
+  planned: AutomationPlannedRun[];
   from: Date;
   to: Date;
   now: number;
@@ -124,37 +130,35 @@ const entries = computed<Entry[]>(() => {
     });
   }
 
-  const futureFrom = new Date(Math.max(props.from.getTime(), props.now));
-  if (futureFrom < props.to) {
-    for (const task of props.tasks) {
-      if (!task.enabled || task.trigger.kind !== "schedule") continue;
-      const form = parseExpression(task.trigger.cron_expression);
-      for (const at of occurrencesBetween(form, futureFrom, props.to, 500)) {
-        const key = `${task.id}@${at.getTime()}`;
-        list.push({
-          key,
-          at,
-          taskId: task.id,
-          taskName: task.name,
-          deleted: false,
-          status: "planned",
-          detail: "",
-          run: null,
-          skip: null,
-          planned: {
-            planned: true,
-            id: key,
-            task_id: task.id,
-            task_name: task.name,
-            at: at.toISOString(),
-            times: [{ start: at.toISOString(), step_seconds: 0, count: 1 }],
-            actions: task.actions,
-          },
-          until: null,
-          count: 1,
-        });
-      }
-    }
+  const tasksById = new Map(props.tasks.map((task) => [task.id, task]));
+  for (const item of props.planned) {
+    const at = new Date(item.at);
+    const task = tasksById.get(item.task_id);
+    // 取到之后时间又往前走了：已经过去的不再算计划中
+    if (!task || at.getTime() <= props.now || at < props.from || at >= props.to) continue;
+    const key = `${task.id}@${at.getTime()}`;
+    list.push({
+      key,
+      at,
+      taskId: task.id,
+      taskName: item.task_name,
+      deleted: false,
+      status: "planned",
+      detail: "",
+      run: null,
+      skip: null,
+      planned: {
+        planned: true,
+        id: key,
+        task_id: task.id,
+        task_name: item.task_name,
+        at: item.at,
+        times: [{ start: item.at, step_seconds: 0, count: 1 }],
+        actions: task.actions,
+      },
+      until: null,
+      count: 1,
+    });
   }
   return list;
 });

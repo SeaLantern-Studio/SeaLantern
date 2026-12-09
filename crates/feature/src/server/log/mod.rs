@@ -3,9 +3,11 @@
 //! 控制台日志存在实例数据库（[`crate::server::database`]）里：`store` 提供日志表
 //! 和增量读取，`writer` 提供高频输出场景下的批量写入。本模块不绑定任何宿主。
 
+mod line;
 mod store;
 mod writer;
 
+pub use line::{generic_body, strip_ansi};
 pub(crate) use store::MIGRATION;
 pub use store::{LogLine, read_logs};
 pub use writer::LogWriter;

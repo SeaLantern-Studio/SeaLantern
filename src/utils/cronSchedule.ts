@@ -295,27 +295,3 @@ export function previewNextRun(form: ScheduleForm, now = new Date()): Date | nul
   }
   return null;
 }
-
-/**
- * 列出快捷模式在 [from, to) 区间内的所有执行时间（本机时间），供日程视图推算计划。
- *
- * 自定义表达式不在前端解析，返回空数组；`limit` 防止高频任务在长区间里算出过多条目。
- */
-export function occurrencesBetween(form: ScheduleForm, from: Date, to: Date, limit = 2000): Date[] {
-  if (form.kind === "custom" || validateSchedule(form) !== null) return [];
-  if (form.kind === "once") {
-    const at = onceAt(form);
-    return at && at >= from && at < to ? [at] : [];
-  }
-  const result: Date[] = [];
-  const candidate = new Date(from);
-  candidate.setSeconds(0, 0);
-  if (candidate < from) candidate.setMinutes(candidate.getMinutes() + 1);
-  const end = to.getTime();
-  for (let time = candidate.getTime(); time < end && result.length < limit; ) {
-    if (matchesLocal(form, candidate)) result.push(new Date(candidate));
-    candidate.setMinutes(candidate.getMinutes() + 1);
-    time = candidate.getTime();
-  }
-  return result;
-}
