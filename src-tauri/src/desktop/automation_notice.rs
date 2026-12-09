@@ -1,14 +1,13 @@
 //! 自动任务在桌面端的提醒处理：前台判断，以及点开自动任务发的系统通知之后打开对应记录。
 //!
-//! - 软件在前台（主窗口显示且有焦点）时，提醒和“桌面通知”动作改成页面提示，
-//!   判断由自动任务自己做，这里只回答“在不在前台”（[`TauriForeground`]）；
+//! - 软件在前台（主窗口显示且有焦点）时，提醒改成页面提示；判断在事件转发里做
+//!   （`adapter::tauri::events::automation`），这里只回答“在不在前台”（[`is_foreground`]）；
 //! - 系统通知由通用的通知模块发（[`super::notification`]）。点开自动任务的通知后显示主窗口
 //!   （轻量模式下会重建窗口），要打开的记录先存在 [`AutomationNoticeState`] 里，前端起来后
 //!   或收到 `automation-open` 事件时用 `take_automation_open_target` 取走，再切到对应页面。
 
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 
-use sealantern_application::port::ForegroundCheck;
 use sealantern_contract::automation::OpenTarget;
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -62,23 +61,6 @@ pub fn is_foreground(app: &AppHandle) -> bool {
                 && !window.is_minimized().unwrap_or(false)
                 && window.is_focused().unwrap_or(false)
         })
-}
-
-/// 给自动任务引擎回答“软件在不在前台”。
-pub struct TauriForeground {
-    app: AppHandle,
-}
-
-impl TauriForeground {
-    pub fn new(app: AppHandle) -> Arc<Self> {
-        Arc::new(Self { app })
-    }
-}
-
-impl ForegroundCheck for TauriForeground {
-    fn is_foreground(&self) -> bool {
-        is_foreground(&self.app)
-    }
 }
 
 /// 前端起来后、或收到 `automation-open` 后取走点开通知要打开的记录。

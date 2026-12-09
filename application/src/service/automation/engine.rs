@@ -7,10 +7,10 @@ use std::time::{Duration, Instant};
 use chrono::{DateTime, SubsecRound, Utc};
 use sealantern_contract::AutomationServiceError;
 use sealantern_contract::automation::{
-    AutomationAction, AutomationEventKind, AutomationMessage, AutomationNotice, AutomationRun,
-    BackupWhenRunning, EventMatcher, FailureNotice, ListenBranch, RunError, RunMessage, RunStatus,
-    RunStep, RunTrigger, RunTriggerKind, RunningState, SkipNotice, SkipReason, SkippedTrigger,
-    StepPathPart, StepStatus, WhenRunning, WhenUnmet,
+    AutomationAction, AutomationEventKind, AutomationNotice, AutomationRun, BackupWhenRunning,
+    EventMatcher, FailureNotice, ListenBranch, RunError, RunMessage, RunStatus, RunStep,
+    RunTrigger, RunTriggerKind, RunningState, SkipNotice, SkipReason, SkippedTrigger, StepPathPart,
+    StepStatus, WhenRunning, WhenUnmet,
 };
 use sealantern_contract::backup::BackupContentType;
 use sealantern_feature::server::InstanceDatabase;
@@ -568,7 +568,7 @@ struct Execution<'a, H: AutomationHost> {
     recording: Option<Recording>,
     /// 控制台说明行里显示的任务名。
     task_name: String,
-    /// 这次执行的编号和开始时间，桌面通知点开时用来打开这次执行。
+    /// 这次执行的编号和开始时间，“桌面通知”动作带上，点开时打开这次执行。
     run_id: String,
     run_started_at: DateTime<Utc>,
 }
@@ -945,7 +945,7 @@ impl<H: AutomationHost> Execution<'_, H> {
                 let title = events::substitute(title.trim(), variables);
                 let body = events::substitute(message.trim(), variables);
                 self.note(format!("桌面通知：{title}")).await;
-                let message = AutomationMessage {
+                let _ = self.service.notices.send(AutomationNotice::Message {
                     server_id: self.server_id.to_owned(),
                     task_id: self.task_id.to_owned(),
                     task_name: self.task_name.clone(),
@@ -953,8 +953,7 @@ impl<H: AutomationHost> Execution<'_, H> {
                     run_started_at: self.run_started_at,
                     title,
                     body,
-                };
-                self.service.deliver_message(message);
+                });
                 StepResult::Done(None)
             }
             // 在 run_list 里处理

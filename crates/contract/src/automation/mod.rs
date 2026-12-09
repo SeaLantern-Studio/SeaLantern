@@ -579,10 +579,11 @@ pub enum RunNowOutcome {
     Queued,
 }
 
-/// 执行失败或没执行时的提醒。
+/// 要告诉用户的一件事：执行失败、没执行，或“桌面通知”动作发出的一条通知。
 ///
-/// `system` 为任务设置成了系统通知：桌面端软件不在前台时发系统通知，在前台时和其他
-/// 提醒一样改成页面提示。
+/// 引擎只说发生了什么；发系统通知还是页面提示由宿主决定（桌面端：想要系统通知且软件不在
+/// 前台时发系统通知；网页只有页面提示）。失败和没执行只带代码，文字由显示的一方按语言拼；
+/// 桌面通知的标题和正文是用户写的，变量已经填好，原样显示。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AutomationNotice {
@@ -593,6 +594,7 @@ pub enum AutomationNotice {
         run_id: String,
         run_started_at: DateTime<Utc>,
         error: RunError,
+        /// 任务设置成了系统通知。
         system: bool,
     },
     Skipped {
@@ -600,30 +602,37 @@ pub enum AutomationNotice {
         task_id: String,
         task_name: String,
         skip: SkippedTrigger,
+        /// 任务设置成了系统通知。
         system: bool,
+    },
+    /// “桌面通知”动作；点开时打开发出它的那次执行。
+    Message {
+        server_id: String,
+        task_id: String,
+        task_name: String,
+        run_id: String,
+        run_started_at: DateTime<Utc>,
+        title: String,
+        body: String,
     },
 }
 
 impl AutomationNotice {
-    /// 任务设置成了系统通知。
+    /// 想要系统通知：失败和没执行看任务设置，桌面通知动作总是想要。
     pub fn wants_system(&self) -> bool {
         match self {
             Self::Failed { system, .. } | Self::Skipped { system, .. } => *system,
+            Self::Message { .. } => true,
         }
     }
-}
 
-/// “桌面通知”动作要发出的一条通知，标题和内容里的变量已经填好。
-/// 点开时打开发出它的那次执行。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AutomationMessage {
-    pub server_id: String,
-    pub task_id: String,
-    pub task_name: String,
-    pub run_id: String,
-    pub run_started_at: DateTime<Utc>,
-    pub title: String,
-    pub body: String,
+    pub fn server_id(&self) -> &str {
+        match self {
+            Self::Failed { server_id, .. }
+            | Self::Skipped { server_id, .. }
+            | Self::Message { server_id, .. } => server_id,
+        }
+    }
 }
 
 /// 任务状态有变化（进度、结束、自动停用），前端据此刷新。
@@ -667,6 +676,13 @@ impl OpenTarget {
                 run_id,
                 run_started_at,
                 ..
+            }
+            | AutomationNotice::Message {
+                server_id,
+                task_id,
+                run_id,
+                run_started_at,
+                ..
             } => Self {
                 server_id: server_id.clone(),
                 task_id: task_id.clone(),
@@ -683,17 +699,6 @@ impl OpenTarget {
                 run_id: None,
                 skip_id: Some(skip.id.clone()),
             },
-        }
-    }
-
-    pub fn for_message(message: &AutomationMessage) -> Self {
-        Self {
-            server_id: message.server_id.clone(),
-            task_id: message.task_id.clone(),
-            view: "runs".into(),
-            at: message.run_started_at,
-            run_id: Some(message.run_id.clone()),
-            skip_id: None,
         }
     }
 }
