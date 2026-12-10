@@ -16,9 +16,9 @@ pub mod update;
 pub use automation::{
     automation_active_runs, automation_log_format, automation_planned_between, automation_run,
     automation_runs, automation_skipped, automation_skipped_between, automation_task,
-    automation_task_runs, automation_tasks, cancel_automation_run, check_automation_actions,
-    create_automation_task, delete_automation_task, dequeue_automation_runs,
-    format_automation_condition, mark_automation_skipped_seen, parse_automation_condition,
+    automation_task_runs, automation_tasks, cancel_automation_run, create_automation_task,
+    delete_automation_task, dequeue_automation_runs, format_automation_condition,
+    inspect_automation_draft, mark_automation_skipped_seen, parse_automation_condition,
     run_automation_task, set_automation_task_enabled, test_automation_pattern,
     update_automation_task,
 };

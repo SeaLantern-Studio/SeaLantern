@@ -9,7 +9,7 @@ import { i18n } from "@language";
 import type { AutomationAction, AutomationActionKind } from "@api/automation";
 import SLPopover from "@components/common/SLPopover.vue";
 import { ACTION_GROUPS, ACTION_ICONS, actionKindLabel, describeAction } from "./automationText";
-import { createAction, listensEarly } from "./actionTree";
+import { createAction } from "./actionTree";
 
 const props = defineProps<{
   actions: AutomationAction[];
@@ -22,6 +22,8 @@ const props = defineProps<{
   numbers: Map<string, number>;
   /** 这一层在不在循环体里：“跳出循环”“下一轮”只在循环里出现。 */
   inLoop: boolean;
+  /** 会提前开始监听的监听步骤（后端算的）。 */
+  earlyListens: Set<string>;
 }>();
 
 const emit = defineEmits<{ select: [id: string] }>();
@@ -125,7 +127,7 @@ function branches(action: AutomationAction): Branch[] {
 
 <template>
   <ol class="auto-steps">
-    <li v-for="(action, index) in actions" :key="action.id" class="auto-step-item">
+    <li v-for="action in actions" :key="action.id" class="auto-step-item">
       <button
         type="button"
         class="auto-step"
@@ -148,7 +150,7 @@ function branches(action: AutomationAction): Branch[] {
           <span class="auto-step-desc">{{ describeAction(action) }}</span>
         </template>
         <cmz-tooltip
-          v-if="listensEarly(actions, index)"
+          v-if="earlyListens.has(action.id)"
           :content="i18n.t('automation.listen_early_hint')"
           class="auto-step-info"
         >
@@ -172,6 +174,7 @@ function branches(action: AutomationAction): Branch[] {
             :invalid-ids="invalidIds"
             :numbers="numbers"
             :in-loop="branch.inLoop"
+            :early-listens="earlyListens"
             @select="(id: string) => emit('select', id)"
           />
         </div>

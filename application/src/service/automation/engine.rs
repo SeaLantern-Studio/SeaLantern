@@ -706,9 +706,8 @@ impl<H: AutomationHost> Execution<'_, H> {
                     }
                     continue;
                 }
-                if matches!(action, AutomationAction::Command { .. })
-                    && matches!(actions.get(index + 1), Some(AutomationAction::Listen { .. }))
-                {
+                // 下一步会提前监听（和编辑页的提示是同一条规则）：在命令发出前就订阅好
+                if AutomationAction::listens_early(actions, index + 1) {
                     self.early = Some(self.subscribe());
                 }
                 let result = match action {

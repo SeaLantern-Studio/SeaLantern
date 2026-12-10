@@ -7,13 +7,7 @@ import type { BackupContent, ConditionGroup } from "@api/automation";
 import EventMatcherFields from "./EventMatcherFields.vue";
 import ConditionEditorDialog from "./ConditionEditorDialog.vue";
 import { ACTION_ICONS, actionKindLabel, describeConditions } from "./automationText";
-import {
-  emptyConditionGroup,
-  flatten,
-  listensEarly,
-  type ActionLocation,
-  type StepErrors,
-} from "./actionTree";
+import { emptyConditionGroup, flatten, type ActionLocation, type StepErrors } from "./actionTree";
 
 /** 变量在命令里的写法，例如 {player}。 */
 const varToken = (name: string) => `{${name}}`;
@@ -26,6 +20,8 @@ const props = defineProps<{
   variables: string[];
   listenMaxSeconds: number;
   errors: StepErrors;
+  /** 会在命令发出前就开始监听（后端算的）。 */
+  listensEarly: boolean;
 }>();
 
 const emit = defineEmits<{ remove: []; move: [delta: -1 | 1] }>();
@@ -410,7 +406,7 @@ function numberInput(value: string, min: number, max: number): number {
               <span>{{ i18n.t("automation.listen_within_suffix") }}</span>
             </div>
             <p v-if="errors.timeout" class="auto-error">{{ errors.timeout }}</p>
-            <p v-if="listensEarly(location.list, location.index)" class="auto-hint">
+            <p v-if="listensEarly" class="auto-hint">
               {{ i18n.t("automation.listen_early_hint") }}
             </p>
           </div>

@@ -5,7 +5,6 @@ import { CalendarClock, CalendarDays, ChevronDown } from "lucide-vue-next";
 import { i18n } from "@language";
 import {
   INTERVAL_MAX,
-  previewNextRun,
   validateSchedule,
   type ScheduleForm,
   type ScheduleKind,
@@ -21,6 +20,8 @@ const props = defineProps<{
   errors: Partial<
     Record<"date" | "time" | "weekdays" | "expression" | "interval" | "minute", string>
   >;
+  /** 下次执行时间，后端按保存后的规则算的；算不出来（写法有误、时间已过）时为空。 */
+  nextRunAt: string | null;
 }>();
 
 const emit = defineEmits<{ expressionBlur: [] }>();
@@ -62,11 +63,10 @@ const summary = computed(() =>
   validateSchedule(props.schedule) === null ? describeSchedule(props.schedule) : "",
 );
 const nextRun = computed(() =>
-  props.schedule.kind === "custom" ? null : previewNextRun(props.schedule),
+  summary.value && props.nextRunAt ? new Date(props.nextRunAt) : null,
 );
 /** 时间都按本机时区；偏移取下次执行那一刻的（跨夏令时切换时和现在不同）。 */
 const preview = computed(() => {
-  if (props.schedule.kind === "custom") return i18n.t("automation.schedule_preview_custom");
   if (!nextRun.value) return "";
   return i18n.t("automation.schedule_preview_next", {
     time: formatDateTime(nextRun.value),

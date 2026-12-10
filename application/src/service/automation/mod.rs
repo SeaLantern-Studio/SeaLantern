@@ -26,9 +26,9 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use sealantern_contract::AutomationServiceError;
 use sealantern_contract::automation::{
-    ActionIssue, AutomationAction, AutomationChanged, AutomationLogFormat, AutomationNotice,
-    AutomationPlannedRun, AutomationRun, AutomationRunPage, AutomationSettings, AutomationTask,
-    AutomationTaskDraft, AutomationTrigger, ConditionGroup, ConditionTextError, ConditionTextParse,
+    AutomationAction, AutomationChanged, AutomationLogFormat, AutomationNotice,
+    AutomationPlannedRun, AutomationRun, AutomationRunPage, AutomationTask, AutomationTaskDraft,
+    AutomationTrigger, ConditionGroup, ConditionTextError, ConditionTextParse, DraftInspection,
     PatternTest, RunError, RunMessage, RunNowOutcome, RunStatus, RunTrigger, RunningState,
     SkippedTrigger, SkippedTriggerPage,
 };
@@ -36,7 +36,7 @@ use sealantern_core::instance::InstanceId;
 use sealantern_feature::config::instance::{AutomationTaskEntry, DocumentStore};
 use sealantern_feature::server::automation::event::is_ready_line;
 use sealantern_feature::server::automation::{
-    CompiledMatcher, DraftProblem, ParsedLine, Schedule, check_actions, condition_text,
+    CompiledMatcher, DraftProblem, ParsedLine, Schedule, check_draft, condition_text,
     normalize_draft, store,
 };
 use sealantern_feature::server::{
@@ -192,6 +192,18 @@ pub struct CoreAutomationService<H: AutomationHost = ServerHost> {
 fn storage_error(error: impl std::fmt::Display) -> AutomationServiceError {
     tracing::error!(target: TARGET, error = %error, "automation storage failed");
     AutomationServiceError::StorageFailed
+}
+
+/// 会提前开始监听的监听步骤（含分支里的）。
+fn collect_early_listens(actions: &[AutomationAction], out: &mut Vec<String>) {
+    for (index, action) in actions.iter().enumerate() {
+        if AutomationAction::listens_early(actions, index) {
+            out.push(action.id().to_owned());
+        }
+        for branch in action.branches().into_iter().flatten() {
+            collect_early_listens(branch, out);
+        }
+    }
 }
 
 fn draft_error(problem: DraftProblem) -> AutomationServiceError {
@@ -405,14 +417,23 @@ impl<H: AutomationHost> CoreAutomationService<H> {
         let last_run = store::last_run(&database, task_id)
             .await
             .map_err(storage_error)?;
+        let draft = entry.to_draft(&server_id);
+        let once_passed = match &draft.trigger {
+            AutomationTrigger::Schedule { cron_expression } => Schedule::parse(cron_expression)
+                .is_ok_and(|schedule| {
+                    schedule.is_once() && schedule.next_after(Utc::now()).is_none()
+                }),
+            AutomationTrigger::Event(_) => false,
+        };
         Ok(AutomationTask {
             id: entry.id.clone(),
-            draft: entry.to_draft(&server_id),
+            draft,
             next_run_at: next_due,
             last_run,
             skipped_unseen: counters.skipped_unseen,
             run_count: counters.run_count,
             running,
+            once_passed,
         })
     }
 
@@ -1232,12 +1253,21 @@ impl<H: AutomationHost> AutomationService for CoreAutomationService<H> {
         self.pattern_test(server_id, pattern, lines).await
     }
 
-    fn check_actions(
-        &self,
-        actions: &[AutomationAction],
-        settings: &AutomationSettings,
-    ) -> Vec<ActionIssue> {
-        check_actions(actions, settings)
+    fn inspect_draft(&self, draft: &AutomationTaskDraft) -> DraftInspection {
+        let now = Utc::now();
+        let next_run_at = match &draft.trigger {
+            AutomationTrigger::Schedule { cron_expression } => Schedule::parse(cron_expression)
+                .ok()
+                .and_then(|schedule| schedule.next_after(now)),
+            AutomationTrigger::Event(_) => None,
+        };
+        let mut early_listens = Vec::new();
+        collect_early_listens(&draft.actions, &mut early_listens);
+        DraftInspection {
+            issues: check_draft(draft, now),
+            next_run_at,
+            early_listens,
+        }
     }
 
     fn format_condition(&self, condition: &ConditionGroup) -> String {

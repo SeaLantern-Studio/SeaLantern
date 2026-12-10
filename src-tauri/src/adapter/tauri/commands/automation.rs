@@ -5,9 +5,9 @@ use sealantern_application::port::{AutomationService, DequeueTarget};
 use sealantern_application::services::AppServices;
 use sealantern_contract::AutomationServiceError;
 use sealantern_contract::automation::{
-    ActionIssue, AutomationAction, AutomationLogFormat, AutomationPlannedRun, AutomationRun,
-    AutomationRunPage, AutomationSettings, AutomationTask, AutomationTaskDraft, ConditionGroup,
-    ConditionTextParse, PatternTest, RunNowOutcome, SkippedTrigger, SkippedTriggerPage,
+    AutomationLogFormat, AutomationPlannedRun, AutomationRun, AutomationRunPage, AutomationTask,
+    AutomationTaskDraft, ConditionGroup, ConditionTextParse, DraftInspection, PatternTest,
+    RunNowOutcome, SkippedTrigger, SkippedTriggerPage,
 };
 use tauri::State;
 
@@ -198,14 +198,13 @@ pub async fn get_automation_log_format(
     services.automation().log_format(&server_id).await
 }
 
-/// 检查每一步，列出所有问题（编辑页提示用）。
+/// 编辑页查询任务内容：所有问题、下次执行时间预览、会提前开始监听的监听步骤。
 #[tauri::command(rename_all = "snake_case")]
-pub async fn check_automation_actions(
+pub async fn inspect_automation_draft(
     services: State<'_, AppServices>,
-    actions: Vec<AutomationAction>,
-    settings: AutomationSettings,
-) -> Result<Vec<ActionIssue>> {
-    Ok(services.automation().check_actions(&actions, &settings))
+    draft: AutomationTaskDraft,
+) -> Result<DraftInspection> {
+    Ok(services.automation().inspect_draft(&draft))
 }
 
 /// 条件树写成表达式并排好格式。

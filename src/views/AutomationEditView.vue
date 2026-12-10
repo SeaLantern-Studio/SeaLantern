@@ -15,17 +15,18 @@ import { useServerStore } from "@stores/serverStore";
 import {
   automationApi,
   defaultAutomationSettings,
-  type ActionIssue,
   type AutomationAction,
   type AutomationSettings,
   type AutomationTask,
   type AutomationTaskDraft,
+  type DraftInspection,
+  type DraftIssue,
   type EventMatcher,
+  type IssueField,
 } from "@api/automation";
 import {
   buildExpression,
   defaultScheduleForm,
-  onceAt,
   parseExpression,
   validateSchedule,
   type ScheduleForm,
@@ -260,15 +261,6 @@ watch(
   () => (expressionTouched.value = false),
 );
 
-/** 启用中的单次任务，时间已经过去就不会再执行了。 */
-const oncePassed = computed(() => {
-  if (form.triggerKind !== "schedule" || form.schedule.kind !== "once" || !form.enabled) {
-    return false;
-  }
-  const at = onceAt(form.schedule);
-  return at !== null && at.getTime() <= Date.now();
-});
-
 const isOnce = computed(() => form.triggerKind === "schedule" && form.schedule.kind === "once");
 
 // 单次执行只会执行一次，总执行次数固定为 1；换回周期时恢复原来的设置
@@ -282,115 +274,9 @@ watch(isOnce, (once, was) => {
   }
 });
 
-const scheduleErrors = computed(() => {
-  if (form.triggerKind !== "schedule") return {};
-  const error = validateSchedule(form.schedule);
-  if (!error) return oncePassed.value ? { time: i18n.t("automation.schedule_error_past") } : {};
-  if (error === "expression") {
-    if (!form.schedule.expression.trim()) {
-      return submitted.value
-        ? { expression: i18n.t("automation.schedule_error_expression_required") }
-        : {};
-    }
-    return submitted.value || expressionTouched.value
-      ? { expression: i18n.t("automation.schedule_error_expression") }
-      : {};
-  }
-  return submitted.value ? { [error]: i18n.t(`automation.schedule_error_${error}`) } : {};
-});
-
-const matcherErrors = computed(() =>
-  submitted.value &&
-  form.triggerKind === "event" &&
-  form.matcher.event === "custom" &&
-  !form.matcher.pattern.trim()
-    ? { pattern: i18n.t("automation.error_pattern") }
-    : {},
-);
-
-/**
- * 每个步骤的问题，由后端检查（规则只在后端一份）。第一次点保存时检查，
- * 之后每次修改停顿 0.3 秒再查一次。
- */
-const stepProblems = ref(new Map<string, StepErrors>());
-let checkToken = 0;
-let checkTimer: ReturnType<typeof setTimeout> | undefined;
-
-async function checkSteps() {
-  const token = ++checkToken;
-  let issues: ActionIssue[];
-  try {
-    issues = await automationApi.checkActions(clone(form.actions), clone(form.settings));
-  } catch {
-    // 查不到时不拦着，保存时后端还会再检查一次
-    issues = [];
-  }
-  if (token !== checkToken) return;
-  const result = new Map<string, StepErrors>();
-  for (const issue of issues) {
-    const errors = result.get(issue.action_id) ?? {};
-    // 同一个输入项只显示第一个问题
-    errors[issue.field] ??= i18n.t(`automation.error_${issue.message.code}`, issue.message.params);
-    result.set(issue.action_id, errors);
-  }
-  stepProblems.value = result;
-}
-
-watch(
-  () => [form.actions, form.settings],
-  () => {
-    if (!submitted.value) return;
-    clearTimeout(checkTimer);
-    checkTimer = setTimeout(() => void checkSteps(), 300);
-  },
-  { deep: true },
-);
-onBeforeUnmount(() => clearTimeout(checkTimer));
-
-const invalidIds = computed(() => new Set(submitted.value ? stepProblems.value.keys() : []));
-
-const selectedErrors = computed(() =>
-  submitted.value && selectedId.value ? (stepProblems.value.get(selectedId.value) ?? {}) : {},
-);
-
-const nameError = computed(() =>
-  submitted.value && !form.name.trim() ? i18n.t("automation.error_name") : "",
-);
-const actionsError = computed(() =>
-  submitted.value && form.actions.length === 0 ? i18n.t("automation.error_actions") : "",
-);
-
-function hasProblems(): boolean {
-  return (
-    !form.name.trim() ||
-    form.actions.length === 0 ||
-    (form.triggerKind === "schedule" && validateSchedule(form.schedule) !== null) ||
-    oncePassed.value ||
-    (form.triggerKind === "event" &&
-      form.matcher.event === "custom" &&
-      !form.matcher.pattern.trim()) ||
-    stepProblems.value.size > 0
-  );
-}
-
-// ---------------------------------------------------------------- 保存与离开
-
-/** 深拷贝表单里的值。structuredClone 不认 Vue 的响应式代理，要先取原始对象。 */
-function clone<T>(value: T): T {
-  return structuredClone(toRaw(value));
-}
-
-async function save() {
-  submitted.value = true;
-  clearTimeout(checkTimer);
-  await checkSteps();
-  if (hasProblems()) {
-    const first = [...stepProblems.value.keys()][0];
-    if (first) selectedId.value = first;
-    toast.error(i18n.t("automation.save_invalid"));
-    return;
-  }
-  const draft: AutomationTaskDraft = {
+/** 现在填的内容拼成的任务（保存和后端查询都用）。 */
+function buildDraft(): AutomationTaskDraft {
+  return {
     server_id: serverId.value,
     name: form.name.trim(),
     icon: form.icon,
@@ -403,6 +289,132 @@ async function save() {
     actions: clone(form.actions),
     settings: clone(form.settings),
   };
+}
+
+/**
+ * 后端对整个任务的查询结果（规则只在后端一份）：所有问题、下次执行时间、提前监听的步骤。
+ * 每次修改停顿 0.3 秒再查。问题在第一次点保存之后才显示；下次执行时间和提前监听一直显示。
+ */
+const inspection = ref<DraftInspection>({ issues: [], next_run_at: null, early_listens: [] });
+let inspectToken = 0;
+let inspectTimer: ReturnType<typeof setTimeout> | undefined;
+
+async function inspect() {
+  const token = ++inspectToken;
+  let result: DraftInspection;
+  try {
+    result = await automationApi.inspectDraft(buildDraft());
+  } catch {
+    // 查不到时不拦着，保存时后端还会再检查一次
+    return;
+  }
+  if (token === inspectToken) inspection.value = result;
+}
+
+watch(
+  form,
+  () => {
+    clearTimeout(inspectTimer);
+    inspectTimer = setTimeout(() => void inspect(), 300);
+  },
+  { deep: true, immediate: true },
+);
+onBeforeUnmount(() => clearTimeout(inspectTimer));
+
+const issueText = (issue: DraftIssue) =>
+  i18n.t(`automation.error_${issue.message.code}`, issue.message.params);
+
+/** 任务本身某一项的第一个问题。 */
+function taskIssue(field: IssueField): DraftIssue | undefined {
+  return inspection.value.issues.find((issue) => issue.action_id === null && issue.field === field);
+}
+
+/** 定时表单本身没填对（日期、时间等）时还拼不出表达式，这时只提示表单的问题。 */
+const scheduleFormError = computed(() =>
+  form.triggerKind === "schedule" ? validateSchedule(form.schedule) : null,
+);
+
+const scheduleErrors = computed(() => {
+  if (form.triggerKind !== "schedule") return {};
+  const formError = scheduleFormError.value;
+  if (formError) {
+    return submitted.value ? { [formError]: i18n.t(`automation.schedule_error_${formError}`) } : {};
+  }
+  const issue = taskIssue("schedule");
+  if (!issue) return {};
+  const custom = form.schedule.kind === "custom";
+  // 单次时间已过一直提示；自定义表达式写错了离开输入框就提示（没填在点保存之后）；其他在点保存之后
+  const code = issue.message.code;
+  const show =
+    submitted.value ||
+    code === "once_passed" ||
+    (custom && expressionTouched.value && code !== "schedule_required");
+  return show ? { [custom ? "expression" : "time"]: issueText(issue) } : {};
+});
+
+const matcherErrors = computed(() => {
+  const issue = taskIssue("pattern");
+  return submitted.value && form.triggerKind === "event" && issue
+    ? { pattern: issueText(issue) }
+    : {};
+});
+
+/** 每一步的问题：同一个输入项只显示第一个。 */
+const stepProblems = computed(() => {
+  const result = new Map<string, StepErrors>();
+  for (const issue of inspection.value.issues) {
+    if (issue.action_id === null) continue;
+    const errors = result.get(issue.action_id) ?? {};
+    errors[issue.field] ??= issueText(issue);
+    result.set(issue.action_id, errors);
+  }
+  return result;
+});
+
+const earlyListens = computed(() => new Set(inspection.value.early_listens));
+
+const invalidIds = computed(() => new Set(submitted.value ? stepProblems.value.keys() : []));
+
+const selectedErrors = computed(() =>
+  submitted.value && selectedId.value ? (stepProblems.value.get(selectedId.value) ?? {}) : {},
+);
+
+const nameError = computed(() => {
+  const issue = taskIssue("name");
+  return submitted.value && issue ? issueText(issue) : "";
+});
+const actionsError = computed(() => {
+  const issue = taskIssue("actions");
+  return submitted.value && issue ? issueText(issue) : "";
+});
+/** 执行规则的问题（输入框已经限制了范围，一般只有绕过编辑页时才会出现）。 */
+const settingsError = computed(() => {
+  const issue = taskIssue("settings");
+  return submitted.value && issue ? issueText(issue) : "";
+});
+
+function hasProblems(): boolean {
+  return scheduleFormError.value !== null || inspection.value.issues.length > 0;
+}
+
+// ---------------------------------------------------------------- 保存与离开
+
+/** 深拷贝表单里的值。structuredClone 不认 Vue 的响应式代理，要先取原始对象。 */
+function clone<T>(value: T): T {
+  return structuredClone(toRaw(value));
+}
+
+async function save() {
+  submitted.value = true;
+  clearTimeout(inspectTimer);
+  await inspect();
+  if (hasProblems()) {
+    const first = [...stepProblems.value.keys()][0];
+    if (first) selectedId.value = first;
+    toast.error(i18n.t("automation.save_invalid"));
+    return;
+  }
+  const draft = buildDraft();
   saving.value = true;
   try {
     const task = isNew.value
@@ -569,6 +581,7 @@ watch(
               v-if="form.triggerKind === 'schedule'"
               :schedule="form.schedule"
               :errors="scheduleErrors"
+              :next-run-at="scheduleFormError ? null : inspection.next_run_at"
               @expression-blur="expressionTouched = !!form.schedule.expression.trim()"
             />
             <EventMatcherFields v-else :matcher="form.matcher" :errors="matcherErrors" />
@@ -587,9 +600,11 @@ watch(
                 :invalid-ids="invalidIds"
                 :numbers="numbers"
                 :in-loop="false"
+                :early-listens="earlyListens"
                 @select="(id: string) => (selectedId = id)"
               />
               <p v-if="actionsError" class="auto-error">{{ actionsError }}</p>
+              <p v-if="settingsError" class="auto-error">{{ settingsError }}</p>
             </div>
             <div class="auto-actions-detail">
               <ActionStepEditor
@@ -600,6 +615,7 @@ watch(
                 :variables="stepVariables"
                 :listen-max-seconds="form.settings.listen_max_seconds"
                 :errors="selectedErrors"
+                :listens-early="earlyListens.has(selected.action.id)"
                 @remove="removeSelected"
                 @move="moveSelected"
               />

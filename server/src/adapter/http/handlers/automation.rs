@@ -8,9 +8,9 @@ use serde::Deserialize;
 
 use sealantern_application::port::{AutomationService, DequeueTarget};
 use sealantern_contract::automation::{
-    ActionIssue, AutomationAction, AutomationLogFormat, AutomationPlannedRun, AutomationRun,
-    AutomationRunPage, AutomationSettings, AutomationTask, AutomationTaskDraft, ConditionGroup,
-    ConditionTextParse, PatternTest, RunNowOutcome, SkippedTrigger, SkippedTriggerPage,
+    AutomationLogFormat, AutomationPlannedRun, AutomationRun, AutomationRunPage, AutomationTask,
+    AutomationTaskDraft, ConditionGroup, ConditionTextParse, DraftInspection, PatternTest,
+    RunNowOutcome, SkippedTrigger, SkippedTriggerPage,
 };
 
 use super::super::error::HttpError;
@@ -230,23 +230,13 @@ pub async fn automation_log_format(
     Ok(Json(state.automation().log_format(&server_id).await?))
 }
 
-/// 检查步骤请求体。
-#[derive(Debug, Deserialize)]
-pub struct ActionCheckRequest {
-    pub actions: Vec<AutomationAction>,
-    pub settings: AutomationSettings,
-}
-
-/// `POST /api/automation-action-check`：检查每一步，列出所有问题（编辑页提示用）。
-pub async fn check_automation_actions(
+/// `POST /api/automation-draft-inspect`：编辑页查询任务内容（所有问题、下次执行时间预览、
+/// 会提前开始监听的监听步骤）。请求体是任务内容本身。
+pub async fn inspect_automation_draft(
     State(state): State<AppState>,
-    Json(request): Json<ActionCheckRequest>,
-) -> Json<Vec<ActionIssue>> {
-    Json(
-        state
-            .automation()
-            .check_actions(&request.actions, &request.settings),
-    )
+    Json(draft): Json<AutomationTaskDraft>,
+) -> Json<DraftInspection> {
+    Json(state.automation().inspect_draft(&draft))
 }
 
 /// 格式化条件请求体。

@@ -13,14 +13,13 @@ use sealantern_application::services::AppServices;
 use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 
 use adapter::tauri::commands::automation::{
-    cancel_automation_run, check_automation_actions, create_automation_task,
-    delete_automation_task, dequeue_automation_runs, format_automation_condition,
-    get_automation_log_format, get_automation_run, get_automation_task,
-    list_automation_active_runs, list_automation_planned_between, list_automation_runs,
-    list_automation_skipped, list_automation_skipped_between, list_automation_task_runs,
-    list_automation_tasks, mark_automation_skipped_seen, parse_automation_condition,
-    run_automation_task, set_automation_task_enabled, test_automation_pattern,
-    update_automation_task,
+    cancel_automation_run, create_automation_task, delete_automation_task, dequeue_automation_runs,
+    format_automation_condition, get_automation_log_format, get_automation_run,
+    get_automation_task, inspect_automation_draft, list_automation_active_runs,
+    list_automation_planned_between, list_automation_runs, list_automation_skipped,
+    list_automation_skipped_between, list_automation_task_runs, list_automation_tasks,
+    mark_automation_skipped_seen, parse_automation_condition, run_automation_task,
+    set_automation_task_enabled, test_automation_pattern, update_automation_task,
 };
 use adapter::tauri::commands::backup::{
     create_backup, delete_backup, get_backup_dir, get_backup_list, get_backup_settings,
@@ -280,7 +279,7 @@ fn main() {
             list_automation_planned_between,
             get_automation_log_format,
             test_automation_pattern,
-            check_automation_actions,
+            inspect_automation_draft,
             format_automation_condition,
             parse_automation_condition,
             desktop::automation_notice::take_automation_open_target,
@@ -503,7 +502,7 @@ mod tests {
         "list_automation_planned_between",
         "get_automation_log_format",
         "test_automation_pattern",
-        "check_automation_actions",
+        "inspect_automation_draft",
         "format_automation_condition",
         "parse_automation_condition",
         "get_default_run_path",
