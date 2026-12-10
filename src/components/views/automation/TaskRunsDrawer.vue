@@ -28,7 +28,7 @@ import {
   clock,
   dayDate,
   dayName,
-  actionLabel,
+  runningText,
   describeRun,
   fullTime,
 } from "./runText";
@@ -210,11 +210,7 @@ function activeText(run: AutomationRun): string {
 const runningStep = computed(() => {
   const running = props.task?.running;
   if (!running) return "";
-  return i18n.t("automation.running_step", {
-    step: running.step,
-    total: running.total,
-    label: actionLabel(running.action),
-  });
+  return runningText(running);
 });
 
 interface Day<T> {

@@ -445,6 +445,28 @@
   padding: var(--sl-space-xs);
 }
 
+/* 「添加步骤」面板：动作按组并排，一眼能看全 */
+.auto-add-panel {
+  display: grid;
+  grid-template-columns: repeat(3, max-content);
+  gap: var(--sl-space-md);
+  padding: var(--sl-space-sm);
+}
+
+.auto-add-group {
+  display: flex;
+  flex-direction: column;
+  min-width: 140px;
+}
+
+.auto-add-group-title {
+  margin: 0;
+  padding: 4px var(--sl-space-sm) 6px;
+  font-size: var(--sl-font-size-xs);
+  font-weight: 600;
+  color: var(--sl-text-tertiary);
+}
+
 .auto-menu-item {
   display: flex;
   align-items: center;
@@ -1439,6 +1461,26 @@ button.auto-subrow {
   color: var(--sl-text-tertiary);
 }
 
+/* 循环下面按轮折叠 */
+.auto-run-rounds {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 4px;
+}
+
+.auto-run-round > summary {
+  cursor: pointer;
+  font-size: var(--sl-font-size-xs);
+  color: var(--sl-text-secondary);
+}
+
+.auto-run-round > .auto-run-drawer-steps {
+  margin-left: 4px;
+  padding-left: var(--sl-space-sm);
+  border-left: 1px solid var(--sl-border-light);
+}
+
 .auto-run-drawer-step-message {
   margin: 2px 0 0;
   font-size: var(--sl-font-size-xs);
@@ -2007,10 +2049,13 @@ button.auto-subrow {
   overflow: hidden;
 }
 
+/* 滚动条贴近框的右边：列表伸进框的右内边距，再用同样的内边距让文字躲开滚动条 */
 .auto-pattern-dialog-side-panel > .auto-pattern-dialog-matches,
 .auto-pattern-dialog-side-panel > .auto-pattern-dialog-reference {
   min-height: 0;
   overflow-y: auto;
+  margin-right: calc(4px - var(--sl-space-md));
+  padding-right: calc(var(--sl-space-md) - 4px);
 }
 
 /* 测试日志编辑器（CodeMirror）：一行一条，不折行，太长横向滚动 */
@@ -2330,8 +2375,8 @@ button.auto-subrow {
 }
 
 /*
- * 分支：左侧一条连接线从监听步骤往下走，经过分支标签，
- * 再用圆角拐进分支里的每一项。成功段是绿色，超时段是橙色。
+ * 分支：左侧一条连接线从带分支的步骤（监听、判断、循环）往下走，经过分支标签，
+ * 再用圆角拐进分支里的每一项。第一个分支是绿色，第二个分支是橙色。
  */
 .auto-branch {
   --branch-color: var(--sl-text-tertiary);
@@ -2523,4 +2568,205 @@ button.auto-subrow {
   font-size: var(--sl-font-size-sm);
   line-height: 1.6;
   color: var(--sl-text-secondary);
+}
+
+/* 步骤设置里的条件摘要，点“编辑条件”在弹窗里改 */
+.auto-cond-summary {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 10px;
+  border: 1px solid var(--sl-border-light);
+  border-radius: var(--sl-radius-md);
+  background: var(--sl-bg-secondary);
+  font-size: var(--sl-font-size-sm);
+  line-height: 1.6;
+  color: var(--sl-text-primary);
+  overflow-wrap: anywhere;
+}
+
+.auto-cond-summary.is-invalid {
+  border-color: var(--sl-error);
+}
+
+/* 条件编辑弹窗：左边条件树，右边变量和写法 */
+.auto-cond-dialog {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 280px;
+  gap: var(--sl-space-md);
+  height: 100%;
+  min-height: 360px;
+}
+
+.auto-cond-dialog-main {
+  overflow: auto;
+}
+
+.auto-cond-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sl-space-sm);
+}
+
+/*
+ * 子组：一圈细边框，不加底色，每一层看起来都一样，整组（含它自己的“添加条件”）圈在框里。
+ * 内边距很小，嵌套几层输入框也不会被挤得太窄。
+ */
+.auto-cond-group:not(.is-root) {
+  flex: 1;
+  min-width: 0;
+  padding: 6px var(--sl-space-sm) 8px;
+  border: 1px solid var(--sl-border);
+  border-radius: var(--sl-radius-md);
+}
+
+.auto-cond-group-head {
+  display: flex;
+  align-items: center;
+  gap: var(--sl-space-sm);
+  font-size: var(--sl-font-size-sm);
+  color: var(--sl-text-secondary);
+}
+
+/* 子组右上角：删除、收起 */
+.auto-cond-group-tools {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 2px;
+  margin-left: auto;
+}
+
+/* 收起、展开子组 */
+.auto-cond-collapse {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  border-radius: var(--sl-radius-sm);
+  background: none;
+  color: var(--sl-text-secondary);
+  cursor: pointer;
+}
+
+.auto-cond-collapse:hover {
+  background: var(--sl-bg-secondary);
+}
+
+/* 收起后组头显示这一组条件的摘要，点一下展开 */
+.auto-cond-group-summary {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--sl-text-primary);
+  cursor: pointer;
+}
+
+/* 一项：前面是连接词（且／或），后面是条件或子组 */
+.auto-cond-item {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sl-space-sm);
+}
+
+.auto-cond-joiner {
+  flex: 0 0 20px;
+  padding-top: 9px;
+  font-size: var(--sl-font-size-xs);
+  text-align: center;
+  color: var(--sl-text-tertiary);
+}
+
+.auto-cond-row {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: var(--sl-space-xs);
+  min-width: 0;
+}
+
+/* 组件库给输入框、下拉框的宽度规则带作用域属性，这里要写得比它更具体 */
+.auto-cond-dialog .auto-cond-row > .auto-cond-side {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+/* 比较符按钮只放符号，和输入框一样高 */
+.auto-cond-row > .sl-popover-trigger {
+  flex: 0 0 auto;
+}
+
+.auto-cond-op-btn {
+  width: 44px;
+  height: 38px;
+  border: 1px solid var(--sl-border);
+  border-radius: 10px;
+  background: var(--sl-surface);
+  font-family: var(--sl-font-mono);
+  font-size: var(--sl-font-size-base);
+  color: var(--sl-text-primary);
+  cursor: pointer;
+}
+
+.auto-cond-op-btn:hover,
+.auto-cond-op-btn.is-open {
+  border-color: var(--sl-primary);
+}
+
+.auto-cond-op-symbol {
+  width: 1.2em;
+  font-family: var(--sl-font-mono);
+  text-align: center;
+}
+
+.auto-menu-item.is-active {
+  color: var(--sl-primary);
+}
+
+.auto-cond-add {
+  display: flex;
+  gap: var(--sl-space-md);
+  padding-left: calc(20px + var(--sl-space-sm));
+}
+
+.auto-cond-add-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 0;
+  border: none;
+  background: none;
+  font-size: var(--sl-font-size-sm);
+  color: var(--sl-primary);
+  cursor: pointer;
+}
+
+/* 整步的问题（放的位置、嵌套层数），显示在右栏标题下面 */
+.auto-step-editor-error {
+  margin: var(--sl-space-md) var(--sl-space-md) 0;
+}
+
+/* 条件弹窗的表达式模式：编辑框撑满左边，等宽字体，缩进两格 */
+.auto-cond-text {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sl-space-xs);
+  height: 100%;
+}
+
+.auto-cond-text .auto-cond-text-input {
+  flex: 1;
+  min-height: 0;
+}
+
+.auto-cond-text .auto-cond-text-input textarea {
+  height: 100%;
+  font-family: var(--sl-font-mono);
+  line-height: 1.6;
+  white-space: pre;
+  tab-size: 2;
 }

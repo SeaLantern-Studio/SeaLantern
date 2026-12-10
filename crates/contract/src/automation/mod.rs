@@ -93,6 +93,69 @@ pub enum BackupWhenRunning {
     StopAndResume,
 }
 
+/// 比较符。两边都是数字时按数值比；否则按文字比，文字只能等于、不等于。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CompareOp {
+    Eq,
+    Ne,
+    Gt,
+    Lt,
+    Ge,
+    Le,
+}
+
+/// 一个条件：左边 比较符 右边。两边是可以带 `{变量}` 和 `{= 表达式}` 的文字。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Condition {
+    pub left: String,
+    pub op: CompareOp,
+    pub right: String,
+}
+
+/// 一组条件怎么合起来。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConditionJoin {
+    /// 全部满足（且）。
+    All,
+    /// 任一满足（或）。
+    Any,
+}
+
+/// 一组条件：判断和循环的退出条件共用。组里可以再放组，每组各自选全部满足或任一满足，
+/// 例如“A 且（B 或 C）”。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConditionGroup {
+    pub join: ConditionJoin,
+    pub items: Vec<ConditionItem>,
+}
+
+/// 条件组里的一项：一个条件，或者一个子组。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ConditionItem {
+    Condition(Condition),
+    Group(ConditionGroup),
+}
+
+/// 循环的退出条件什么时候判断。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExitCheck {
+    /// 每轮开始前（第一轮也判断）。
+    BeforeRound,
+    /// 每轮结束后。
+    AfterRound,
+}
+
+/// 循环的退出条件。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LoopExit {
+    pub check: ExitCheck,
+    pub condition: ConditionGroup,
+}
+
 /// 任务里的一个动作。`id` 由前端生成，用来在执行记录里对应到动作。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -153,6 +216,40 @@ pub enum AutomationAction {
         id: String,
         success: bool,
     },
+    /// 判断：条件成立执行 `on_true`，否则执行 `on_false`。
+    If {
+        id: String,
+        condition: ConditionGroup,
+        on_true: Vec<AutomationAction>,
+        on_false: Vec<AutomationAction>,
+    },
+    /// 循环：最多 `times` 轮（可以带变量和表达式，算出来必须是 1 到 200 的整数）。
+    /// 每轮的轮次（从 1 起）放在变量 `variable` 里，只在循环里可用。
+    /// 设了退出条件时，跑满还没满足就执行 `on_exit_unmet`（没设退出条件时必须为空）；
+    /// 满足退出条件或被“跳出循环”打断都直接往下走。
+    Loop {
+        id: String,
+        times: String,
+        variable: String,
+        exit: Option<LoopExit>,
+        body: Vec<AutomationAction>,
+        on_exit_unmet: Vec<AutomationAction>,
+    },
+    /// 设置变量：外层已经有这个变量就改它的值，没有就在当前这一层新建
+    /// （在分支、循环里新建的，出来就没了）。值可以带变量和表达式，结果存成文字。
+    SetVariable {
+        id: String,
+        name: String,
+        value: String,
+    },
+    /// 跳出最内层的循环。
+    Break {
+        id: String,
+    },
+    /// 结束最内层循环的这一轮，进入下一轮。
+    Continue {
+        id: String,
+    },
 }
 
 impl AutomationAction {
@@ -168,35 +265,56 @@ impl AutomationAction {
             | Self::Listen { id, .. }
             | Self::RecordStart { id }
             | Self::RecordStop { id }
-            | Self::End { id, .. } => id,
+            | Self::End { id, .. }
+            | Self::If { id, .. }
+            | Self::Loop { id, .. }
+            | Self::SetVariable { id, .. }
+            | Self::Break { id }
+            | Self::Continue { id } => id,
         }
     }
 
-    /// 这组动作一共几步，监听分支里的也算。
+    /// 带分支的动作（监听、判断、循环）的两个分支，按编号顺序；其他动作为空。
+    pub fn branches(&self) -> Option<[&[Self]; 2]> {
+        match self {
+            Self::Listen { on_match, on_timeout, .. } => Some([on_match, on_timeout]),
+            Self::If { on_true, on_false, .. } => Some([on_true, on_false]),
+            Self::Loop { body, on_exit_unmet, .. } => Some([body, on_exit_unmet]),
+            _ => None,
+        }
+    }
+
+    /// 这组动作一共几步，分支里的也算。
     pub fn count(actions: &[Self]) -> u32 {
         actions
             .iter()
-            .map(|action| match action {
-                Self::Listen { on_match, on_timeout, .. } => {
-                    1 + Self::count(on_match) + Self::count(on_timeout)
-                }
-                _ => 1,
+            .map(|action| {
+                1 + action
+                    .branches()
+                    .map_or(0, |branches| branches.iter().map(|list| Self::count(list)).sum())
             })
             .sum()
     }
 
-    /// 执行记录里的动作快照：监听的分支只看各自的步骤，这里清空，避免整棵树重复存。
+    /// 执行记录里的动作快照：分支只看各自的步骤，这里清空，避免整棵树重复存。
     pub fn snapshot(&self) -> Self {
-        match self {
-            Self::Listen { id, matcher, timeout_seconds, .. } => Self::Listen {
-                id: id.clone(),
-                matcher: matcher.clone(),
-                timeout_seconds: *timeout_seconds,
-                on_match: Vec::new(),
-                on_timeout: Vec::new(),
-            },
-            other => other.clone(),
+        let mut snapshot = self.clone();
+        match &mut snapshot {
+            Self::Listen { on_match, on_timeout, .. } => {
+                on_match.clear();
+                on_timeout.clear();
+            }
+            Self::If { on_true, on_false, .. } => {
+                on_true.clear();
+                on_false.clear();
+            }
+            Self::Loop { body, on_exit_unmet, .. } => {
+                body.clear();
+                on_exit_unmet.clear();
+            }
+            _ => {}
         }
+        snapshot
     }
 }
 
@@ -241,7 +359,7 @@ pub struct AutomationSettings {
     /// 软件未运行期间错过的定时触发是否补跑，以及最多补跑几次。
     pub catch_up: bool,
     pub catch_up_limit: u32,
-    /// 监听分支的最大嵌套层数。
+    /// 分支（监听、判断、循环）的最大嵌套层数。
     pub max_depth: u32,
     /// 监听动作的最长等待时间（秒）。
     pub listen_max_seconds: u32,
@@ -362,8 +480,17 @@ pub struct RunningState {
     pub total: u32,
     /// 正在执行的动作（快照）。
     pub action: AutomationAction,
+    /// 在循环里时，最内层循环的第几轮和总轮数。
+    pub round: Option<LoopRound>,
     /// 排在这一次后面等着执行的次数。
     pub queued: u32,
+}
+
+/// 循环的第几轮（从 1 起）和总轮数。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LoopRound {
+    pub current: u32,
+    pub total: u32,
 }
 
 /// 任务的完整状态。
@@ -421,14 +548,71 @@ pub enum StepStatus {
 /// 执行过的一个步骤。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunStep {
-    /// 第几步：任务里从上往下连续数（从 1 起），监听的成功分支、超时分支里的步骤也接着数，
+    /// 第几步：任务里从上往下连续数（从 1 起），各种分支（监听、判断、循环）里的步骤也接着数，
     /// 和编辑页的编号一致。执行时算好存下，任务之后被修改也不变。
     pub number: u32,
+    /// 在循环里时，从外层到内层每个循环的第几轮；不在循环里为空。
+    pub rounds: Vec<u32>,
     /// 执行时的动作快照（任务之后被修改也不影响记录）。
     pub action: AutomationAction,
     pub status: StepStatus,
     pub at: DateTime<Utc>,
     pub message: Option<RunMessage>,
+    /// 判断、循环退出条件算出来的结果（两边替换后的实际值），方便看为什么走了这个分支。
+    /// 循环记的是决定退出（或最后一次没满足）的那次判断。
+    pub checks: Vec<ConditionCheck>,
+}
+
+/// 条件的表达式写法解析出来的结果：条件树，或者写错的地方。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConditionTextParse {
+    pub condition: Option<ConditionGroup>,
+    pub error: Option<ConditionTextError>,
+}
+
+/// 表达式写错的地方（行、列从 1 起），前端按 `automation.condition_text_<code>` 翻译。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConditionTextError {
+    pub line: u32,
+    pub column: u32,
+    pub message: RunMessage,
+}
+
+/// 编辑页里某一步的一个问题：哪一步、哪个输入项、什么问题（前端按 `automation.error_<code>` 翻译）。
+/// 规则只在后端（保存时的检查和编辑页的查询共用一份）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActionIssue {
+    pub action_id: String,
+    pub field: ActionField,
+    pub message: RunMessage,
+}
+
+/// 出问题的输入项；`Step` 是整步的问题（放的位置、嵌套层数）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActionField {
+    Step,
+    Command,
+    Title,
+    Message,
+    Seconds,
+    Timeout,
+    Contents,
+    Pattern,
+    Condition,
+    Times,
+    Variable,
+    Name,
+    Value,
+}
+
+/// 一个条件的判断结果。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConditionCheck {
+    pub left: String,
+    pub op: CompareOp,
+    pub right: String,
+    pub met: bool,
 }
 
 /// 一次执行。
@@ -668,18 +852,8 @@ impl OpenTarget {
     /// （`src/components/views/automation/automationNotice.ts` 的 `noticeTarget`），改这里时那边要一起改。
     pub fn for_notice(notice: &AutomationNotice) -> Self {
         match notice {
-            AutomationNotice::Failed {
-                server_id,
-                task_id,
-                run_id,
-                ..
-            }
-            | AutomationNotice::Message {
-                server_id,
-                task_id,
-                run_id,
-                ..
-            } => Self {
+            AutomationNotice::Failed { server_id, task_id, run_id, .. }
+            | AutomationNotice::Message { server_id, task_id, run_id, .. } => Self {
                 server_id: server_id.clone(),
                 task_id: task_id.clone(),
                 view: "runs".into(),
