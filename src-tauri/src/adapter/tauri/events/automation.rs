@@ -21,6 +21,8 @@ const TARGET: &str = "sealantern.tauri.automation";
 pub fn forward(app: AppHandle, services: &AppServices) {
     let automation = services.automation();
     spawn_notice_forwarder(app.clone(), services.clone(), automation.subscribe_notices());
+    // 已经订阅了才说准备好：调度器先于这里启动，之前的提醒存着，这时补发给已经订阅的
+    automation.notices_ready();
     spawn_forwarder(app, "automation-changed", automation.subscribe_changes());
 }
 
