@@ -6,6 +6,7 @@ import { i18n } from "@language";
 import type { BackupContent, ConditionGroup } from "@api/automation";
 import EventMatcherFields from "./EventMatcherFields.vue";
 import ConditionEditorDialog from "./ConditionEditorDialog.vue";
+import NumberField from "./NumberField.vue";
 import { ACTION_ICONS, actionKindLabel, describeConditions } from "./automationText";
 import { emptyConditionGroup, flatten, type ActionLocation, type StepErrors } from "./actionTree";
 
@@ -121,12 +122,6 @@ const loopWithoutWait = computed(
     action.value.kind === "loop" &&
     !flatten(action.value.body).some((inner) => inner.kind === "wait"),
 );
-
-function numberInput(value: string, min: number, max: number): number {
-  const parsed = Math.round(Number(value));
-  if (!Number.isFinite(parsed)) return min;
-  return Math.min(Math.max(parsed, min), max);
-}
 </script>
 
 <template>
@@ -238,15 +233,10 @@ function numberInput(value: string, min: number, max: number): number {
       <div v-else-if="action.kind === 'wait'" class="auto-field">
         <span class="auto-field-label">{{ i18n.t("automation.field_wait") }}</span>
         <div class="auto-field-control auto-inline">
-          <cmz-input
-            :model-value="String(action.seconds)"
-            type="number"
-            :min="1"
-            class="auto-input-number"
+          <NumberField
+            :model-value="action.seconds"
             :invalid="!!errors.seconds"
-            @update:model-value="
-              (v: string) => action.kind === 'wait' && (action.seconds = numberInput(v, 1, 86400))
-            "
+            @update:model-value="(v: number) => action.kind === 'wait' && (action.seconds = v)"
           />
           <span>{{ i18n.t("automation.unit_seconds") }}</span>
           <p v-if="errors.seconds" class="auto-error">{{ errors.seconds }}</p>
@@ -267,14 +257,13 @@ function numberInput(value: string, min: number, max: number): number {
         <div v-if="action.wait_ready" class="auto-field">
           <span class="auto-field-label">{{ i18n.t("automation.field_timeout") }}</span>
           <div class="auto-field-control auto-inline">
-            <cmz-input
-              :model-value="String(action.timeout_seconds)"
-              type="number"
-              class="auto-input-number"
+            <NumberField
+              :model-value="action.timeout_seconds"
+              :invalid="!!errors.timeout"
               @update:model-value="
-                (v: string) =>
+                (v: number) =>
                   (action.kind === 'start' || action.kind === 'restart') &&
-                  (action.timeout_seconds = numberInput(v, 10, 3600))
+                  (action.timeout_seconds = v)
               "
             />
             <span>{{ i18n.t("automation.unit_seconds") }}</span>
@@ -307,14 +296,11 @@ function numberInput(value: string, min: number, max: number): number {
             />
             <template v-if="action.force_after_seconds !== null">
               <span>{{ i18n.t("automation.force_prefix") }}</span>
-              <cmz-input
-                :model-value="String(action.force_after_seconds)"
-                type="number"
-                class="auto-input-number"
+              <NumberField
+                :model-value="action.force_after_seconds ?? 0"
+                :invalid="!!errors.timeout"
                 @update:model-value="
-                  (v: string) =>
-                    action.kind === 'stop' &&
-                    (action.force_after_seconds = numberInput(v, 10, 3600))
+                  (v: number) => action.kind === 'stop' && (action.force_after_seconds = v)
                 "
               />
               <span>{{ i18n.t("automation.force_suffix") }}</span>
@@ -393,14 +379,11 @@ function numberInput(value: string, min: number, max: number): number {
           <div class="auto-field-control">
             <div class="auto-inline">
               <span>{{ i18n.t("automation.listen_within") }}</span>
-              <cmz-input
-                :model-value="String(action.timeout_seconds)"
-                type="number"
-                class="auto-input-number"
+              <NumberField
+                :model-value="action.timeout_seconds"
                 :invalid="!!errors.timeout"
                 @update:model-value="
-                  (v: string) =>
-                    action.kind === 'listen' && (action.timeout_seconds = numberInput(v, 1, 86400))
+                  (v: number) => action.kind === 'listen' && (action.timeout_seconds = v)
                 "
               />
               <span>{{ i18n.t("automation.listen_within_suffix") }}</span>

@@ -68,8 +68,9 @@ fn task_issue(field: IssueField, message: RunMessage) -> DraftIssue {
     DraftIssue { action_id: None, field, message }
 }
 
+/// 执行规则里的数值超出范围。`setting` 是设置项的名字，编辑页按它把问题显示在对应的输入框下面。
 fn out_of_range(setting: &str, (min, max): (u32, u32)) -> RunMessage {
-    RunMessage::new("setting_out_of_range")
+    RunMessage::new("out_of_range")
         .with("setting", setting)
         .with("min", min)
         .with("max", max)
@@ -719,7 +720,7 @@ mod tests {
             vec![
                 (None, IssueField::Name, "name_required".to_owned()),
                 (None, IssueField::Actions, "actions_required".to_owned()),
-                (None, IssueField::Settings, "setting_out_of_range".to_owned()),
+                (None, IssueField::Settings, "out_of_range".to_owned()),
                 (None, IssueField::Schedule, "schedule_invalid".to_owned()),
             ]
         );

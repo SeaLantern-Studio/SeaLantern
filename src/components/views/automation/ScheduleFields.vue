@@ -14,6 +14,7 @@ import { describeSchedule, formatDateTime, formatLongDate, zoneLabel } from "./s
 import SLPopover from "@components/common/SLPopover.vue";
 import SLDateRangeCalendar from "@components/common/SLDateRangeCalendar.vue";
 import SLTimeInput from "@components/common/SLTimeInput.vue";
+import NumberField from "./NumberField.vue";
 
 const props = defineProps<{
   schedule: ScheduleForm;
@@ -33,13 +34,6 @@ const kindTabs = computed(() =>
 
 /** 周一在前、周日在后。 */
 const weekdayOrder = [1, 2, 3, 4, 5, 6, 0];
-
-/** 数字输入：取整并限制在范围内，输入为空或不是数字时保持原值。 */
-function clampNumber(value: string, min: number, max: number, fallback: number): number {
-  const parsed = Math.round(Number(value));
-  if (value.trim() === "" || !Number.isFinite(parsed)) return fallback;
-  return Math.min(Math.max(parsed, min), max);
-}
 
 /** 单次执行的日期：日历只有一个日期，from 和 to 都指向它。 */
 const dateOpen = ref(false);
@@ -94,16 +88,9 @@ const preview = computed(() => {
     <div class="auto-field-control">
       <div class="auto-inline">
         <span>{{ i18n.t("automation.schedule_interval_every") }}</span>
-        <cmz-input
-          :model-value="String(schedule.intervalMinutes)"
-          type="number"
-          class="auto-input-number"
-          @update:model-value="
-            (v: string) =>
-              (schedule.intervalMinutes = clampNumber(v, 1, INTERVAL_MAX, schedule.intervalMinutes))
-          "
-        />
+        <NumberField v-model="schedule.intervalMinutes" :invalid="!!errors.interval" />
         <span>{{ i18n.t("automation.schedule_interval_unit") }}</span>
+        <p v-if="errors.interval" class="auto-error">{{ errors.interval }}</p>
       </div>
       <p class="auto-hint">
         {{ i18n.t("automation.schedule_interval_hint", { max: INTERVAL_MAX }) }}
@@ -115,15 +102,9 @@ const preview = computed(() => {
     <span class="auto-field-label">{{ i18n.t("automation.schedule_time_at") }}</span>
     <div class="auto-field-control auto-inline">
       <span>{{ i18n.t("automation.schedule_hourly_at") }}</span>
-      <cmz-input
-        :model-value="String(schedule.minute)"
-        type="number"
-        class="auto-input-number"
-        @update:model-value="
-          (v: string) => (schedule.minute = clampNumber(v, 0, 59, schedule.minute))
-        "
-      />
+      <NumberField v-model="schedule.minute" :invalid="!!errors.minute" />
       <span>{{ i18n.t("automation.schedule_hourly_unit") }}</span>
+      <p v-if="errors.minute" class="auto-error">{{ errors.minute }}</p>
     </div>
   </div>
 

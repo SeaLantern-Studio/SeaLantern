@@ -3,7 +3,8 @@
 //! 支持三种写法（前端 `src/utils/cronSchedule.ts` 生成）：
 //!
 //! - 5 段或 6 段 cron（5 段补秒位 `0`）；
-//! - 带年份的 7 段 cron，用于单次执行；
+//! - 带年份的 7 段 cron。日期时间都是固定数字、星期为 `*` 的（编辑页“单次”生成的就是这种）
+//!   只会执行一次，算单次任务；其他带年份的只是限定年份，照常按规律执行。
 //! - `@every Nm`：每天从 0:00 起每 N 分钟（N 不超过 1440），cron 表达不了的间隔用它。
 
 use std::str::FromStr;
@@ -19,7 +20,7 @@ pub const INTERVAL_MAX_MINUTES: u32 = 1440;
 pub enum Schedule {
     Cron {
         schedule: Box<CronSchedule>,
-        /// 带年份的 7 段表达式，只会执行一次。
+        /// 单次任务（见 [`is_fixed_moment`]）：总执行次数锁为 1，时间过了不能启用。
         once: bool,
     },
     Every {
@@ -38,6 +39,19 @@ impl std::fmt::Display for InvalidSchedule {
 }
 
 impl std::error::Error for InvalidSchedule {}
+
+/// 7 段表达式只指向一个时刻：秒、分、时、日、月、年都是一个数字，星期为 `*`。
+/// 不能只看段数：`0 0 4 * * * 2027` 是 2027 年每天 4 点，不是单次。
+fn is_fixed_moment(expression: &str) -> bool {
+    let fields: Vec<&str> = expression.split_whitespace().collect();
+    let number = |field: &str| !field.is_empty() && field.bytes().all(|byte| byte.is_ascii_digit());
+    fields.len() == 7
+        && fields[5] == "*"
+        && fields
+            .iter()
+            .enumerate()
+            .all(|(index, field)| index == 5 || number(field))
+}
 
 impl Schedule {
     pub fn parse(expression: &str) -> Result<Self, InvalidSchedule> {
@@ -60,7 +74,7 @@ impl Schedule {
             .map_err(|error| InvalidSchedule(error.to_string()))?;
         Ok(Self::Cron {
             schedule: Box::new(schedule),
-            once: fields == 7,
+            once: is_fixed_moment(trimmed),
         })
     }
 
@@ -167,6 +181,20 @@ mod tests {
             .unwrap();
         assert_eq!(next, at(&zone, "2027-01-01 04:00:00"));
         assert!(schedule.next_after_in(&zone, next).is_none());
+    }
+
+    #[test]
+    fn only_a_fixed_moment_is_once() {
+        let zone = shanghai();
+        let schedule = Schedule::parse("0 0 4 * * * 2027").unwrap();
+        assert!(!schedule.is_once());
+        let next = schedule
+            .next_after_in(&zone, at(&zone, "2027-03-01 05:00:00"))
+            .unwrap();
+        assert_eq!(next, at(&zone, "2027-03-02 04:00:00"));
+        for not_once in ["0 0 4 1 1 MON 2027", "0 0 4 1 1-3 * 2027", "0 0 4 1 1 * 2027-2028"] {
+            assert!(!Schedule::parse(not_once).unwrap().is_once(), "{not_once}");
+        }
     }
 
     #[test]
