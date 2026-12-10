@@ -29,6 +29,7 @@ import type {
   EventMatcher,
   SkippedTrigger,
 } from "@api/automation";
+import { LOG_PARTS } from "@api/automation";
 import { parseExpression } from "@utils/cronSchedule";
 import { describeSchedule } from "./scheduleText";
 
@@ -69,7 +70,15 @@ export function eventLabel(event: AutomationEventKind): string {
 /** 事件匹配条件的描述，例如「玩家聊天，包含「!在线」」。 */
 export function describeMatcher(matcher: EventMatcher): string {
   if (matcher.event === "custom") {
-    return i18n.t("automation.matcher_custom", { pattern: matcher.pattern });
+    const parts = LOG_PARTS.filter((part) => matcher[`${part}_pattern`].trim()).map((part) =>
+      i18n.t("automation.matcher_custom_part", {
+        part: i18n.t(`automation.pattern_part_${part}`),
+        pattern: matcher[`${part}_pattern`].trim(),
+      }),
+    );
+    return i18n.t("automation.matcher_custom", {
+      parts: parts.join(i18n.t("automation.matcher_custom_separator")),
+    });
   }
   let text = eventLabel(matcher.event);
   if (matcher.event === "player_chat" && matcher.keyword) {

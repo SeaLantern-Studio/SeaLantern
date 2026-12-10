@@ -44,19 +44,27 @@
   flex-shrink: 0;
 }
 
-/* 内容区很窄时“新建任务”只留加号 */
+/* 工具栏右边的按钮和搜索框、筛选按钮同高，切换标签时工具栏不会跳 */
+.auto-toolbar-btn.cmz-button {
+  flex-shrink: 0;
+  height: 34px;
+  min-height: 34px;
+  padding: 0 var(--sl-space-md);
+}
+
+/* 内容区很窄时工具栏右边的按钮只留图标（要写在上面那条后面才盖得住） */
 @container (max-width: 600px) {
   .auto-create-label {
     display: none;
   }
 
-  .auto-create-btn.cmz-button {
+  .auto-toolbar-btn.cmz-button {
     justify-content: center;
     width: 34px;
     padding: 0;
   }
 
-  .auto-create-btn svg {
+  .auto-toolbar-btn svg {
     flex-shrink: 0;
   }
 }
@@ -74,14 +82,6 @@
   padding: 2px;
   justify-content: center;
   container-type: normal;
-}
-
-/* 新建按钮和搜索框、筛选按钮同高，切换标签时工具栏不会跳 */
-.auto-create-btn.cmz-button {
-  flex-shrink: 0;
-  height: 34px;
-  min-height: 34px;
-  padding: 0 var(--sl-space-md);
 }
 
 .auto-search {
@@ -1987,6 +1987,23 @@ button.auto-subrow {
   gap: var(--sl-space-xs);
 }
 
+/* 自定义规则的前缀、正文两个正则（RegexMatchField）：标签一列、输入框一列，上下对齐 */
+.auto-regex-grid {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: var(--sl-space-xs) var(--sl-space-sm);
+}
+
+.auto-regex-label {
+  font-size: var(--sl-font-size-sm);
+  color: var(--sl-text-secondary);
+}
+
+.auto-regex-error {
+  grid-column: 2;
+}
+
 .auto-pattern-dialog-error {
   margin: 0;
   padding: var(--sl-space-sm) var(--sl-space-md);
@@ -2769,4 +2786,62 @@ button.auto-subrow {
   line-height: 1.6;
   white-space: pre;
   tab-size: 2;
+}
+
+/* ---- 日志格式弹窗 ---- */
+
+.auto-log-format {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sl-space-md);
+  height: 100%;
+  min-height: 320px;
+}
+
+.auto-log-format-current {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sl-space-xs);
+  font-size: var(--sl-font-size-sm);
+  color: var(--sl-text-primary);
+}
+
+.auto-log-format-current code {
+  align-self: flex-start;
+  max-width: 100%;
+  padding: 2px var(--sl-space-sm);
+  border-radius: var(--sl-radius-sm);
+  background: var(--sl-bg-secondary);
+  font-size: var(--sl-font-size-xs);
+  overflow-wrap: anywhere;
+}
+
+.auto-log-format-test {
+  flex: 1;
+}
+
+/* 前缀规则弹窗的测试区域：和自定义规则弹窗同一个编辑器，这里前缀是重点，高亮而不是变淡 */
+.auto-pattern-dialog-editor.auto-log-format-editor .is-prefix {
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--sl-primary) 18%, transparent);
+  color: inherit;
+  opacity: 1;
+}
+
+/* 对不上前缀的行：这些行不会触发内置日志事件 */
+.auto-log-format-editor .is-unprefixed {
+  background: color-mix(in srgb, var(--sl-warning) 10%, transparent);
+  box-shadow: inset 2px 0 var(--sl-warning);
+}
+
+/* 编辑页“前缀规则”一行直接显示正在用的正则，长的换行 */
+.auto-prefix-rule {
+  min-width: 0;
+  padding: 1px 6px;
+  border-radius: var(--sl-radius-sm);
+  background: var(--sl-bg-secondary);
+  font-family: var(--sl-font-mono);
+  font-size: var(--sl-font-size-xs);
+  color: var(--sl-text-primary);
+  overflow-wrap: anywhere;
 }

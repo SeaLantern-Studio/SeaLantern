@@ -129,6 +129,11 @@ pub fn build_router(services: AppServices, assets: FrontendAssets<'static>) -> R
             get(handlers::automation_log_format),
         )
         .route(
+            "/instances/{server_id}/automation-log-prefix",
+            put(handlers::set_automation_log_prefix),
+        )
+        .route("/automation-log-prefix-test", post(handlers::test_automation_log_prefix))
+        .route(
             "/instances/{server_id}/automation-pattern-test",
             post(handlers::test_automation_pattern),
         )
@@ -444,7 +449,7 @@ mod tests {
             (
                 "POST",
                 "/api/instances/missing/automation-pattern-test".to_owned(),
-                Some(serde_json::json!({ "pattern": "hi", "lines": [] })),
+                Some(serde_json::json!({ "part": "body", "pattern": "hi", "lines": [] })),
             ),
         ];
         for (method, uri, body) in missing_server {
@@ -573,7 +578,7 @@ mod tests {
             &router,
             "POST",
             "/api/instances/srv/automation-pattern-test",
-            Some(serde_json::json!({ "pattern": "joined", "lines": ["Steve joined the game"] })),
+            Some(serde_json::json!({ "part": "body", "pattern": "joined", "lines": ["Steve joined the game"] })),
         )
         .await;
         assert_eq!(status, StatusCode::OK);

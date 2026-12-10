@@ -1,6 +1,7 @@
 <script setup lang="ts">
 /**
  * 自定义规则的编辑和测试弹窗，结构参考 regex101：
+ * 自定义规则的前缀、正文两个正则共用这个弹窗，`part` 决定在哪一段里匹配。
  * 上面是规则，左边是测试区域（默认放这台服务器最近的日志，可以直接改成任何文字，匹配和命名分组以背景高亮显示），右边是匹配结果和常用写法。
  * 测试由后端完成，和执行时用同一个正则引擎、同一套前缀处理。
  * 只盖住内容区（和自动任务的抽屉一样），侧栏和顶栏照常可用。
@@ -9,8 +10,12 @@ import { computed, onBeforeUnmount, ref, shallowRef, watch } from "vue";
 import { RefreshCw } from "lucide-vue-next";
 import type { EditorView } from "@codemirror/view";
 import { i18n } from "@language";
-import { automationApi, type AutomationLogFormat, type PatternTest } from "@api/automation";
-import { serverApi } from "@api/server";
+import {
+  automationApi,
+  type AutomationLogFormat,
+  type LogPart,
+  type PatternTest,
+} from "@api/automation";
 import { useServerStore } from "@stores/serverStore";
 import SLDialog from "@components/common/SLDialog.vue";
 import {
@@ -19,9 +24,12 @@ import {
   replaceText,
   revealLine,
 } from "./patternLogEditor";
+import { recentServerLines } from "./recentLogs";
 
 const props = defineProps<{
   visible: boolean;
+  /** 这个正则匹配一行日志的哪一段。 */
+  part: LogPart;
   pattern: string;
   logFormat: AutomationLogFormat | null;
 }>();
@@ -29,6 +37,8 @@ const props = defineProps<{
 const emit = defineEmits<{
   close: [];
   apply: [pattern: string];
+  /** 打开日志格式弹窗（盖在这个弹窗上面）。 */
+  editLogFormat: [];
 }>();
 
 /** 测试时最多放几行最近的日志。 */
@@ -71,20 +81,12 @@ const testedLines = ref<string[]>([]);
 let timer: ReturnType<typeof setTimeout> | undefined;
 let requestSeq = 0;
 
-// eslint-disable-next-line no-control-regex
-const ANSI = /\x1b\[[0-9;?]*[ -/]*[@-~]/g;
-
 /** 读这台服务器最近的输出；没有日志时用示例。 */
 async function loadRecentLogs() {
   const serverId = serverStore.currentServerId;
   loadingLogs.value = true;
   try {
-    const lines = serverId ? await serverApi.getLogs(serverId, 0, RECENT_LOG_LINES * 4) : [];
-    const recent = lines
-      .filter((line) => line.source === "server")
-      .map((line) => line.line.replace(ANSI, "").trimEnd())
-      .filter((line) => line.trim())
-      .slice(-RECENT_LOG_LINES);
+    const recent = serverId ? await recentServerLines(serverId, RECENT_LOG_LINES) : [];
     testText.value = recent.length > 0 ? recent.join("\n") : SAMPLE_LOG;
   } catch (error) {
     console.warn("[automation] failed to load recent logs for pattern test", error);
@@ -106,6 +108,12 @@ watch(
   { immediate: true },
 );
 
+// 改了日志格式，前缀的标法跟着变，重新测一次
+watch(
+  () => props.logFormat,
+  () => void runTest(),
+);
+
 /** 读日志期间的改动不触发测试，读完测一次。 */
 async function reloadLogs() {
   await loadRecentLogs();
@@ -122,7 +130,7 @@ async function runTest() {
   const text = testText.value;
   const lines = text.split("\n");
   try {
-    const tested = await automationApi.testPattern(serverId, draft.value, lines);
+    const tested = await automationApi.testPattern(serverId, props.part, draft.value, lines);
     // 只用最后一次请求的结果
     if (seq !== requestSeq) return;
     result.value = tested;
@@ -172,11 +180,7 @@ function reveal(line: number) {
 }
 
 const hasPattern = computed(() => draft.value.trim() !== "");
-const hasPrefix = computed(
-  () =>
-    result.value?.lines.some((line) => line.segments.some((part) => part.kind === "prefix")) ??
-    false,
-);
+const hasError = computed(() => !!result.value?.error);
 
 /** 命名分组按在规则里出现的顺序配色。 */
 const groupNames = computed(() =>
@@ -210,7 +214,11 @@ function apply() {
 <template>
   <SLDialog
     :open="visible"
-    :title="i18n.t('automation.pattern_dialog_title')"
+    :title="
+      i18n.t('automation.pattern_dialog_title', {
+        part: i18n.t(`automation.pattern_part_${part}`),
+      })
+    "
     width="1120px"
     height="820px"
     scope=".app-content"
@@ -219,12 +227,7 @@ function apply() {
   >
     <div class="auto-pattern-dialog">
       <div class="auto-pattern-dialog-rule">
-        <cmz-input
-          v-model="draft"
-          placeholder="^(?<player>\w+) joined the game"
-          class="auto-mono"
-          :invalid="!!result?.error"
-        />
+        <cmz-input v-model="draft" class="auto-mono" spellcheck="false" :invalid="hasError" />
         <pre v-if="result?.error" class="auto-pattern-dialog-error">{{ result.error }}</pre>
         <p class="auto-hint">{{ i18n.t("automation.pattern_hint") }}</p>
       </div>
@@ -242,12 +245,13 @@ function apply() {
             {{
               i18n.t(
                 logFormat?.status === "unknown"
-                  ? "automation.pattern_whole_line"
-                  : hasPrefix
-                    ? "automation.pattern_prefix_legend"
-                    : "automation.pattern_body_only",
+                  ? `automation.pattern_no_prefix_${part}`
+                  : `automation.pattern_legend_${part}`,
               )
             }}
+            <button type="button" class="auto-link-btn" @click="emit('editLogFormat')">
+              {{ i18n.t("automation.log_format_open") }}
+            </button>
           </p>
           <div ref="editorHost" class="auto-pattern-dialog-editor"></div>
         </section>
@@ -255,7 +259,7 @@ function apply() {
         <aside class="auto-pattern-dialog-side">
           <section class="auto-pattern-dialog-panel auto-pattern-dialog-side-panel">
             <h4>{{ i18n.t("automation.pattern_results") }}</h4>
-            <p v-if="!hasPattern || result?.error" class="auto-hint">
+            <p v-if="!hasPattern || hasError" class="auto-hint">
               {{ i18n.t("automation.pattern_results_empty") }}
             </p>
             <p v-else-if="matches.length === 0" class="auto-hint">
@@ -298,7 +302,7 @@ function apply() {
       <cmz-button variant="outline" @click="emit('close')">
         {{ i18n.t("common.cancel") }}
       </cmz-button>
-      <cmz-button :disabled="!!result?.error" @click="apply">
+      <cmz-button :disabled="hasError" @click="apply">
         {{ i18n.t("automation.pattern_apply") }}
       </cmz-button>
     </template>

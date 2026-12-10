@@ -55,9 +55,21 @@ pub struct EventMatcher {
     /// 聊天消息需包含的关键词（空表示不限），仅聊天事件。
     #[serde(default)]
     pub keyword: String,
-    /// 自定义正则，匹配整行日志；命名分组即变量。仅 `custom`。
+    /// 自定义规则（仅 `custom`）：两个正则，分别匹配一行日志的前缀和正文（见 [`LogPart`]），
+    /// 写法一样，至少填一个，都填时要同时满足；命名分组即变量。空的表示不限。
     #[serde(default)]
-    pub pattern: String,
+    pub prefix_pattern: String,
+    #[serde(default)]
+    pub body_pattern: String,
+}
+
+/// 一行日志的两段。前缀是服务器写的时间、级别、线程、插件名，玩家冒充不了；正文是去掉
+/// 前缀后的内容，可能是玩家打的字。认不出前缀的行没有前缀，正文就是整行。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LogPart {
+    Prefix,
+    Body,
 }
 
 /// 任务的触发方式。
@@ -609,7 +621,7 @@ pub struct DraftIssue {
 }
 
 /// 出问题的输入项。前四个是任务本身的；`Step` 是整步的问题（放的位置、嵌套层数）；
-/// `Pattern` 是自定义规则，任务的触发方式和监听步骤都用。
+/// `PrefixPattern`、`BodyPattern` 是自定义规则的两个正则，任务的触发方式和监听步骤都用。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum IssueField {
@@ -624,7 +636,8 @@ pub enum IssueField {
     Seconds,
     Timeout,
     Contents,
-    Pattern,
+    PrefixPattern,
+    BodyPattern,
     Condition,
     Times,
     Variable,
@@ -729,15 +742,22 @@ pub enum LogFormatStatus {
     Calibrated,
     /// 按核心类型的内置格式。
     Core,
+    /// 用户手动填写的前缀正则，不再自动识别。
+    Manual,
     /// 认不出：内置日志事件不会触发，只能用自定义规则。
     Unknown,
 }
 
 /// 编辑页用：内置日志事件能不能用，以及去掉前缀用的正则（认不出时为空）。
+/// `status` 为 [`LogFormatStatus::Manual`] 时 `prefix` 就是用户填的正则。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AutomationLogFormat {
     pub status: LogFormatStatus,
     pub prefix: Option<String>,
+    /// 自动识别的结果（前缀规则弹窗的“自动识别”页显示，切到手动时填进输入框）：没手动填时
+    /// 和上面一样；手动填了时不再校准，是核心类型的内置格式（`Core` 或 `Unknown`）。
+    pub auto_status: LogFormatStatus,
+    pub auto_prefix: Option<String>,
 }
 
 /// 规则测试里一段文字的类别。
@@ -763,7 +783,8 @@ pub struct PatternSegment {
     pub group: Option<String>,
 }
 
-/// 规则测试里的一行：按顺序拼起来就是去掉颜色码的原文。
+/// 规则测试里的一行：按顺序拼起来就是去掉颜色码的原文。测的那一段里匹配上的部分是
+/// `Match`、`Group`，其余是 `Prefix`（前缀）或 `Text`（正文）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PatternTestLine {
     pub segments: Vec<PatternSegment>,
@@ -774,7 +795,7 @@ pub struct PatternTestLine {
 /// 用和执行时相同的引擎、相同的前缀处理测试一条自定义规则。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PatternTest {
-    /// 规则写错时的说明（正则引擎原文）。
+    /// 正则写错时的说明（正则引擎原文）。
     pub error: Option<String>,
     pub lines: Vec<PatternTestLine>,
 }
@@ -907,7 +928,7 @@ mod tests {
         let action: AutomationAction = serde_json::from_value(serde_json::json!({
             "kind": "listen",
             "id": "a1",
-            "matcher": { "event": "player_chat", "players": [], "keyword": "hi", "pattern": "" },
+            "matcher": { "event": "player_chat", "players": [], "keyword": "hi", "body_pattern": "" },
             "timeout_seconds": 60,
             "on_match": [{ "kind": "command", "id": "a2", "text": "say hi", "when_unmet": "skip" }],
             "on_timeout": []
@@ -918,11 +939,11 @@ mod tests {
         );
 
         let trigger: AutomationTrigger = serde_json::from_value(serde_json::json!({
-            "kind": "event", "event": "custom", "players": [], "keyword": "", "pattern": "x"
+            "kind": "event", "event": "custom", "players": [], "keyword": "", "body_pattern": "x"
         }))
         .expect("event trigger");
         assert!(
-            matches!(trigger, AutomationTrigger::Event(EventMatcher { pattern, .. }) if pattern == "x")
+            matches!(trigger, AutomationTrigger::Event(EventMatcher { body_pattern, .. }) if body_pattern == "x")
         );
     }
 
@@ -939,7 +960,8 @@ mod tests {
                 event: AutomationEventKind::ServerReady,
                 players: vec![],
                 keyword: String::new(),
-                pattern: String::new(),
+                prefix_pattern: String::new(),
+                body_pattern: String::new(),
             },
             timeout_seconds: 10,
             on_match: vec![say("m1"), say("m2")],

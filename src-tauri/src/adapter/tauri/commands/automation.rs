@@ -6,7 +6,7 @@ use sealantern_application::services::AppServices;
 use sealantern_contract::AutomationServiceError;
 use sealantern_contract::automation::{
     AutomationLogFormat, AutomationPlannedRun, AutomationRun, AutomationRunPage, AutomationTask,
-    AutomationTaskDraft, ConditionGroup, ConditionTextParse, DraftInspection, PatternTest,
+    AutomationTaskDraft, ConditionGroup, ConditionTextParse, DraftInspection, LogPart, PatternTest,
     RunNowOutcome, SkippedTrigger, SkippedTriggerPage,
 };
 use tauri::State;
@@ -198,6 +198,29 @@ pub async fn get_automation_log_format(
     services.automation().log_format(&server_id).await
 }
 
+/// 改某服务器手动填写的日志前缀；为空改回自动识别。
+#[tauri::command(rename_all = "snake_case")]
+pub async fn set_automation_log_prefix(
+    services: State<'_, AppServices>,
+    server_id: String,
+    prefix: Option<String>,
+) -> Result<AutomationLogFormat> {
+    services
+        .automation()
+        .set_log_prefix(&server_id, prefix)
+        .await
+}
+
+/// 试一个还没保存的日志前缀。
+#[tauri::command(rename_all = "snake_case")]
+pub async fn test_automation_log_prefix(
+    services: State<'_, AppServices>,
+    prefix: String,
+    lines: Vec<String>,
+) -> Result<PatternTest> {
+    Ok(services.automation().test_log_prefix(&prefix, lines))
+}
+
 /// 编辑页查询任务内容：所有问题、下次执行时间预览、会提前开始监听的监听步骤。
 #[tauri::command(rename_all = "snake_case")]
 pub async fn inspect_automation_draft(
@@ -230,11 +253,12 @@ pub async fn parse_automation_condition(
 pub async fn test_automation_pattern(
     services: State<'_, AppServices>,
     server_id: String,
+    part: LogPart,
     pattern: String,
     lines: Vec<String>,
 ) -> Result<PatternTest> {
     services
         .automation()
-        .test_pattern(&server_id, &pattern, lines)
+        .test_pattern(&server_id, part, &pattern, lines)
         .await
 }

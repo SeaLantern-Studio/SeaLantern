@@ -33,9 +33,22 @@ export interface EventMatcher {
   players: string[];
   /** 聊天消息需包含的关键词（空表示不限），仅聊天事件。 */
   keyword: string;
-  /** 自定义正则，匹配整行日志；命名分组即变量。 */
-  pattern: string;
+  /**
+   * 自定义规则（仅 custom）：两个正则，分别匹配一行日志的前缀和正文（见 LogPart），
+   * 写法一样，至少填一个，都填时要同时满足；命名分组即变量。空的表示不限。
+   */
+  prefix_pattern: string;
+  body_pattern: string;
 }
+
+/**
+ * 一行日志的两段。前缀是服务器写的时间、级别、线程、插件名，玩家冒充不了；正文是去掉前缀后的
+ * 内容，可能是玩家打的字。认不出前缀的行没有前缀，正文就是整行。
+ */
+export type LogPart = "prefix" | "body";
+
+/** 编辑页上两段的先后：和日志里一样，前缀在前。 */
+export const LOG_PARTS: readonly LogPart[] = ["prefix", "body"];
 
 export type AutomationTrigger =
   | { kind: "schedule"; cron_expression: string }
@@ -303,7 +316,8 @@ export type IssueField =
   | "seconds"
   | "timeout"
   | "contents"
-  | "pattern"
+  | "prefix_pattern"
+  | "body_pattern"
   | "condition"
   | "times"
   | "variable"
@@ -452,8 +466,13 @@ export const automationApi = {
     return invoke("get_automation_run", { server_id: serverId, run_id: runId });
   },
   /** 用和执行时相同的引擎、这台服务器的前缀测试一条自定义规则。 */
-  testPattern(serverId: string, pattern: string, lines: string[]): Promise<PatternTest> {
-    return invoke("test_automation_pattern", { server_id: serverId, pattern, lines });
+  testPattern(
+    serverId: string,
+    part: LogPart,
+    pattern: string,
+    lines: string[],
+  ): Promise<PatternTest> {
+    return invoke("test_automation_pattern", { server_id: serverId, part, pattern, lines });
   },
   /** 条件树写成表达式并排好格式（条件弹窗切到“表达式”时用）。 */
   formatCondition(condition: ConditionGroup): Promise<string> {
@@ -470,6 +489,14 @@ export const automationApi = {
   /** 这台服务器的日志格式（编辑页提示和规则测试用）。 */
   logFormat(serverId: string): Promise<AutomationLogFormat> {
     return invoke("get_automation_log_format", { server_id: serverId });
+  },
+  /** 改这台服务器手动填写的日志前缀；`null` 改回自动识别。正则写错时后端拒绝。 */
+  setLogPrefix(serverId: string, prefix: string | null): Promise<AutomationLogFormat> {
+    return invoke("set_automation_log_prefix", { server_id: serverId, prefix });
+  },
+  /** 试一个还没保存的日志前缀：每行拆成前缀和正文，前缀对不上的行只有正文。 */
+  testLogPrefix(prefix: string, lines: string[]): Promise<PatternTest> {
+    return invoke("test_automation_log_prefix", { prefix, lines });
   },
   /** 看过“未执行”列表后，把任务卡片上的未执行次数清零。 */
   markSkippedSeen(taskId: string): Promise<void> {
@@ -606,13 +633,19 @@ export interface AutomationRunPage {
   has_more: boolean;
 }
 
-/** 日志格式认得怎么样：校准过、按核心类型、认不出（内置日志事件不会触发）。 */
-export type LogFormatStatus = "calibrated" | "core" | "unknown";
+/** 日志格式认得怎么样：校准过、按核心类型、手动填写、认不出（内置日志事件不会触发）。 */
+export type LogFormatStatus = "calibrated" | "core" | "manual" | "unknown";
 
 export interface AutomationLogFormat {
   status: LogFormatStatus;
-  /** 去掉前缀用的正则；认不出时为空，自定义规则匹配整行。 */
+  /** 去掉前缀用的正则（手动填写时就是填的那个）；认不出时为空，自定义规则匹配整行。 */
   prefix: string | null;
+  /**
+   * 自动识别的结果（日志格式弹窗的“自动识别”页显示）：没手动填时和上面一样；
+   * 手动填了时不再校准，是核心类型的内置格式（core 或 unknown）。
+   */
+  auto_status: LogFormatStatus;
+  auto_prefix: string | null;
 }
 
 /** 规则测试里一段文字：识别出的前缀、没匹配的正文、匹配部分、命名分组。 */
@@ -630,7 +663,7 @@ export interface PatternTestLine {
 }
 
 export interface PatternTest {
-  /** 规则写错时的说明（后端正则引擎的原文）。 */
+  /** 正则写错时的说明（后端正则引擎的原文）。 */
   error: string | null;
   lines: PatternTestLine[];
 }

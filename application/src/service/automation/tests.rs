@@ -11,8 +11,8 @@ use sealantern_contract::automation::{
     AutomationAction, AutomationEventKind, AutomationNotice, AutomationRun, AutomationSettings,
     AutomationTaskDraft, AutomationTrigger, BackupWhenRunning, CompareOp, Condition,
     ConditionCheck, ConditionGroup, ConditionItem, ConditionJoin, EventMatcher, ExitCheck,
-    LogFormatStatus, LoopExit, LoopRound, OpenTarget, RunNowOutcome, RunStatus, RunTriggerKind,
-    SkipReason, StepStatus, WhenRunning, WhenUnmet,
+    LogFormatStatus, LogPart, LoopExit, LoopRound, OpenTarget, PatternSegmentKind, RunNowOutcome,
+    RunStatus, RunTriggerKind, SkipReason, StepStatus, WhenRunning, WhenUnmet,
 };
 use sealantern_contract::backup::BackupContentType;
 use sealantern_contract::console::ConsoleLogLine;
@@ -332,13 +332,14 @@ fn matcher(event: AutomationEventKind) -> EventMatcher {
         event,
         players: Vec::new(),
         keyword: String::new(),
-        pattern: String::new(),
+        prefix_pattern: String::new(),
+        body_pattern: String::new(),
     }
 }
 
 fn custom(pattern: &str) -> EventMatcher {
     EventMatcher {
-        pattern: pattern.into(),
+        body_pattern: pattern.into(),
         ..matcher(AutomationEventKind::Custom)
     }
 }
@@ -1153,7 +1154,7 @@ async fn each_step_leaves_a_line_in_the_console() {
             "[自动任务·每日公告] 发送命令：say 1",
             "[自动任务·每日公告] 发送命令：say 2",
             "[自动任务·每日公告] 等待 1 秒",
-            "[自动任务·每日公告] 监听「日志匹配 ^never$」，最多 1 秒",
+            "[自动任务·每日公告] 监听「日志正文匹配 ^never$」，最多 1 秒",
             "[自动任务·每日公告] 监听结束：1 秒内没有等到",
             "[自动任务·每日公告] 结束任务，记为成功",
         ]
@@ -1221,6 +1222,113 @@ async fn log_format_is_calibrated_with_list_after_startup() {
     assert_eq!(fixture.service.log_format(SERVER).await.unwrap().status, LogFormatStatus::Core);
 }
 
+/// 等到校准检查跑过几轮（校准在后台进行）。
+async fn run_calibration_checks(fixture: &Fixture) {
+    for _ in 0..50 {
+        fixture.service.calibrate_pending().await;
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_log_listen_inside_a_loop_still_calibrates() {
+    let fixture = Fixture::new(false).await;
+    fixture.host().set_running(true);
+    let inner = listen(custom("hello"), 5, Vec::new(), Vec::new());
+    fixture
+        .service
+        .create(draft(vec![repeat("r", "2", None, vec![inner], Vec::new())]))
+        .await
+        .unwrap();
+    let _stop = fixture.dispatch().await;
+    fixture
+        .host()
+        .print("[12:00:00 INFO]: Done (1.2s)! For help, type \"help\"");
+    run_calibration_checks(&fixture).await;
+    assert_eq!(fixture.host().commands(), vec!["list"]);
+}
+
+#[tokio::test]
+async fn a_manual_log_prefix_replaces_detection() {
+    let fixture = Fixture::new(false).await;
+    fixture.host().set_running(true);
+    let manual = r"^\[\d+:\d+:\d+\] \[[^\]]*\]: ";
+    assert_eq!(
+        fixture
+            .service
+            .set_log_prefix(SERVER, Some("[".into()))
+            .await
+            .unwrap_err(),
+        AutomationServiceError::InvalidInput
+    );
+    let format = fixture
+        .service
+        .set_log_prefix(SERVER, Some(manual.into()))
+        .await
+        .unwrap();
+    assert_eq!(format.status, LogFormatStatus::Manual);
+    assert_eq!(format.prefix.as_deref(), Some(manual));
+    // 切回自动识别会用什么：手动填了时不校准，是核心类型的内置格式
+    assert_eq!(format.auto_status, LogFormatStatus::Core);
+    assert!(format.auto_prefix.is_some());
+
+    // 填了前缀就不再发 list，内置事件按它识别
+    let task = fixture
+        .service
+        .create(on_event(
+            matcher(AutomationEventKind::PlayerJoin),
+            vec![command("a1", "say 欢迎 {player}", WhenUnmet::Fail)],
+        ))
+        .await
+        .unwrap();
+    let _stop = fixture.dispatch().await;
+    fixture
+        .host()
+        .print("[20:14:00] [Server thread/INFO]: Done (1.2s)! For help, type \"help\"");
+    run_calibration_checks(&fixture).await;
+    fixture
+        .host()
+        .print("[20:14:04] [Server thread/INFO]: Steve joined the game");
+    let runs = fixture.runs(&task.id, 1).await;
+    assert_eq!(runs[0].trigger.variables["player"], "Steve");
+    assert!(!fixture.host().commands().contains(&"list".to_owned()));
+
+    // 存在 sl.json 里，服务器重新启动后照样用
+    fixture.host().change(ServerLifecycleKind::Started);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(
+        fixture.service.log_format(SERVER).await.unwrap().status,
+        LogFormatStatus::Manual
+    );
+
+    // 清空改回自动识别
+    let format = fixture
+        .service
+        .set_log_prefix(SERVER, Some("  ".into()))
+        .await
+        .unwrap();
+    assert_eq!(format.status, LogFormatStatus::Core);
+}
+
+#[tokio::test]
+async fn a_log_prefix_test_marks_lines_without_the_prefix() {
+    let fixture = Fixture::new(false).await;
+    let lines = vec!["[12:00:00 INFO]: hello".to_owned(), "at java.lang.Thread".to_owned()];
+    let result = fixture.service.test_log_prefix(r"^\[[^\]]*\]: ", lines);
+    assert_eq!(result.error, None);
+    assert_eq!(result.lines[0].segments[0].kind, PatternSegmentKind::Prefix);
+    assert_eq!(result.lines[0].segments[0].text, "[12:00:00 INFO]: ");
+    assert_eq!(result.lines[1].segments.len(), 1);
+    assert_eq!(result.lines[1].segments[0].kind, PatternSegmentKind::Text);
+    assert!(
+        fixture
+            .service
+            .test_log_prefix("(", Vec::new())
+            .error
+            .is_some()
+    );
+}
+
 #[tokio::test]
 async fn pattern_test_uses_the_server_log_format() {
     let fixture = Fixture::new(false).await;
@@ -1228,6 +1336,7 @@ async fn pattern_test_uses_the_server_log_format() {
         .service
         .test_pattern(
             SERVER,
+            LogPart::Body,
             r"^(?<player>\w+) joined",
             vec![
                 "[20:14:05 INFO]: Steve joined the game".into(),
@@ -1242,11 +1351,93 @@ async fn pattern_test_uses_the_server_log_format() {
     assert_eq!(
         fixture
             .service
-            .test_pattern("missing", "x", Vec::new())
+            .test_pattern("missing", LogPart::Body, "x", Vec::new())
             .await
             .unwrap_err(),
         AutomationServiceError::ServerNotFound
     );
+}
+
+#[tokio::test]
+async fn a_prefix_pattern_only_looks_at_the_prefix() {
+    let fixture = Fixture::new(false).await;
+    let lines = vec![
+        "[20:14:05 ERROR]: Something broke".to_owned(),
+        // 聊天里打的 ERROR 在正文里，匹配前缀的正则看不到
+        "[20:14:05 INFO]: <Alex> [ERROR]: fake".to_owned(),
+        "[20:14:05 INFO] [Essentials]: Steve paid 5".to_owned(),
+        // 认不出前缀的行没有前缀
+        "at java.lang.Thread.run(ERROR)".to_owned(),
+    ];
+    let result = fixture
+        .service
+        .test_pattern(SERVER, LogPart::Prefix, r"(?<level>ERROR)", lines)
+        .await
+        .unwrap();
+    let matched: Vec<bool> = result
+        .lines
+        .iter()
+        .map(|line| line.variables.is_some())
+        .collect();
+    assert_eq!(matched, vec![true, false, false, false]);
+    assert_eq!(result.lines[0].variables.as_ref().unwrap()["level"], "ERROR");
+    assert_eq!(result.lines[0].segments[1].kind, PatternSegmentKind::Group);
+
+    let result = fixture
+        .service
+        .test_pattern(SERVER, LogPart::Prefix, "[", Vec::new())
+        .await
+        .unwrap();
+    assert!(result.error.is_some());
+}
+
+#[tokio::test]
+async fn prefix_and_body_patterns_must_both_match() {
+    let fixture = Fixture::new(false).await;
+    let matcher = EventMatcher {
+        prefix_pattern: r"\[(?<plugin>\w+)\]: $".into(),
+        ..custom(r"^(?<player>\w+) paid")
+    };
+    let task = fixture
+        .service
+        .create(on_event(matcher, vec![command("a1", "say {player} {plugin}", WhenUnmet::Skip)]))
+        .await
+        .unwrap();
+    let _stop = fixture.dispatch().await;
+    // 前缀里没有插件名：不算
+    fixture.host().print("[20:14:04 INFO]: Alex paid 3");
+    fixture
+        .host()
+        .print("[20:14:05 INFO] [Essentials]: Steve paid 5");
+    let runs = fixture.runs(&task.id, 1).await;
+    assert_eq!(runs.len(), 1);
+    let variables = &runs[0].trigger.variables;
+    assert_eq!(variables["plugin"], "Essentials");
+    assert_eq!(variables["player"], "Steve");
+}
+
+#[tokio::test]
+async fn plugin_output_does_not_trigger_built_in_events() {
+    let fixture = Fixture::new(false).await;
+    let task = fixture
+        .service
+        .create(on_event(
+            matcher(AutomationEventKind::PlayerJoin),
+            vec![command("a1", "say 欢迎 {player}", WhenUnmet::Skip)],
+        ))
+        .await
+        .unwrap();
+    let _stop = fixture.dispatch().await;
+    // 插件把加入消息转发出来再打印一遍：不算
+    fixture
+        .host()
+        .print("[20:14:04 INFO] [DiscordSRV]: Alex joined the game");
+    fixture
+        .host()
+        .print("[20:14:05 INFO]: Steve joined the game");
+    let runs = fixture.runs(&task.id, 1).await;
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].trigger.variables["player"], "Steve");
 }
 
 // ---------------------------------------------------------------- 错过与补跑
