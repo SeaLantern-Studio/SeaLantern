@@ -1351,7 +1351,15 @@ fn describe_matcher(matcher: &EventMatcher) -> String {
         AutomationEventKind::ServerStarted => "服务器启动",
         AutomationEventKind::ServerStopped => "服务器停止",
         AutomationEventKind::ServerCrashed => "异常退出",
-        AutomationEventKind::Custom => return format!("日志匹配 {}", matcher.pattern),
+        AutomationEventKind::Custom => {
+            let parts: Vec<String> =
+                [("前缀", &matcher.prefix_pattern), ("正文", &matcher.body_pattern)]
+                    .into_iter()
+                    .filter(|(_, pattern)| !pattern.trim().is_empty())
+                    .map(|(part, pattern)| format!("{part}匹配 {}", pattern.trim()))
+                    .collect();
+            return format!("日志{}", parts.join("、"));
+        }
     };
     let mut filters = Vec::new();
     if !matcher.players.is_empty() {

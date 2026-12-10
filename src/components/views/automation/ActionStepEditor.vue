@@ -394,7 +394,10 @@ const loopWithoutWait = computed(
             </p>
           </div>
         </div>
-        <EventMatcherFields :matcher="action.matcher" :errors="{ pattern: errors.pattern }" />
+        <EventMatcherFields
+          :matcher="action.matcher"
+          :errors="{ prefix_pattern: errors.prefix_pattern, body_pattern: errors.body_pattern }"
+        />
       </template>
 
       <!-- 判断 -->

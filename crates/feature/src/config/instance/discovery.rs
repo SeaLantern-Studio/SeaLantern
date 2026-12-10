@@ -340,6 +340,7 @@ mod tests {
                 ..StartupSpec::default()
             },
             automation: Vec::new(),
+            automation_log_prefix: None,
             server_metadata: None,
             created_at_unix_secs: Some(1_700_000_000),
             last_started_at_unix_secs: None,

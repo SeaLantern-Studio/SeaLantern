@@ -4,12 +4,18 @@
  * 嵌在两列表单网格里（每行 .auto-field）。
  */
 import { computed, onMounted, ref, watch } from "vue";
-import { FlaskConical } from "lucide-vue-next";
 import { i18n } from "@language";
-import { automationApi, type AutomationLogFormat, type EventMatcher } from "@api/automation";
+import {
+  LOG_PARTS,
+  automationApi,
+  type AutomationLogFormat,
+  type EventMatcher,
+} from "@api/automation";
 import { useServerStore } from "@stores/serverStore";
-import { EVENT_GROUPS, EVENT_VARIABLES, PLAYER_EVENTS, eventLabel } from "./automationText";
-import PatternEditorDialog from "./PatternEditorDialog.vue";
+import { EVENT_GROUPS, PLAYER_EVENTS, eventLabel } from "./automationText";
+import { matcherVariables } from "./actionTree";
+import RegexMatchField from "./RegexMatchField.vue";
+import LogFormatDialog from "./LogFormatDialog.vue";
 
 const STATE_EVENTS = new Set<EventMatcher["event"]>([
   "server_started",
@@ -22,7 +28,7 @@ const varToken = (name: string) => `{${name}}`;
 
 const props = defineProps<{
   matcher: EventMatcher;
-  errors?: Partial<Record<"pattern", string>>;
+  errors?: Partial<Record<"prefix_pattern" | "body_pattern", string>>;
 }>();
 
 const playersText = ref(props.matcher.players.join(", "));
@@ -41,15 +47,14 @@ watch(playersText, (text) => {
 
 const isPlayerEvent = computed(() => PLAYER_EVENTS.includes(props.matcher.event));
 
-const variables = computed(() => {
-  if (props.matcher.event !== "custom") return EVENT_VARIABLES[props.matcher.event];
-  return [...props.matcher.pattern.matchAll(/\(\?P?<([A-Za-z_]\w*)>/g)].map((match) => match[1]);
-});
+const variables = computed(() => matcherVariables(props.matcher));
 
 const serverStore = useServerStore();
 
 // ---- 这台服务器的日志格式：认不出时内置日志事件不会触发 ----
 const logFormat = ref<AutomationLogFormat | null>(null);
+/** 日志格式弹窗（认不出格式的提示里、自定义规则弹窗里都能打开）。 */
+const editingLogFormat = ref(false);
 
 onMounted(async () => {
   const serverId = serverStore.currentServerId;
@@ -61,16 +66,13 @@ onMounted(async () => {
   }
 });
 
-/** 认不出这台服务器的日志格式时，内置的日志事件不会触发。 */
+/** 认不出这台服务器的日志格式时，内置的日志事件不会触发（自定义规则还能按整行匹配）。 */
 const formatUnknown = computed(
   () =>
     logFormat.value?.status === "unknown" &&
     !STATE_EVENTS.has(props.matcher.event) &&
     props.matcher.event !== "custom",
 );
-
-// ---- 自定义规则在弹窗里编辑和测试 ----
-const editingPattern = ref(false);
 </script>
 
 <template>
@@ -97,9 +99,6 @@ const editingPattern = ref(false);
           </div>
         </div>
       </div>
-      <p v-if="formatUnknown" class="auto-hint">
-        {{ i18n.t("automation.log_format_unknown") }}
-      </p>
       <p v-if="matcher.event === 'player_advancement'" class="auto-hint">
         {{ i18n.t("automation.advancement_hint") }}
       </p>
@@ -113,6 +112,21 @@ const editingPattern = ref(false);
       >
         {{ i18n.t("automation.state_event_hint") }}
       </p>
+    </div>
+  </div>
+
+  <!-- 读日志的事件才用得到日志格式；它是整台服务器的设置，弹窗里点保存就生效 -->
+  <div v-if="logFormat && !STATE_EVENTS.has(matcher.event)" class="auto-field">
+    <span class="auto-field-label is-centered">{{ i18n.t("automation.field_log_format") }}</span>
+    <div class="auto-field-control">
+      <div class="auto-inline">
+        <code v-if="logFormat.prefix" class="auto-prefix-rule">{{ logFormat.prefix }}</code>
+        <span v-else>{{ i18n.t("automation.log_format_status_unknown") }}</span>
+        <button type="button" class="auto-link-btn" @click="editingLogFormat = true">
+          {{ i18n.t("automation.log_format_change") }}
+        </button>
+      </div>
+      <p v-if="formatUnknown" class="auto-hint">{{ i18n.t("automation.log_format_unknown") }}</p>
     </div>
   </div>
 
@@ -141,27 +155,18 @@ const editingPattern = ref(false);
       {{ i18n.t("automation.field_pattern") }}<span class="auto-required">*</span>
     </span>
     <div class="auto-field-control">
-      <div class="auto-inline">
-        <cmz-input
-          v-model="matcher.pattern"
-          placeholder="^(?<player>\w+) joined the game"
-          class="auto-mono auto-grow"
-          :invalid="!!errors?.pattern"
+      <div class="auto-regex-grid">
+        <RegexMatchField
+          v-for="part in LOG_PARTS"
+          :key="part"
+          v-model="matcher[`${part}_pattern`]"
+          :part="part"
+          :error="errors?.[`${part}_pattern`]"
+          :log-format="logFormat"
+          @edit-log-format="editingLogFormat = true"
         />
-        <cmz-button variant="outline" size="sm" @click="editingPattern = true">
-          <FlaskConical :size="14" />
-          {{ i18n.t("automation.pattern_edit") }}
-        </cmz-button>
       </div>
-      <p v-if="errors?.pattern" class="auto-error">{{ errors.pattern }}</p>
       <p class="auto-hint">{{ i18n.t("automation.pattern_hint") }}</p>
-      <PatternEditorDialog
-        :visible="editingPattern"
-        :pattern="matcher.pattern"
-        :log-format="logFormat"
-        @close="editingPattern = false"
-        @apply="(pattern: string) => (matcher.pattern = pattern)"
-      />
     </div>
   </div>
 
@@ -172,4 +177,11 @@ const editingPattern = ref(false);
       <span class="auto-hint">{{ i18n.t("automation.variables_hint") }}</span>
     </div>
   </div>
+  <LogFormatDialog
+    v-if="serverStore.currentServerId"
+    :visible="editingLogFormat"
+    :server-id="serverStore.currentServerId"
+    @close="editingLogFormat = false"
+    @saved="(format: AutomationLogFormat) => (logFormat = format)"
+  />
 </template>

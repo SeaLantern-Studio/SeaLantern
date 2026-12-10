@@ -29,7 +29,7 @@ use sealantern_contract::automation::{
     AutomationAction, AutomationChanged, AutomationLogFormat, AutomationNotice,
     AutomationPlannedRun, AutomationRun, AutomationRunPage, AutomationTask, AutomationTaskDraft,
     AutomationTrigger, ConditionGroup, ConditionTextError, ConditionTextParse, DraftInspection,
-    PatternTest, RunError, RunMessage, RunNowOutcome, RunStatus, RunTrigger, RunningState,
+    LogPart, PatternTest, RunError, RunMessage, RunNowOutcome, RunStatus, RunTrigger, RunningState,
     SkippedTrigger, SkippedTriggerPage,
 };
 use sealantern_core::instance::InstanceId;
@@ -1244,13 +1244,26 @@ impl<H: AutomationHost> AutomationService for CoreAutomationService<H> {
         self.log_format_view(server_id).await
     }
 
+    async fn set_log_prefix(
+        &self,
+        server_id: &str,
+        prefix: Option<String>,
+    ) -> Result<AutomationLogFormat, AutomationServiceError> {
+        CoreAutomationService::set_log_prefix(self, server_id, prefix).await
+    }
+
+    fn test_log_prefix(&self, prefix: &str, lines: Vec<String>) -> PatternTest {
+        self.prefix_test(prefix, lines)
+    }
+
     async fn test_pattern(
         &self,
         server_id: &str,
+        part: LogPart,
         pattern: &str,
         lines: Vec<String>,
     ) -> Result<PatternTest, AutomationServiceError> {
-        self.pattern_test(server_id, pattern, lines).await
+        self.pattern_test(server_id, part, pattern, lines).await
     }
 
     fn inspect_draft(&self, draft: &AutomationTaskDraft) -> DraftInspection {

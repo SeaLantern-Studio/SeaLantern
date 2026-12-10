@@ -167,10 +167,20 @@ const axumRouteMap: Record<string, AxumRoute> = {
     method: "GET",
     path: (a) => `/instances/${encodeURIComponent(String(a.server_id))}/automation-log-format`,
   },
+  set_automation_log_prefix: {
+    method: "PUT",
+    path: (a) => `/instances/${encodeURIComponent(String(a.server_id))}/automation-log-prefix`,
+    body: (a) => ({ prefix: a.prefix }),
+  },
+  test_automation_log_prefix: {
+    method: "POST",
+    path: () => "/automation-log-prefix-test",
+    body: (a) => ({ prefix: a.prefix, lines: a.lines }),
+  },
   test_automation_pattern: {
     method: "POST",
     path: (a) => `/instances/${encodeURIComponent(String(a.server_id))}/automation-pattern-test`,
-    body: (a) => ({ pattern: a.pattern, lines: a.lines }),
+    body: (a) => ({ part: a.part, pattern: a.pattern, lines: a.lines }),
   },
   inspect_automation_draft: {
     method: "POST",

@@ -9,7 +9,7 @@ use serde::Deserialize;
 use sealantern_application::port::{AutomationService, DequeueTarget};
 use sealantern_contract::automation::{
     AutomationLogFormat, AutomationPlannedRun, AutomationRun, AutomationRunPage, AutomationTask,
-    AutomationTaskDraft, ConditionGroup, ConditionTextParse, DraftInspection, PatternTest,
+    AutomationTaskDraft, ConditionGroup, ConditionTextParse, DraftInspection, LogPart, PatternTest,
     RunNowOutcome, SkippedTrigger, SkippedTriggerPage,
 };
 
@@ -230,6 +230,45 @@ pub async fn automation_log_format(
     Ok(Json(state.automation().log_format(&server_id).await?))
 }
 
+/// 改日志前缀请求体。
+#[derive(Debug, Deserialize)]
+pub struct LogPrefixRequest {
+    pub prefix: Option<String>,
+}
+
+/// `PUT /api/instances/{server_id}/automation-log-prefix`：改手动填写的日志前缀，为空改回自动识别。
+pub async fn set_automation_log_prefix(
+    State(state): State<AppState>,
+    Path(server_id): Path<String>,
+    Json(request): Json<LogPrefixRequest>,
+) -> Result<Json<AutomationLogFormat>> {
+    Ok(Json(
+        state
+            .automation()
+            .set_log_prefix(&server_id, request.prefix)
+            .await?,
+    ))
+}
+
+/// 试日志前缀请求体。
+#[derive(Debug, Deserialize)]
+pub struct LogPrefixTestRequest {
+    pub prefix: String,
+    pub lines: Vec<String>,
+}
+
+/// `POST /api/automation-log-prefix-test`：试一个还没保存的日志前缀。
+pub async fn test_automation_log_prefix(
+    State(state): State<AppState>,
+    Json(request): Json<LogPrefixTestRequest>,
+) -> Json<PatternTest> {
+    Json(
+        state
+            .automation()
+            .test_log_prefix(&request.prefix, request.lines),
+    )
+}
+
 /// `POST /api/automation-draft-inspect`：编辑页查询任务内容（所有问题、下次执行时间预览、
 /// 会提前开始监听的监听步骤）。请求体是任务内容本身。
 pub async fn inspect_automation_draft(
@@ -269,6 +308,8 @@ pub async fn parse_automation_condition(
 
 #[derive(Debug, Deserialize)]
 pub struct PatternTestRequest {
+    /// 这个正则匹配一行日志的哪一段。
+    pub part: LogPart,
     pub pattern: String,
     #[serde(default)]
     pub lines: Vec<String>,
@@ -283,7 +324,7 @@ pub async fn test_automation_pattern(
     Ok(Json(
         state
             .automation()
-            .test_pattern(&server_id, &request.pattern, request.lines)
+            .test_pattern(&server_id, request.part, &request.pattern, request.lines)
             .await?,
     ))
 }

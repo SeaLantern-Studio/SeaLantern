@@ -3,11 +3,14 @@
  *
  * 浮层挂到 body，按区域的可见矩形 fixed 定位，所以区域本身滚动或裁剪都不影响；
  * 区域大小变化或窗口缩放时跟着更新。没有指定区域时盖住整个窗口。
- * 打开期间按 Esc 调用 `onEscape`。
+ * 打开期间按 Esc 调用 `onEscape`；叠着打开好几层时（弹窗里再打开弹窗）只关最上面那层。
  */
 import { computed, nextTick, onUnmounted, ref, watch, type Ref } from "vue";
 
 export type LayerScope = string | HTMLElement | null | undefined;
+
+/** 正在打开的浮层，后打开的在后面。Esc 只交给最后一个。 */
+const openLayers: symbol[] = [];
 
 export function useScopedLayer(scope: () => LayerScope, open: Ref<boolean>, onEscape: () => void) {
   /** 浮层的位置和圆角，跟随区域。 */
@@ -15,6 +18,7 @@ export function useScopedLayer(scope: () => LayerScope, open: Ref<boolean>, onEs
 
   let scopeEl: HTMLElement | null = null;
   let observer: ResizeObserver | null = null;
+  const layer = Symbol("layer");
 
   function resolveScope(): HTMLElement | null {
     const target = scope();
@@ -51,7 +55,7 @@ export function useScopedLayer(scope: () => LayerScope, open: Ref<boolean>, onEs
   );
 
   function onKeydown(event: KeyboardEvent) {
-    if (event.key === "Escape") onEscape();
+    if (event.key === "Escape" && openLayers.at(-1) === layer) onEscape();
   }
 
   function start() {
@@ -63,6 +67,7 @@ export function useScopedLayer(scope: () => LayerScope, open: Ref<boolean>, onEs
     }
     window.addEventListener("resize", measure);
     document.addEventListener("keydown", onKeydown);
+    openLayers.push(layer);
   }
 
   function stop() {
@@ -71,6 +76,8 @@ export function useScopedLayer(scope: () => LayerScope, open: Ref<boolean>, onEs
     scopeEl = null;
     window.removeEventListener("resize", measure);
     document.removeEventListener("keydown", onKeydown);
+    const index = openLayers.indexOf(layer);
+    if (index >= 0) openLayers.splice(index, 1);
   }
 
   watch(
@@ -78,7 +85,9 @@ export function useScopedLayer(scope: () => LayerScope, open: Ref<boolean>, onEs
     async (value) => {
       if (value) {
         await nextTick();
-        start();
+        // 等的这一下里可能已经关上了；重复打开时先把上一次的清掉
+        stop();
+        if (open.value) start();
       } else {
         stop();
       }

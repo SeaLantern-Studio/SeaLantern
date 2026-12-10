@@ -6,7 +6,7 @@ use sealantern_contract::AutomationServiceError;
 use sealantern_contract::automation::{
     AutomationChanged, AutomationLogFormat, AutomationNotice, AutomationPlannedRun, AutomationRun,
     AutomationRunPage, AutomationTask, AutomationTaskDraft, ConditionGroup, ConditionTextParse,
-    DraftInspection, PatternTest, RunNowOutcome, SkippedTrigger, SkippedTriggerPage,
+    DraftInspection, LogPart, PatternTest, RunNowOutcome, SkippedTrigger, SkippedTriggerPage,
 };
 use tokio::sync::broadcast;
 
@@ -130,10 +130,22 @@ pub trait AutomationService: Send + Sync {
         server_id: &str,
     ) -> Result<AutomationLogFormat, AutomationServiceError>;
 
-    /// 用执行时相同的引擎和这台服务器的前缀测试一条自定义规则。
+    /// 改这台服务器手动填写的日志前缀；`None` 或空白改回自动识别。正则写错时报
+    /// [`AutomationServiceError::InvalidInput`]。返回改完后的日志格式。
+    async fn set_log_prefix(
+        &self,
+        server_id: &str,
+        prefix: Option<String>,
+    ) -> Result<AutomationLogFormat, AutomationServiceError>;
+
+    /// 试一个还没保存的日志前缀：每行拆成前缀和正文，前缀对不上的行只有正文。
+    fn test_log_prefix(&self, prefix: &str, lines: Vec<String>) -> PatternTest;
+
+    /// 用执行时相同的引擎和这台服务器的前缀，测试自定义规则里的一个正则（`part` 是它匹配哪一段）。
     async fn test_pattern(
         &self,
         server_id: &str,
+        part: LogPart,
         pattern: &str,
         lines: Vec<String>,
     ) -> Result<PatternTest, AutomationServiceError>;

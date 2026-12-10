@@ -8,15 +8,19 @@
 //! 3. 都认不出时宁可不触发：前缀对不上的行，内置事件一律不匹配。
 //!
 //! 内置事件从正文开头匹配。自定义规则匹配去掉前缀后的正文；认不出格式时匹配整行，
-//! 不依赖格式识别。
+//! 不依赖格式识别。自定义规则还可以加一个前缀条件，只在前缀里匹配。
+//!
+//! 为什么要分开前缀和正文：正文里可能是玩家打的字，整行匹配的话，玩家在聊天里打
+//! `Steve joined the game` 就能冒充 Steve 加入。从正文开头匹配，聊天行的正文以 `<玩家>`
+//! 开头，冒充不了；前缀是服务器写的，玩家改不了，在前缀里匹配也安全。
 
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
 use regex::Regex;
 use sealantern_contract::automation::{
-    AutomationEventKind, EventMatcher, LogFormatStatus, PatternSegment, PatternSegmentKind,
-    PatternTest, PatternTestLine,
+    AutomationEventKind, EventMatcher, LogFormatStatus, LogPart, PatternSegment,
+    PatternSegmentKind, PatternTest, PatternTestLine,
 };
 
 use crate::server::log::strip_ansi;
@@ -37,8 +41,12 @@ static LIST_RESPONSE: LazyLock<Regex> = LazyLock::new(|| {
         .expect("list response pattern")
 });
 
-/// Bukkit 系（Paper、Spigot 及混合核心）控制台：`[12:00:00 INFO]: `。
-const BUKKIT_PREFIX: &str = r"^\[[^\]]*\]: ";
+/// Bukkit 系（Paper、Spigot 及混合核心）控制台：`[12:00:00 INFO]: `；插件（或具名的
+/// 日志源）输出的行多一段来源 `[12:00:00 INFO] [Essentials]: `，来源也算前缀。
+const BUKKIT_PREFIX: &str = r"^\[[^\]]*\](?: \[[^\]]*\])?: ";
+/// Bukkit 系服务器自己（不是插件）输出的行：没有来源那一段。内置事件只认这种行，
+/// 插件把加入消息之类转发出来再打印一遍时不会重复触发。
+const BUKKIT_OWN_PREFIX: &str = r"^\[[^\]]*\]: ";
 /// 原版：`[12:00:00] [Server thread/INFO]: `。
 const VANILLA_PREFIX: &str = r"^\[[^\]]*\] \[[^\]]*\]: ";
 /// Forge、NeoForge：`[12:00:00] [Server thread/INFO] [minecraft/DedicatedServer/]: `。
@@ -80,6 +88,9 @@ const FABRIC_CORES: &[&str] = &["fabric", "quilt", "legacy-fabric"];
 #[derive(Debug, Clone)]
 pub struct LogFormat {
     prefix: Regex,
+    /// 服务器自己输出的行的前缀（不带插件来源），内置事件只认这种行；为空时所有对得上
+    /// 前缀的行都算。
+    own: Option<Regex>,
     status: LogFormatStatus,
 }
 
@@ -92,25 +103,30 @@ impl LogFormat {
                 .iter()
                 .any(|name| key == *name || key.starts_with(&format!("{name}-")))
         };
-        let prefix = if HYBRID_CORES.iter().any(|name| key.contains(name)) || is(BUKKIT_CORES) {
-            BUKKIT_PREFIX
-        } else if is(VANILLA_CORES) {
-            VANILLA_PREFIX
-        } else if is(FORGE_CORES) {
-            FORGE_PREFIX
-        } else if is(FABRIC_CORES) {
-            FABRIC_PREFIX
-        } else {
-            return None;
-        };
+        let (prefix, own) =
+            if HYBRID_CORES.iter().any(|name| key.contains(name)) || is(BUKKIT_CORES) {
+                (BUKKIT_PREFIX, Some(BUKKIT_OWN_PREFIX))
+            } else if is(VANILLA_CORES) {
+                (VANILLA_PREFIX, None)
+            } else if is(FORGE_CORES) {
+                (FORGE_PREFIX, None)
+            } else if is(FABRIC_CORES) {
+                (FABRIC_PREFIX, None)
+            } else {
+                return None;
+            };
         Some(Self {
             prefix: Regex::new(prefix).expect("built-in log prefix"),
+            own: own.map(|own| Regex::new(own).expect("built-in log prefix")),
             status: LogFormatStatus::Core,
         })
     }
 
     /// 用 `list` 的回应校准：回应前面的部分就是前缀，方括号、圆括号里的内容和数字
     /// 当作可变部分。不是 `list` 回应，或者前缀里有 `<`（聊天里伪造的）时返回 `None`。
+    ///
+    /// `list` 的回应是服务器自己输出的，不带插件来源。前缀以“方括号 + 冒号”结尾时
+    /// （Bukkit 系、原版都是），冒号前允许多一段可有可无的 `[来源]`，插件输出的行也能分开。
     pub fn calibrate(line: &str) -> Option<Self> {
         let plain = strip_ansi(line);
         let found = LIST_RESPONSE.find(&plain)?;
@@ -118,10 +134,28 @@ impl LogFormat {
         if prefix.contains('<') {
             return None;
         }
-        let prefix = Regex::new(&generalize(prefix)).ok()?;
+        let own = generalize(prefix);
+        let (prefix, own) = match own.strip_suffix(r":\s+") {
+            Some(head) if head.ends_with(r"\]") => (
+                Regex::new(&format!(r"{head}(?: \[[^\]]*\])?:\s+")).ok()?,
+                Some(Regex::new(&own).ok()?),
+            ),
+            _ => (Regex::new(&own).ok()?, None),
+        };
         Some(Self {
             prefix,
+            own,
             status: LogFormatStatus::Calibrated,
+        })
+    }
+
+    /// 用户手动填写的前缀正则。和自动识别的一样，只认从行首开始的匹配。
+    /// 分不出哪些行是插件输出的，所有对得上的行都给内置事件认。
+    pub fn manual(pattern: &str) -> Result<Self, regex::Error> {
+        Ok(Self {
+            prefix: Regex::new(pattern)?,
+            own: None,
+            status: LogFormatStatus::Manual,
         })
     }
 
@@ -136,11 +170,24 @@ impl LogFormat {
 
     /// 去掉颜色码之后的一行的正文；前缀对不上时为 `None`。
     pub fn body<'a>(&self, plain: &'a str) -> Option<&'a str> {
-        self.prefix
-            .find(plain)
-            .filter(|found| found.start() == 0)
-            .map(|found| &plain[found.end()..])
+        prefix_end(&self.prefix, plain).map(|end| &plain[end..])
     }
+
+    /// 这一行是不是服务器自己输出的（不是插件），内置事件只认这种行。
+    fn is_own_line(&self, plain: &str) -> bool {
+        match &self.own {
+            Some(own) => prefix_end(own, plain) == prefix_end(&self.prefix, plain),
+            None => true,
+        }
+    }
+}
+
+/// 前缀从行首开始匹配到哪里；不是从行首开始的匹配不算。
+fn prefix_end(prefix: &Regex, plain: &str) -> Option<usize> {
+    prefix
+        .find(plain)
+        .filter(|found| found.start() == 0)
+        .map(|found| found.end())
 }
 
 /// 把一段实际的前缀泛化成正则：括号里的内容、数字、字母都当作可变部分。
@@ -306,34 +353,112 @@ pub struct CompiledMatcher {
     players: Vec<String>,
     /// 小写的聊天关键词，空表示任意消息。
     keyword: String,
-    pattern: Option<Regex>,
+    /// 自定义规则（仅 `custom`）。
+    custom: Option<CustomRule>,
 }
 
-/// 一行日志：正文和认出的内置事件，同一行给多个条件匹配时只算一次。
+/// 自定义规则里的一个正则（前缀、正文各一个，写法和处理完全一样）。空的表示不限，不编译。
+pub fn compile_pattern(pattern: &str) -> Result<Option<Regex>, regex::Error> {
+    if pattern.trim().is_empty() {
+        Ok(None)
+    } else {
+        Regex::new(pattern).map(Some)
+    }
+}
+
+/// 自定义规则的两个正则，按 [`LogPart`] 对应。
+pub fn matcher_patterns(matcher: &EventMatcher) -> [(LogPart, &str); 2] {
+    [
+        (LogPart::Prefix, matcher.prefix_pattern.as_str()),
+        (LogPart::Body, matcher.body_pattern.as_str()),
+    ]
+}
+
+/// 自定义规则：前缀、正文各一个正则，填了的都要满足。
+#[derive(Debug, Clone)]
+struct CustomRule {
+    parts: Vec<(LogPart, Regex)>,
+}
+
+impl CustomRule {
+    /// 有一个编译不了时为 `None`。
+    fn compile(matcher: &EventMatcher) -> Option<Self> {
+        let mut parts = Vec::new();
+        for (part, pattern) in matcher_patterns(matcher) {
+            if let Some(regex) = compile_pattern(pattern).ok()? {
+                parts.push((part, regex));
+            }
+        }
+        Some(Self { parts })
+    }
+
+    /// 填了的都匹配上时返回所有命名分组（同名时正文的为准）。这一行没有要匹配的那一段
+    /// （认不出前缀）时不算匹配。
+    fn variables(&self, line: &ParsedLine) -> Option<EventVariables> {
+        let mut variables = EventVariables::new();
+        for (part, regex) in &self.parts {
+            let captures = regex.captures(line.part(*part)?)?;
+            variables.extend(named_groups(regex, &captures));
+        }
+        Some(variables)
+    }
+}
+
+/// 一次匹配里命名分组的值。
+fn named_groups(regex: &Regex, captures: &regex::Captures<'_>) -> EventVariables {
+    regex
+        .capture_names()
+        .flatten()
+        .filter_map(|name| Some((name.to_owned(), captures.name(name)?.as_str().to_owned())))
+        .collect()
+}
+
+/// 一行日志：前缀、正文和认出的内置事件，同一行给多个条件匹配时只算一次。
 #[derive(Debug, Clone)]
 pub struct ParsedLine {
+    /// 认出的前缀；前缀对不上（或认不出格式）时为空。
+    pub prefix: Option<String>,
     /// 自定义规则匹配的文字：认得出前缀时是正文，否则是整行（去掉颜色码）。
     pub body: String,
-    /// 内置事件；前缀对不上（或认不出格式）时为空。
+    /// 内置事件；前缀对不上、认不出格式，或者是插件输出的行时为空。
     pub event: Option<DetectedEvent>,
 }
 
 impl ParsedLine {
+    /// 一行里的某一段；认不出前缀的行没有前缀。
+    pub fn part(&self, part: LogPart) -> Option<&str> {
+        match part {
+            LogPart::Prefix => self.prefix.as_deref(),
+            LogPart::Body => Some(&self.body),
+        }
+    }
+
     pub fn new(line: &str, format: Option<&LogFormat>) -> Self {
         let plain = strip_ansi(line);
-        let body = format
-            .and_then(|format| format.body(&plain))
-            .map(str::to_owned);
-        let event = body.as_deref().and_then(detect_log_event);
-        Self { body: body.unwrap_or(plain), event }
+        let Some((format, end)) =
+            format.and_then(|format| prefix_end(&format.prefix, &plain).map(|end| (format, end)))
+        else {
+            return Self { prefix: None, body: plain, event: None };
+        };
+        let body = plain[end..].to_owned();
+        let event = if format.is_own_line(&plain) {
+            detect_log_event(&body)
+        } else {
+            None
+        };
+        Self {
+            prefix: Some(plain[..end].to_owned()),
+            body,
+            event,
+        }
     }
 }
 
 impl CompiledMatcher {
     /// 自定义规则编译不了时返回 `None`（保存时已校验，这里只防外部改坏的 sl.json）。
     pub fn new(matcher: &EventMatcher) -> Option<Self> {
-        let pattern = if matcher.event == AutomationEventKind::Custom {
-            Some(Regex::new(&matcher.pattern).ok()?)
+        let custom = if matcher.event == AutomationEventKind::Custom {
+            Some(CustomRule::compile(matcher)?)
         } else {
             None
         };
@@ -346,7 +471,7 @@ impl CompiledMatcher {
                 .filter(|name| !name.is_empty())
                 .collect(),
             keyword: matcher.keyword.trim().to_lowercase(),
-            pattern,
+            custom,
         })
     }
 
@@ -360,18 +485,8 @@ impl CompiledMatcher {
 
     /// 匹配一行服务器输出，匹配上时返回变量。
     pub fn match_line(&self, line: &ParsedLine) -> Option<EventVariables> {
-        if let Some(pattern) = &self.pattern {
-            let captures = pattern.captures(&line.body)?;
-            return Some(
-                pattern
-                    .capture_names()
-                    .flatten()
-                    .filter_map(|name| {
-                        let value = captures.name(name)?;
-                        Some((name.to_owned(), value.as_str().to_owned()))
-                    })
-                    .collect(),
-            );
+        if let Some(custom) = &self.custom {
+            return custom.variables(line);
         }
         let event = line
             .event
@@ -415,21 +530,36 @@ pub fn sanitize(value: &str) -> String {
     value.chars().filter(|c| !c.is_control()).collect()
 }
 
-/// 用执行时相同的引擎和前缀处理测试一条自定义规则：每行拆成前缀、正文、匹配、命名分组几段。
-pub fn test_pattern(pattern: &str, lines: &[String], format: Option<&LogFormat>) -> PatternTest {
-    let (regex, error) = if pattern.trim().is_empty() {
-        (None, None)
-    } else {
-        match Regex::new(pattern) {
-            Ok(regex) => (Some(regex), None),
-            Err(error) => (None, Some(error.to_string())),
-        }
+/// 用执行时相同的引擎和前缀处理，测试自定义规则里的一个正则：`part` 是它匹配哪一段。
+/// 每行拆成前缀、正文，测的那一段里再拆出匹配和命名分组。正则为空时只拆前缀和正文
+/// （日志格式弹窗试前缀用）。
+pub fn test_pattern(
+    part: LogPart,
+    pattern: &str,
+    lines: &[String],
+    format: Option<&LogFormat>,
+) -> PatternTest {
+    let (regex, error) = match compile_pattern(pattern) {
+        Ok(regex) => (regex, None),
+        Err(error) => (None, Some(error.to_string())),
     };
     let lines = lines
         .iter()
-        .map(|line| test_line(&strip_ansi(line), regex.as_ref(), format))
+        .map(|line| test_line(&ParsedLine::new(line, format), part, regex.as_ref()))
         .collect();
     PatternTest { error, lines }
+}
+
+/// 试一个手动填写的前缀：每行拆成前缀和正文两段，前缀对不上的行只有正文一段。
+/// 正则写错时 `error` 里是原因，`lines` 为空。
+pub fn test_prefix(prefix: &str, lines: &[String]) -> PatternTest {
+    match LogFormat::manual(prefix) {
+        Ok(format) => test_pattern(LogPart::Body, "", lines, Some(&format)),
+        Err(error) => PatternTest {
+            error: Some(error.to_string()),
+            lines: Vec::new(),
+        },
+    }
 }
 
 fn segment(text: &str, kind: PatternSegmentKind, group: Option<&str>) -> PatternSegment {
@@ -443,33 +573,57 @@ fn segment(text: &str, kind: PatternSegmentKind, group: Option<&str>) -> Pattern
 /// 把 `cursor` 到 `end` 这一段作为一段文字放进去。
 fn push_until(
     segments: &mut Vec<PatternSegment>,
-    body: &str,
+    text: &str,
     cursor: &mut usize,
     end: usize,
     kind: PatternSegmentKind,
     group: Option<&str>,
 ) {
     if end > *cursor {
-        segments.push(segment(&body[*cursor..end], kind, group));
+        segments.push(segment(&text[*cursor..end], kind, group));
         *cursor = end;
     }
 }
 
-fn test_line(plain: &str, regex: Option<&Regex>, format: Option<&LogFormat>) -> PatternTestLine {
-    let body = format
-        .and_then(|format| format.body(plain))
-        .unwrap_or(plain);
-    let prefix = &plain[..plain.len() - body.len()];
+fn test_line(line: &ParsedLine, part: LogPart, regex: Option<&Regex>) -> PatternTestLine {
     let mut segments = Vec::new();
-    if !prefix.is_empty() {
-        segments.push(segment(prefix, PatternSegmentKind::Prefix, None));
-    }
-    let captures = regex.and_then(|regex| regex.captures(body).map(|captures| (regex, captures)));
-    let Some((regex, captures)) = captures else {
-        if !body.is_empty() {
-            segments.push(segment(body, PatternSegmentKind::Text, None));
+    let mut variables = None;
+    for (current, plain) in [
+        (LogPart::Prefix, PatternSegmentKind::Prefix),
+        (LogPart::Body, PatternSegmentKind::Text),
+    ] {
+        let Some(text) = line.part(current) else {
+            continue;
+        };
+        let matched = regex
+            .filter(|_| current == part)
+            .and_then(|regex| regex.captures(text).map(|captures| (regex, captures)));
+        if let Some((regex, captures)) = &matched {
+            variables = Some(named_groups(regex, captures));
         }
-        return PatternTestLine { segments, variables: None };
+        mark(
+            &mut segments,
+            text,
+            matched.as_ref().map(|(regex, captures)| (*regex, captures)),
+            plain,
+        );
+    }
+    PatternTestLine { segments, variables }
+}
+
+/// 把一段文字按匹配拆开放进去：没匹配的部分是 `plain`（前缀或正文），匹配的是 `Match`，
+/// 命名分组是 `Group`。
+fn mark(
+    segments: &mut Vec<PatternSegment>,
+    text: &str,
+    matched: Option<(&Regex, &regex::Captures<'_>)>,
+    plain: PatternSegmentKind,
+) {
+    let Some((regex, captures)) = matched else {
+        if !text.is_empty() {
+            segments.push(segment(text, plain, None));
+        }
+        return;
     };
     let whole = captures.get(0).expect("group 0 always exists");
     // 命名分组按出现位置排好，重叠（嵌套）的只取外层
@@ -481,22 +635,16 @@ fn test_line(plain: &str, regex: Option<&Regex>, format: Option<&LogFormat>) -> 
         .collect();
     groups.sort_by_key(|(start, end, _)| (*start, std::cmp::Reverse(*end)));
     let mut cursor = 0;
-    push_until(&mut segments, body, &mut cursor, whole.start(), PatternSegmentKind::Text, None);
+    push_until(segments, text, &mut cursor, whole.start(), plain, None);
     for (start, end, name) in groups {
         if start < cursor {
             continue;
         }
-        push_until(&mut segments, body, &mut cursor, start, PatternSegmentKind::Match, None);
-        push_until(&mut segments, body, &mut cursor, end, PatternSegmentKind::Group, Some(name));
+        push_until(segments, text, &mut cursor, start, PatternSegmentKind::Match, None);
+        push_until(segments, text, &mut cursor, end, PatternSegmentKind::Group, Some(name));
     }
-    push_until(&mut segments, body, &mut cursor, whole.end(), PatternSegmentKind::Match, None);
-    push_until(&mut segments, body, &mut cursor, body.len(), PatternSegmentKind::Text, None);
-    let variables = regex
-        .capture_names()
-        .flatten()
-        .filter_map(|name| Some((name.to_owned(), captures.name(name)?.as_str().to_owned())))
-        .collect();
-    PatternTestLine { segments, variables: Some(variables) }
+    push_until(segments, text, &mut cursor, whole.end(), PatternSegmentKind::Match, None);
+    push_until(segments, text, &mut cursor, text.len(), plain, None);
 }
 
 #[cfg(test)]
@@ -508,7 +656,8 @@ mod tests {
             event,
             players: Vec::new(),
             keyword: String::new(),
-            pattern: String::new(),
+            prefix_pattern: String::new(),
+            body_pattern: String::new(),
         }
     }
 
@@ -702,7 +851,7 @@ mod tests {
     fn custom_patterns_match_the_body_or_the_whole_line() {
         let paper = core("paper");
         let mut custom = matcher(AutomationEventKind::Custom);
-        custom.pattern = r"^(?<player>\w+) issued server command: /(?<cmd>\w+)".into();
+        custom.body_pattern = r"^(?<player>\w+) issued server command: /(?<cmd>\w+)".into();
         let custom = CompiledMatcher::new(&custom).unwrap();
         assert_eq!(
             custom.match_line(&ParsedLine::new(
@@ -723,7 +872,7 @@ mod tests {
         );
 
         let mut broken = matcher(AutomationEventKind::Custom);
-        broken.pattern = "(".into();
+        broken.body_pattern = "(".into();
         assert!(CompiledMatcher::new(&broken).is_none());
     }
 
@@ -755,7 +904,7 @@ mod tests {
             "[16:28:23 INFO]: <Steve> There are 9 of".to_owned(),
             "no prefix here".to_owned(),
         ];
-        let result = test_pattern(r"^There are (?<n>\d+) of", &lines, Some(&paper));
+        let result = test_pattern(LogPart::Body, r"^There are (?<n>\d+) of", &lines, Some(&paper));
         assert_eq!(result.error, None);
         let first = &result.lines[0];
         let parts: Vec<(&str, PatternSegmentKind, Option<&str>)> = first
@@ -779,15 +928,44 @@ mod tests {
         // 前缀对不上的行整行都是正文
         assert_eq!(result.lines[2].segments[0].kind, PatternSegmentKind::Text);
 
-        let broken = test_pattern("(?<=x)y", &lines, Some(&paper));
+        let broken = test_pattern(LogPart::Body, "(?<=x)y", &lines, Some(&paper));
         assert!(broken.error.is_some(), "Rust 正则不支持向后查找");
         assert!(broken.lines.iter().all(|line| line.variables.is_none()));
-        assert_eq!(test_pattern("  ", &lines, None).error, None);
+        assert_eq!(test_pattern(LogPart::Body, "  ", &lines, None).error, None);
+    }
+
+    #[test]
+    fn plugin_lines_split_their_source_into_the_prefix() {
+        let calibrated =
+            LogFormat::calibrate("[12:00:00 INFO]: There are 0 of a max of 20 players online")
+                .unwrap();
+        for format in [core("paper"), calibrated] {
+            let plugin = ParsedLine::new(
+                "[12:00:01 INFO] [Essentials]: Steve joined the game",
+                Some(&format),
+            );
+            assert_eq!(plugin.prefix.as_deref(), Some("[12:00:01 INFO] [Essentials]: "));
+            assert_eq!(plugin.body, "Steve joined the game");
+            // 插件输出的行不认内置事件
+            assert_eq!(plugin.event, None);
+
+            let own = ParsedLine::new("[12:00:02 INFO]: Steve joined the game", Some(&format));
+            assert_eq!(own.event.unwrap().kind, AutomationEventKind::PlayerJoin);
+
+            // 聊天里打的方括号不会被当成来源
+            let chat = ParsedLine::new(
+                "[12:00:03 INFO]: <Alex> [x]: Steve joined the game",
+                Some(&format),
+            );
+            assert_eq!(chat.prefix.as_deref(), Some("[12:00:03 INFO]: "));
+            assert_eq!(chat.event.unwrap().kind, AutomationEventKind::PlayerChat);
+        }
     }
 
     #[test]
     fn nested_groups_only_highlight_the_outer_one() {
         let result = test_pattern(
+            LogPart::Body,
             r"(?<who>(?<first>\w)\w*) joined",
             &["Steve joined the game".to_owned()],
             None,
