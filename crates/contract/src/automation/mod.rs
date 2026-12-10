@@ -274,6 +274,14 @@ impl AutomationAction {
         }
     }
 
+    /// 监听紧跟在发送命令后面：在命令发出前就开始监听，不会漏掉命令的即时回应。
+    /// 执行和编辑页的提示共用这一条。
+    pub fn listens_early(actions: &[Self], index: usize) -> bool {
+        matches!(actions.get(index), Some(Self::Listen { .. }))
+            && index > 0
+            && matches!(actions.get(index - 1), Some(Self::Command { .. }))
+    }
+
     /// 带分支的动作（监听、判断、循环）的两个分支，按编号顺序；其他动作为空。
     pub fn branches(&self) -> Option<[&[Self]; 2]> {
         match self {
@@ -506,6 +514,8 @@ pub struct AutomationTask {
     /// 自动触发已经执行的次数，和 `settings.max_runs` 比较；修改次数或重新启用时清零。
     pub run_count: u32,
     pub running: Option<RunningState>,
+    /// 单次任务的时间已经过了（不会再执行，启用前要先改时间）。
+    pub once_passed: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -578,19 +588,35 @@ pub struct ConditionTextError {
     pub message: RunMessage,
 }
 
-/// 编辑页里某一步的一个问题：哪一步、哪个输入项、什么问题（前端按 `automation.error_<code>` 翻译）。
-/// 规则只在后端（保存时的检查和编辑页的查询共用一份）。
+/// 编辑页查询任务内容的结果（规则都在后端，前端只显示）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ActionIssue {
-    pub action_id: String,
-    pub field: ActionField,
+pub struct DraftInspection {
+    /// 所有问题：任务本身的和每一步的，规则和保存时的检查是同一份。
+    pub issues: Vec<DraftIssue>,
+    /// 定时触发的下次执行时间（预览用）；不是定时、写法有误或单次时间已过时为空。
+    pub next_run_at: Option<DateTime<Utc>>,
+    /// 会在命令发出前就开始监听的监听步骤（紧跟在发送命令后面），编辑页提示用。
+    pub early_listens: Vec<String>,
+}
+
+/// 编辑页上的一个问题：哪一步（任务本身的问题为空）、哪个输入项、什么问题
+/// （前端按 `automation.error_<code>` 翻译）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DraftIssue {
+    pub action_id: Option<String>,
+    pub field: IssueField,
     pub message: RunMessage,
 }
 
-/// 出问题的输入项；`Step` 是整步的问题（放的位置、嵌套层数）。
+/// 出问题的输入项。前四个是任务本身的；`Step` 是整步的问题（放的位置、嵌套层数）；
+/// `Pattern` 是自定义规则，任务的触发方式和监听步骤都用。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum ActionField {
+pub enum IssueField {
+    Name,
+    Actions,
+    Schedule,
+    Settings,
     Step,
     Command,
     Title,
@@ -602,7 +628,6 @@ pub enum ActionField {
     Condition,
     Times,
     Variable,
-    Name,
     Value,
 }
 
@@ -942,6 +967,7 @@ mod tests {
             skipped_unseen: 0,
             run_count: 0,
             running: None,
+            once_passed: false,
         };
         let value = serde_json::to_value(&task).unwrap();
         assert_eq!(value["server_id"], "s1");

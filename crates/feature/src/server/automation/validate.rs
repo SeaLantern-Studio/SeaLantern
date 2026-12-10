@@ -1,11 +1,11 @@
-//! 检查任务内容。规则只在这里：编辑页通过 [`check_actions`] 查询每一步的问题来提示，
+//! 检查任务内容。规则只在这里：编辑页通过 [`check_draft`] 查询所有问题来提示，
 //! 保存时再用同一份规则把关（插件、旧界面、并发都可能绕过编辑页）。
 
 use chrono::{DateTime, Utc};
 use regex::Regex;
 use sealantern_contract::automation::{
-    ActionField, ActionIssue, AutomationAction, AutomationEventKind, AutomationSettings,
-    AutomationTaskDraft, AutomationTrigger, ConditionGroup, ConditionItem, EventMatcher,
+    AutomationAction, AutomationEventKind, AutomationSettings, AutomationTaskDraft,
+    AutomationTrigger, ConditionGroup, ConditionItem, DraftIssue, EventMatcher, IssueField,
     RunMessage,
 };
 
@@ -38,71 +38,108 @@ fn invalid(message: impl Into<String>) -> DraftProblem {
     DraftProblem::Invalid(message.into())
 }
 
-fn in_range(name: &str, value: u32, (min, max): (u32, u32)) -> Result<(), DraftProblem> {
-    if (min..=max).contains(&value) {
-        Ok(())
-    } else {
-        Err(invalid(format!("{name} must be within {min}..={max}, got {value}")))
-    }
-}
-
-/// 检查任务内容，并把需要强制的值改好（单次任务的总执行次数锁为 1）。
+/// 检查任务内容，并把需要强制的值改好（名字去掉首尾空格，单次任务的总执行次数锁为 1）。
+/// 规则和编辑页的查询（[`check_draft`]）是同一份。
 pub fn normalize_draft(
     draft: &mut AutomationTaskDraft,
     now: DateTime<Utc>,
 ) -> Result<(), DraftProblem> {
     draft.name = draft.name.trim().to_owned();
-    if draft.name.is_empty() {
-        return Err(invalid("name must not be empty"));
+    if let AutomationTrigger::Schedule { cron_expression } = &draft.trigger
+        && Schedule::parse(cron_expression).is_ok_and(|schedule| schedule.is_once())
+    {
+        draft.settings.max_runs = Some(1);
     }
-    if draft.name.chars().count() > NAME_MAX_CHARS {
-        return Err(invalid("name is too long"));
+    let Some(issue) = check_draft(draft, now).into_iter().next() else {
+        return Ok(());
+    };
+    if issue.message.code == "once_passed" {
+        return Err(DraftProblem::OncePassed);
+    }
+    Err(invalid(format!(
+        "{}: {:?} {}",
+        issue.action_id.as_deref().unwrap_or("task"),
+        issue.field,
+        issue.message.code
+    )))
+}
+
+fn task_issue(field: IssueField, message: RunMessage) -> DraftIssue {
+    DraftIssue { action_id: None, field, message }
+}
+
+fn out_of_range(setting: &str, (min, max): (u32, u32)) -> RunMessage {
+    RunMessage::new("setting_out_of_range")
+        .with("setting", setting)
+        .with("min", min)
+        .with("max", max)
+}
+
+/// 检查整个任务，收集所有问题（不在第一个问题就停）：任务本身的在前，每一步的在后。
+/// 编辑页查询和保存时的检查共用这一份规则。
+pub fn check_draft(draft: &AutomationTaskDraft, now: DateTime<Utc>) -> Vec<DraftIssue> {
+    let mut issues = Vec::new();
+    let name = draft.name.trim();
+    if name.is_empty() {
+        issues.push(task_issue(IssueField::Name, RunMessage::new("name_required")));
+    } else if name.chars().count() > NAME_MAX_CHARS {
+        issues.push(task_issue(
+            IssueField::Name,
+            RunMessage::new("name_too_long").with("max", NAME_MAX_CHARS),
+        ));
     }
     if draft.actions.is_empty() {
-        return Err(invalid("actions must not be empty"));
+        issues.push(task_issue(IssueField::Actions, RunMessage::new("actions_required")));
     }
 
-    let settings = &mut draft.settings;
-    in_range("queue_limit", settings.queue_limit, QUEUE_LIMIT)?;
-    in_range("rate_limit_per_minute", settings.rate_limit_per_minute, RATE_LIMIT)?;
-    in_range("catch_up_limit", settings.catch_up_limit, CATCH_UP_LIMIT)?;
-    in_range("max_depth", settings.max_depth, MAX_DEPTH)?;
-    in_range("listen_max_seconds", settings.listen_max_seconds, LISTEN_MAX_SECONDS)?;
+    let settings = &draft.settings;
+    let mut ranges = vec![
+        ("queue_limit", settings.queue_limit, QUEUE_LIMIT),
+        ("rate_limit_per_minute", settings.rate_limit_per_minute, RATE_LIMIT),
+        ("catch_up_limit", settings.catch_up_limit, CATCH_UP_LIMIT),
+        ("max_depth", settings.max_depth, MAX_DEPTH),
+        ("listen_max_seconds", settings.listen_max_seconds, LISTEN_MAX_SECONDS),
+    ];
     if let Some(keep) = settings.keep_runs {
-        in_range("keep_runs", keep, KEEP_RUNS)?;
+        ranges.push(("keep_runs", keep, KEEP_RUNS));
     }
     if let Some(max) = settings.max_runs {
-        in_range("max_runs", max, MAX_RUNS)?;
+        ranges.push(("max_runs", max, MAX_RUNS));
+    }
+    for (setting, value, (min, max)) in ranges {
+        if !(min..=max).contains(&value) {
+            issues.push(task_issue(IssueField::Settings, out_of_range(setting, (min, max))));
+        }
     }
 
     match &draft.trigger {
-        AutomationTrigger::Schedule { cron_expression } => {
-            let schedule =
-                Schedule::parse(cron_expression).map_err(|error| invalid(error.to_string()))?;
-            if schedule.is_once() {
-                settings.max_runs = Some(1);
-                if draft.enabled && schedule.next_after(now).is_none() {
-                    return Err(DraftProblem::OncePassed);
+        AutomationTrigger::Schedule { cron_expression } if cron_expression.trim().is_empty() => {
+            issues.push(task_issue(IssueField::Schedule, RunMessage::new("schedule_required")));
+        }
+        AutomationTrigger::Schedule { cron_expression } => match Schedule::parse(cron_expression) {
+            Err(error) => issues.push(task_issue(
+                IssueField::Schedule,
+                RunMessage::new("schedule_invalid").with("detail", error),
+            )),
+            Ok(schedule) => {
+                if schedule.is_once() && draft.enabled && schedule.next_after(now).is_none() {
+                    issues.push(task_issue(IssueField::Schedule, RunMessage::new("once_passed")));
                 }
             }
+        },
+        AutomationTrigger::Event(matcher) => {
+            if let Some(message) = matcher_problem(matcher) {
+                issues.push(task_issue(IssueField::Pattern, message));
+            }
         }
-        AutomationTrigger::Event(matcher) => validate_matcher(matcher)?,
     }
 
-    match check_actions(&draft.actions, &draft.settings).first() {
-        Some(issue) => Err(invalid(format!(
-            "action {}: {:?} {}",
-            issue.action_id, issue.field, issue.message.code
-        ))),
-        None => Ok(()),
-    }
+    issues.extend(check_actions(&draft.actions, settings));
+    issues
 }
 
-/// 检查每一步，收集所有问题（不在第一个问题就停）。编辑页查询和保存时的检查共用这一份规则。
-pub fn check_actions(
-    actions: &[AutomationAction],
-    settings: &AutomationSettings,
-) -> Vec<ActionIssue> {
+/// 检查每一步，收集所有问题。
+fn check_actions(actions: &[AutomationAction], settings: &AutomationSettings) -> Vec<DraftIssue> {
     let limits = Limits {
         max_depth: settings.max_depth,
         listen_max_seconds: settings.listen_max_seconds,
@@ -140,13 +177,6 @@ impl<'a> Place<'a> {
     }
 }
 
-fn validate_matcher(matcher: &EventMatcher) -> Result<(), DraftProblem> {
-    match matcher_problem(matcher) {
-        Some(message) => Err(invalid(format!("bad matcher: {}", message.code))),
-        None => Ok(()),
-    }
-}
-
 fn matcher_problem(matcher: &EventMatcher) -> Option<RunMessage> {
     if matcher.event != AutomationEventKind::Custom {
         return None;
@@ -162,19 +192,19 @@ fn matcher_problem(matcher: &EventMatcher) -> Option<RunMessage> {
 /// 一步的问题收集器。
 struct Issues<'a> {
     action_id: &'a str,
-    list: &'a mut Vec<ActionIssue>,
+    list: &'a mut Vec<DraftIssue>,
 }
 
 impl Issues<'_> {
-    fn push(&mut self, field: ActionField, message: RunMessage) {
-        self.list.push(ActionIssue {
-            action_id: self.action_id.to_owned(),
+    fn push(&mut self, field: IssueField, message: RunMessage) {
+        self.list.push(DraftIssue {
+            action_id: Some(self.action_id.to_owned()),
             field,
             message,
         });
     }
 
-    fn range(&mut self, field: ActionField, value: u32, (min, max): (u32, u32)) {
+    fn range(&mut self, field: IssueField, value: u32, (min, max): (u32, u32)) {
         if !(min..=max).contains(&value) {
             self.push(
                 field,
@@ -186,7 +216,7 @@ impl Issues<'_> {
     }
 
     /// 文字里的表达式写法；有错只记第一个。
-    fn texts<'t>(&mut self, field: ActionField, texts: impl IntoIterator<Item = &'t str>) {
+    fn texts<'t>(&mut self, field: IssueField, texts: impl IntoIterator<Item = &'t str>) {
         for text in texts {
             if let Err(error) = expr::check_syntax(text) {
                 self.push(
@@ -214,14 +244,14 @@ impl Issues<'_> {
         let (mut empty, mut sides) = (false, Vec::new());
         walk(group, &mut empty, &mut sides);
         if empty {
-            self.push(ActionField::Condition, RunMessage::new("condition_required"));
+            self.push(IssueField::Condition, RunMessage::new("condition_required"));
             return;
         }
-        self.texts(ActionField::Condition, sides);
+        self.texts(IssueField::Condition, sides);
     }
 
     /// 设置变量、循环变量的名字：合法，且不能是外面循环的变量（循环变量不能改）。
-    fn variable_name(&mut self, field: ActionField, name: &str, place: &Place) {
+    fn variable_name(&mut self, field: IssueField, name: &str, place: &Place) {
         let code = if name.trim().is_empty() {
             "variable_required"
         } else if !expr::is_identifier(name) {
@@ -237,7 +267,7 @@ impl Issues<'_> {
     /// 带分支的动作：超过最大嵌套层数时记一个问题。
     fn nesting(&mut self, place: &Place, limits: &Limits) {
         if place.depth + 1 > limits.max_depth {
-            self.push(ActionField::Step, RunMessage::new("nesting").with("max", limits.max_depth));
+            self.push(IssueField::Step, RunMessage::new("nesting").with("max", limits.max_depth));
         }
     }
 }
@@ -246,45 +276,45 @@ fn collect_issues<'a>(
     actions: &'a [AutomationAction],
     place: &Place<'a>,
     limits: &Limits,
-    list: &mut Vec<ActionIssue>,
+    list: &mut Vec<DraftIssue>,
 ) {
     for action in actions {
         let mut issues = Issues { action_id: action.id(), list: &mut *list };
         if action.id().trim().is_empty() {
-            issues.push(ActionField::Step, RunMessage::new("action_id"));
+            issues.push(IssueField::Step, RunMessage::new("action_id"));
         }
         match action {
             AutomationAction::Command { text, .. } => {
                 if text.trim().is_empty() {
-                    issues.push(ActionField::Command, RunMessage::new("command"));
+                    issues.push(IssueField::Command, RunMessage::new("command"));
                 } else {
-                    issues.texts(ActionField::Command, [text.as_str()]);
+                    issues.texts(IssueField::Command, [text.as_str()]);
                 }
             }
             AutomationAction::Wait { seconds, .. } => {
-                issues.range(ActionField::Seconds, *seconds, WAIT_SECONDS);
+                issues.range(IssueField::Seconds, *seconds, WAIT_SECONDS);
             }
             AutomationAction::Start { timeout_seconds, .. }
             | AutomationAction::Restart { timeout_seconds, .. } => {
-                issues.range(ActionField::Timeout, *timeout_seconds, START_TIMEOUT_SECONDS);
+                issues.range(IssueField::Timeout, *timeout_seconds, START_TIMEOUT_SECONDS);
             }
             AutomationAction::Stop { force_after_seconds, .. } => {
                 if let Some(seconds) = force_after_seconds {
-                    issues.range(ActionField::Timeout, *seconds, FORCE_AFTER_SECONDS);
+                    issues.range(IssueField::Timeout, *seconds, FORCE_AFTER_SECONDS);
                 }
             }
             AutomationAction::Backup { contents, .. } => {
                 if contents.is_empty() {
-                    issues.push(ActionField::Contents, RunMessage::new("backup_contents"));
+                    issues.push(IssueField::Contents, RunMessage::new("backup_contents"));
                 }
             }
             AutomationAction::Notify { title, message, .. } => {
                 if title.trim().is_empty() {
-                    issues.push(ActionField::Title, RunMessage::new("title"));
+                    issues.push(IssueField::Title, RunMessage::new("title"));
                 } else {
-                    issues.texts(ActionField::Title, [title.as_str()]);
+                    issues.texts(IssueField::Title, [title.as_str()]);
                 }
-                issues.texts(ActionField::Message, [message.as_str()]);
+                issues.texts(IssueField::Message, [message.as_str()]);
             }
             AutomationAction::Listen {
                 matcher,
@@ -295,11 +325,11 @@ fn collect_issues<'a>(
             } => {
                 issues.nesting(place, limits);
                 if let Some(message) = matcher_problem(matcher) {
-                    issues.push(ActionField::Pattern, message);
+                    issues.push(IssueField::Pattern, message);
                 }
                 if *timeout_seconds == 0 || *timeout_seconds > limits.listen_max_seconds {
                     issues.push(
-                        ActionField::Timeout,
+                        IssueField::Timeout,
                         RunMessage::new("listen_timeout").with("n", limits.listen_max_seconds),
                     );
                 }
@@ -324,25 +354,25 @@ fn collect_issues<'a>(
             } => {
                 issues.nesting(place, limits);
                 if times.trim().is_empty() {
-                    issues.push(ActionField::Times, RunMessage::new("loop_times_required"));
+                    issues.push(IssueField::Times, RunMessage::new("loop_times_required"));
                 } else if times.contains('{') {
                     // 带变量、表达式的只能执行时检查范围
-                    issues.texts(ActionField::Times, [times.as_str()]);
+                    issues.texts(IssueField::Times, [times.as_str()]);
                 } else if !expr::parse_number(times).is_some_and(|number| {
                     number.fract().is_zero()
                         && number >= 1.into()
                         && number <= LOOP_MAX_ROUNDS.into()
                 }) {
                     issues.push(
-                        ActionField::Times,
+                        IssueField::Times,
                         RunMessage::new("loop_times").with("max", LOOP_MAX_ROUNDS),
                     );
                 }
-                issues.variable_name(ActionField::Variable, variable, place);
+                issues.variable_name(IssueField::Variable, variable, place);
                 match exit {
                     Some(exit) => issues.conditions(&exit.condition),
                     None if !on_exit_unmet.is_empty() => {
-                        issues.push(ActionField::Step, RunMessage::new("exit_branch_without_exit"));
+                        issues.push(IssueField::Step, RunMessage::new("exit_branch_without_exit"));
                     }
                     None => {}
                 }
@@ -352,12 +382,12 @@ fn collect_issues<'a>(
                 collect_issues(on_exit_unmet, &inner, limits, list);
             }
             AutomationAction::SetVariable { name, value, .. } => {
-                issues.variable_name(ActionField::Name, name, place);
-                issues.texts(ActionField::Value, [value.as_str()]);
+                issues.variable_name(IssueField::Name, name, place);
+                issues.texts(IssueField::Value, [value.as_str()]);
             }
             AutomationAction::Break { .. } | AutomationAction::Continue { .. } => {
                 if place.loops.is_empty() {
-                    issues.push(ActionField::Step, RunMessage::new("break_outside_loop"));
+                    issues.push(IssueField::Step, RunMessage::new("break_outside_loop"));
                 }
             }
             AutomationAction::RecordStart { .. }
@@ -607,7 +637,14 @@ mod tests {
         ];
         let found: Vec<_> = check_actions(&actions, &AutomationSettings::default())
             .into_iter()
-            .map(|issue| (issue.action_id, issue.field, issue.message.code, issue.message.params))
+            .map(|issue| {
+                (
+                    issue.action_id.unwrap_or_default(),
+                    issue.field,
+                    issue.message.code,
+                    issue.message.params,
+                )
+            })
             .collect();
         let expression = |text: &str| {
             std::collections::BTreeMap::from([("expression".to_owned(), text.to_owned())])
@@ -615,24 +652,24 @@ mod tests {
         assert_eq!(
             found,
             vec![
-                ("c".into(), ActionField::Command, "command".into(), Default::default()),
-                ("n".into(), ActionField::Title, "expression".into(), expression("{= 1 +}")),
-                ("n".into(), ActionField::Message, "expression".into(), expression("{= 2 *}")),
+                ("c".into(), IssueField::Command, "command".into(), Default::default()),
+                ("n".into(), IssueField::Title, "expression".into(), expression("{= 1 +}")),
+                ("n".into(), IssueField::Message, "expression".into(), expression("{= 2 *}")),
                 (
                     "loop-2i".into(),
-                    ActionField::Times,
+                    IssueField::Times,
                     "loop_times".into(),
                     std::collections::BTreeMap::from([("max".to_owned(), "200".to_owned())])
                 ),
                 (
                     "loop-2i".into(),
-                    ActionField::Variable,
+                    IssueField::Variable,
                     "variable_name".into(),
                     Default::default()
                 ),
                 (
                     "outside".into(),
-                    ActionField::Step,
+                    IssueField::Step,
                     "break_outside_loop".into(),
                     Default::default()
                 ),
@@ -662,8 +699,43 @@ mod tests {
         };
         assert_eq!(
             codes(with_group(vec![])),
-            vec![(ActionField::Condition, "condition_required".to_owned())]
+            vec![(IssueField::Condition, "condition_required".to_owned())]
         );
         assert!(codes(with_group(condition().items)).is_empty());
+    }
+
+    #[test]
+    fn task_level_problems_come_first_and_name_no_step() {
+        let mut task =
+            draft(AutomationTrigger::Schedule { cron_expression: "not a schedule".into() }, vec![]);
+        task.name = "   ".into();
+        task.settings.queue_limit = 0;
+        let found: Vec<_> = check_draft(&task, Utc::now())
+            .into_iter()
+            .map(|issue| (issue.action_id, issue.field, issue.message.code))
+            .collect();
+        assert_eq!(
+            found,
+            vec![
+                (None, IssueField::Name, "name_required".to_owned()),
+                (None, IssueField::Actions, "actions_required".to_owned()),
+                (None, IssueField::Settings, "setting_out_of_range".to_owned()),
+                (None, IssueField::Schedule, "schedule_invalid".to_owned()),
+            ]
+        );
+
+        // 自定义规则的触发方式：空的规则
+        let matcher = EventMatcher {
+            event: AutomationEventKind::Custom,
+            players: vec![],
+            keyword: String::new(),
+            pattern: " ".into(),
+        };
+        let task = draft(AutomationTrigger::Event(matcher), vec![command("say")]);
+        let found: Vec<_> = check_draft(&task, Utc::now())
+            .into_iter()
+            .map(|issue| (issue.action_id, issue.field, issue.message.code))
+            .collect();
+        assert_eq!(found, vec![(None, IssueField::Pattern, "pattern".to_owned())]);
     }
 }

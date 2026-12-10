@@ -15,4 +15,4 @@ pub use event::{CompiledMatcher, DetectedEvent, EventVariables, LogFormat, Parse
 pub use missed::MissedTimes;
 pub use schedule::{INTERVAL_MAX_MINUTES, InvalidSchedule, Schedule};
 pub use store::TaskCounters;
-pub use validate::{DraftProblem, check_actions, normalize_draft};
+pub use validate::{DraftProblem, check_draft, normalize_draft};

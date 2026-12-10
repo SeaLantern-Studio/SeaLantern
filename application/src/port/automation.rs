@@ -4,10 +4,9 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use sealantern_contract::AutomationServiceError;
 use sealantern_contract::automation::{
-    ActionIssue, AutomationAction, AutomationChanged, AutomationLogFormat, AutomationNotice,
-    AutomationPlannedRun, AutomationRun, AutomationRunPage, AutomationSettings, AutomationTask,
-    AutomationTaskDraft, ConditionGroup, ConditionTextParse, PatternTest, RunNowOutcome,
-    SkippedTrigger, SkippedTriggerPage,
+    AutomationChanged, AutomationLogFormat, AutomationNotice, AutomationPlannedRun, AutomationRun,
+    AutomationRunPage, AutomationTask, AutomationTaskDraft, ConditionGroup, ConditionTextParse,
+    DraftInspection, PatternTest, RunNowOutcome, SkippedTrigger, SkippedTriggerPage,
 };
 use tokio::sync::broadcast;
 
@@ -139,12 +138,9 @@ pub trait AutomationService: Send + Sync {
         lines: Vec<String>,
     ) -> Result<PatternTest, AutomationServiceError>;
 
-    /// 检查每一步，列出所有问题（编辑页提示用；保存时用同一份规则把关）。
-    fn check_actions(
-        &self,
-        actions: &[AutomationAction],
-        settings: &AutomationSettings,
-    ) -> Vec<ActionIssue>;
+    /// 编辑页查询任务内容：所有问题（保存时用同一份规则把关）、下次执行时间预览、
+    /// 会提前开始监听的监听步骤。
+    fn inspect_draft(&self, draft: &AutomationTaskDraft) -> DraftInspection;
 
     /// 条件树写成表达式并排好格式（条件编辑弹窗切到“表达式”时用）。
     fn format_condition(&self, condition: &ConditionGroup) -> String;

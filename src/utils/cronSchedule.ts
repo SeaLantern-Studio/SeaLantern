@@ -47,7 +47,6 @@ function cronInterval(minutes: number): boolean {
 }
 
 const DAY_NAMES = ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"] as const;
-const MINUTES_PER_DAY = 1440;
 
 export function defaultScheduleForm(): ScheduleForm {
   return {
@@ -81,14 +80,6 @@ function parseDate(key: string): { year: number; month: number; day: number } | 
   return { year, month, day };
 }
 
-/** 单次执行的时刻（本机时间），表单不完整时为 null。 */
-export function onceAt(form: ScheduleForm): Date | null {
-  const date = parseDate(form.date);
-  const time = parseTime(form.time);
-  if (!date || time === null) return null;
-  return new Date(date.year, date.month - 1, date.day, Math.floor(time / 60), time % 60);
-}
-
 function parseTime(time: string): number | null {
   const match = /^(\d{1,2}):(\d{2})$/.exec(time.trim());
   if (!match) return null;
@@ -107,7 +98,7 @@ function formatTime(totalMinutes: number): string {
 /** 表单校验：返回第一个问题对应的键，没有问题时返回 null。 */
 export function validateSchedule(
   form: ScheduleForm,
-): "date" | "time" | "weekdays" | "expression" | "interval" | "minute" | null {
+): "date" | "time" | "weekdays" | "interval" | "minute" | null {
   switch (form.kind) {
     case "interval":
       return Number.isInteger(form.intervalMinutes) &&
@@ -127,10 +118,8 @@ export function validateSchedule(
     case "weekly":
       if (parseTime(form.time) === null) return "time";
       return form.weekdays.length === 0 ? "weekdays" : null;
-    case "custom": {
-      const count = form.expression.trim().split(/\s+/).filter(Boolean).length;
-      return count === 5 || count === 6 ? null : "expression";
-    }
+    // 自定义表达式由后端检查（编辑页查询任务内容时一起返回）
+    case "custom":
     default:
       return null;
   }
@@ -253,43 +242,4 @@ function parseOnce(fields: string[]): ScheduleForm | null {
     time: formatTime(hour * 60 + minute),
   };
   return parseDate(date) ? parsed : null;
-}
-
-function matchesLocal(form: ScheduleForm, date: Date): boolean {
-  const minutes = date.getHours() * 60 + date.getMinutes();
-  switch (form.kind) {
-    case "interval":
-      // 每天从 0:00 起算；N 整除 60 时等同于 cron 的 *\/N
-      return minutes % form.intervalMinutes === 0;
-    case "hourly":
-      return date.getMinutes() === form.minute;
-    case "daily":
-      return minutes === parseTime(form.time);
-    case "weekly":
-      return minutes === parseTime(form.time) && form.weekdays.includes(date.getDay());
-    case "once":
-      return date.getTime() === onceAt(form)?.getTime();
-    case "custom":
-      return false;
-  }
-}
-
-/**
- * 预估快捷模式的下一次执行时间（本机时间），供编辑弹窗预览。
- *
- * 自定义表达式不在前端解析，返回 null；保存后以后端的 `next_run_at` 为准。
- */
-export function previewNextRun(form: ScheduleForm, now = new Date()): Date | null {
-  if (form.kind === "custom" || validateSchedule(form) !== null) return null;
-  if (form.kind === "once") {
-    const at = onceAt(form);
-    return at && at > now ? at : null;
-  }
-  const candidate = new Date(now);
-  candidate.setSeconds(0, 0);
-  for (let step = 0; step < 8 * MINUTES_PER_DAY; step += 1) {
-    candidate.setMinutes(candidate.getMinutes() + 1);
-    if (matchesLocal(form, candidate)) return new Date(candidate);
-  }
-  return null;
 }
