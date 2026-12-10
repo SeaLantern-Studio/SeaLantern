@@ -8,8 +8,9 @@ use serde::Deserialize;
 
 use sealantern_application::port::{AutomationService, DequeueTarget};
 use sealantern_contract::automation::{
-    AutomationLogFormat, AutomationPlannedRun, AutomationRun, AutomationRunPage, AutomationTask,
-    AutomationTaskDraft, PatternTest, RunNowOutcome, SkippedTrigger, SkippedTriggerPage,
+    ActionIssue, AutomationAction, AutomationLogFormat, AutomationPlannedRun, AutomationRun,
+    AutomationRunPage, AutomationSettings, AutomationTask, AutomationTaskDraft, ConditionGroup,
+    ConditionTextParse, PatternTest, RunNowOutcome, SkippedTrigger, SkippedTriggerPage,
 };
 
 use super::super::error::HttpError;
@@ -227,6 +228,53 @@ pub async fn automation_log_format(
     Path(server_id): Path<String>,
 ) -> Result<Json<AutomationLogFormat>> {
     Ok(Json(state.automation().log_format(&server_id).await?))
+}
+
+/// 检查步骤请求体。
+#[derive(Debug, Deserialize)]
+pub struct ActionCheckRequest {
+    pub actions: Vec<AutomationAction>,
+    pub settings: AutomationSettings,
+}
+
+/// `POST /api/automation-action-check`：检查每一步，列出所有问题（编辑页提示用）。
+pub async fn check_automation_actions(
+    State(state): State<AppState>,
+    Json(request): Json<ActionCheckRequest>,
+) -> Json<Vec<ActionIssue>> {
+    Json(
+        state
+            .automation()
+            .check_actions(&request.actions, &request.settings),
+    )
+}
+
+/// 格式化条件请求体。
+#[derive(Debug, Deserialize)]
+pub struct ConditionFormatRequest {
+    pub condition: ConditionGroup,
+}
+
+/// `POST /api/automation-condition-format`：条件树写成表达式并排好格式。
+pub async fn format_automation_condition(
+    State(state): State<AppState>,
+    Json(request): Json<ConditionFormatRequest>,
+) -> Json<String> {
+    Json(state.automation().format_condition(&request.condition))
+}
+
+/// 解析条件请求体。
+#[derive(Debug, Deserialize)]
+pub struct ConditionParseRequest {
+    pub text: String,
+}
+
+/// `POST /api/automation-condition-parse`：表达式解析成条件树，写错时给出位置。
+pub async fn parse_automation_condition(
+    State(state): State<AppState>,
+    Json(request): Json<ConditionParseRequest>,
+) -> Json<ConditionTextParse> {
+    Json(state.automation().parse_condition(&request.text))
 }
 
 #[derive(Debug, Deserialize)]

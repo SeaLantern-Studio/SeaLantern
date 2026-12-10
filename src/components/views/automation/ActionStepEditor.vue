@@ -1,12 +1,19 @@
 <script setup lang="ts">
 /** 选中步骤的参数编辑（编辑页右栏）。 */
 import { computed, nextTick, ref } from "vue";
-import { ArrowDown, ArrowUp, Trash2 } from "lucide-vue-next";
+import { ArrowDown, ArrowUp, Pencil, Trash2 } from "lucide-vue-next";
 import { i18n } from "@language";
-import type { BackupContent } from "@api/automation";
+import type { BackupContent, ConditionGroup } from "@api/automation";
 import EventMatcherFields from "./EventMatcherFields.vue";
-import { ACTION_ICONS, actionKindLabel } from "./automationText";
-import { listensEarly, type ActionLocation } from "./actionTree";
+import ConditionEditorDialog from "./ConditionEditorDialog.vue";
+import { ACTION_ICONS, actionKindLabel, describeConditions } from "./automationText";
+import {
+  emptyConditionGroup,
+  flatten,
+  listensEarly,
+  type ActionLocation,
+  type StepErrors,
+} from "./actionTree";
 
 /** 变量在命令里的写法，例如 {player}。 */
 const varToken = (name: string) => `{${name}}`;
@@ -18,7 +25,7 @@ const props = defineProps<{
   /** 这一步可以使用的变量。 */
   variables: string[];
   listenMaxSeconds: number;
-  errors: Partial<Record<"command" | "pattern" | "timeout" | "title", string>>;
+  errors: StepErrors;
 }>();
 
 const emit = defineEmits<{ remove: []; move: [delta: -1 | 1] }>();
@@ -26,6 +33,11 @@ const emit = defineEmits<{ remove: []; move: [delta: -1 | 1] }>();
 const action = computed(() => props.location.action);
 
 const stepText = computed(() => i18n.t("automation.step_n", { n: props.number }));
+
+/** 这一步有可以写变量的输入框。 */
+const usesVariables = computed(() =>
+  ["notify", "if", "loop", "set_variable"].includes(action.value.kind),
+);
 
 const BACKUP_CONTENTS: BackupContent[] = ["world", "config", "plugins", "core", "logs"];
 
@@ -67,6 +79,52 @@ const backupRunningOptions = computed(() => [
   { value: "fail", label: i18n.t("automation.backup_running_fail") },
   { value: "stop_and_resume", label: i18n.t("automation.backup_running_stop") },
 ]);
+
+const exitCheckOptions = computed(() => [
+  { value: "before_round", label: i18n.t("automation.exit_before_round") },
+  { value: "after_round", label: i18n.t("automation.exit_after_round") },
+]);
+
+/** 打开或关掉循环的退出条件；关掉时“跑满仍未满足退出条件”分支一起清空。 */
+function toggleExit(on: boolean) {
+  if (action.value.kind !== "loop") return;
+  if (on) {
+    action.value.exit = { check: "before_round", condition: emptyConditionGroup() };
+  } else {
+    action.value.exit = null;
+    action.value.on_exit_unmet = [];
+  }
+}
+
+/** 正在用弹窗编辑的条件：判断的条件，或循环的退出条件。 */
+const editingCondition = ref(false);
+
+const editedGroup = computed<ConditionGroup | null>(() => {
+  const current = action.value;
+  if (current.kind === "if") return current.condition;
+  if (current.kind === "loop") return current.exit?.condition ?? null;
+  return null;
+});
+
+/** 弹窗里能用的变量：循环的退出条件还能用这个循环自己的轮次变量。 */
+const conditionVariables = computed(() => {
+  const current = action.value;
+  const own = current.kind === "loop" ? current.variable.trim() : "";
+  return own && !props.variables.includes(own) ? [...props.variables, own] : props.variables;
+});
+
+function applyCondition(group: ConditionGroup) {
+  const current = action.value;
+  if (current.kind === "if") current.condition = group;
+  else if (current.kind === "loop" && current.exit) current.exit.condition = group;
+}
+
+/** 循环里没有“等待”时，所有轮次会一口气跑完。 */
+const loopWithoutWait = computed(
+  () =>
+    action.value.kind === "loop" &&
+    !flatten(action.value.body).some((inner) => inner.kind === "wait"),
+);
 
 function numberInput(value: string, min: number, max: number): number {
   const parsed = Math.round(Number(value));
@@ -123,7 +181,18 @@ function numberInput(value: string, min: number, max: number): number {
       </div>
     </header>
 
+    <p v-if="errors.step" class="auto-error auto-step-editor-error">{{ errors.step }}</p>
     <div class="auto-form auto-form-compact">
+      <!-- 能用的变量（发送命令另有可点击插入的一行） -->
+      <div v-if="variables.length > 0 && usesVariables" class="auto-field">
+        <span class="auto-field-label is-centered">{{ i18n.t("automation.field_variables") }}</span>
+        <div class="auto-field-control auto-inline auto-wrap">
+          <code v-for="name in variables" :key="name" class="auto-var-chip">{{
+            varToken(name)
+          }}</code>
+        </div>
+      </div>
+
       <!-- 发送命令 -->
       <template v-if="action.kind === 'command'">
         <div class="auto-field">
@@ -142,6 +211,7 @@ function numberInput(value: string, min: number, max: number): number {
             />
             <p v-if="errors.command" class="auto-error">{{ errors.command }}</p>
             <p class="auto-hint">{{ i18n.t("automation.command_hint") }}</p>
+            <p class="auto-hint">{{ i18n.t("automation.expression_hint") }}</p>
             <div v-if="variables.length > 0" class="auto-inline auto-wrap">
               <span class="auto-hint">{{ i18n.t("automation.insert_variable") }}</span>
               <button
@@ -177,11 +247,13 @@ function numberInput(value: string, min: number, max: number): number {
             type="number"
             :min="1"
             class="auto-input-number"
+            :invalid="!!errors.seconds"
             @update:model-value="
               (v: string) => action.kind === 'wait' && (action.seconds = numberInput(v, 1, 86400))
             "
           />
           <span>{{ i18n.t("automation.unit_seconds") }}</span>
+          <p v-if="errors.seconds" class="auto-error">{{ errors.seconds }}</p>
         </div>
       </div>
 
@@ -210,6 +282,7 @@ function numberInput(value: string, min: number, max: number): number {
               "
             />
             <span>{{ i18n.t("automation.unit_seconds") }}</span>
+            <p v-if="errors.timeout" class="auto-error">{{ errors.timeout }}</p>
           </div>
         </div>
         <div v-if="action.kind === 'start'" class="auto-field">
@@ -250,6 +323,7 @@ function numberInput(value: string, min: number, max: number): number {
               />
               <span>{{ i18n.t("automation.force_suffix") }}</span>
             </template>
+            <p v-if="errors.timeout" class="auto-error">{{ errors.timeout }}</p>
           </div>
         </div>
         <div class="auto-field">
@@ -280,6 +354,7 @@ function numberInput(value: string, min: number, max: number): number {
             >
               {{ i18n.t(`automation.backup_${item}`) }}
             </button>
+            <p v-if="errors.contents" class="auto-error">{{ errors.contents }}</p>
           </div>
         </div>
         <div class="auto-field">
@@ -309,7 +384,8 @@ function numberInput(value: string, min: number, max: number): number {
         <div class="auto-field">
           <span class="auto-field-label">{{ i18n.t("automation.field_notify_message") }}</span>
           <div class="auto-field-control">
-            <cmz-input v-model="action.message" multiline :rows="2" />
+            <cmz-input v-model="action.message" multiline :rows="2" :invalid="!!errors.message" />
+            <p v-if="errors.message" class="auto-error">{{ errors.message }}</p>
           </div>
         </div>
       </template>
@@ -342,6 +418,110 @@ function numberInput(value: string, min: number, max: number): number {
         <EventMatcherFields :matcher="action.matcher" :errors="{ pattern: errors.pattern }" />
       </template>
 
+      <!-- 判断 -->
+      <div v-else-if="action.kind === 'if'" class="auto-field">
+        <span class="auto-field-label">{{ i18n.t("automation.field_condition") }}</span>
+        <div class="auto-field-control">
+          <div class="auto-inline">
+            <div class="auto-cond-summary auto-mono" :class="{ 'is-invalid': !!errors.condition }">
+              {{ describeConditions(action.condition) }}
+            </div>
+            <cmz-button variant="outline" size="sm" @click="editingCondition = true">
+              <Pencil :size="14" />
+              {{ i18n.t("automation.condition_edit") }}
+            </cmz-button>
+          </div>
+          <p v-if="errors.condition" class="auto-error">{{ errors.condition }}</p>
+          <p class="auto-hint">{{ i18n.t("automation.if_hint") }}</p>
+        </div>
+      </div>
+
+      <!-- 循环 -->
+      <template v-else-if="action.kind === 'loop'">
+        <div class="auto-field">
+          <span class="auto-field-label">
+            {{ i18n.t("automation.field_loop_times") }}<span class="auto-required">*</span>
+          </span>
+          <div class="auto-field-control">
+            <cmz-input v-model="action.times" class="auto-mono" :invalid="!!errors.times" />
+            <p v-if="errors.times" class="auto-error">{{ errors.times }}</p>
+            <p class="auto-hint">{{ i18n.t("automation.loop_times_hint") }}</p>
+            <p v-if="loopWithoutWait" class="auto-hint">
+              {{ i18n.t("automation.loop_no_wait_hint") }}
+            </p>
+          </div>
+        </div>
+        <div class="auto-field">
+          <span class="auto-field-label">{{ i18n.t("automation.field_loop_variable") }}</span>
+          <div class="auto-field-control">
+            <cmz-input v-model="action.variable" class="auto-mono" :invalid="!!errors.variable" />
+            <p v-if="errors.variable" class="auto-error">{{ errors.variable }}</p>
+            <p class="auto-hint">
+              {{ i18n.t("automation.loop_variable_hint", { name: varToken(action.variable) }) }}
+            </p>
+          </div>
+        </div>
+        <div class="auto-field">
+          <span class="auto-field-label">{{ i18n.t("automation.field_loop_exit") }}</span>
+          <div class="auto-field-control">
+            <label class="auto-switch-row">
+              <cmz-switch :model-value="action.exit !== null" @update:model-value="toggleExit" />
+              <span>{{ i18n.t("automation.loop_exit_desc") }}</span>
+            </label>
+            <template v-if="action.exit">
+              <cmz-select
+                v-model="action.exit.check"
+                :options="exitCheckOptions"
+                class="auto-select-wide"
+              />
+              <div class="auto-inline">
+                <div
+                  class="auto-cond-summary auto-mono"
+                  :class="{ 'is-invalid': !!errors.condition }"
+                >
+                  {{ describeConditions(action.exit.condition) }}
+                </div>
+                <cmz-button variant="outline" size="sm" @click="editingCondition = true">
+                  <Pencil :size="14" />
+                  {{ i18n.t("automation.condition_edit") }}
+                </cmz-button>
+              </div>
+              <p v-if="errors.condition" class="auto-error">{{ errors.condition }}</p>
+              <p class="auto-hint">{{ i18n.t("automation.loop_exit_hint") }}</p>
+            </template>
+          </div>
+        </div>
+      </template>
+
+      <!-- 设置变量 -->
+      <template v-else-if="action.kind === 'set_variable'">
+        <div class="auto-field">
+          <span class="auto-field-label">
+            {{ i18n.t("automation.field_variable_name") }}<span class="auto-required">*</span>
+          </span>
+          <div class="auto-field-control">
+            <cmz-input v-model="action.name" class="auto-mono" :invalid="!!errors.name" />
+            <p v-if="errors.name" class="auto-error">{{ errors.name }}</p>
+          </div>
+        </div>
+        <div class="auto-field">
+          <span class="auto-field-label">{{ i18n.t("automation.field_variable_value") }}</span>
+          <div class="auto-field-control">
+            <cmz-input v-model="action.value" class="auto-mono" :invalid="!!errors.value" />
+            <p v-if="errors.value" class="auto-error">{{ errors.value }}</p>
+            <p class="auto-hint">{{ i18n.t("automation.set_variable_hint") }}</p>
+          </div>
+        </div>
+      </template>
+
+      <!-- 跳出循环、下一轮 -->
+      <p v-else-if="action.kind === 'break'" class="auto-step-editor-desc">
+        {{ i18n.t("automation.break_desc") }}
+      </p>
+      <p v-else-if="action.kind === 'continue'" class="auto-step-editor-desc">
+        {{ i18n.t("automation.continue_desc") }}
+      </p>
+
       <!-- 记录 -->
       <p v-else-if="action.kind === 'record_start'" class="auto-step-editor-desc">
         {{ i18n.t("automation.record_start_desc") }}
@@ -364,5 +544,14 @@ function numberInput(value: string, min: number, max: number): number {
         </div>
       </div>
     </div>
+
+    <ConditionEditorDialog
+      v-if="editedGroup"
+      :visible="editingCondition"
+      :group="editedGroup"
+      :variables="conditionVariables"
+      @close="editingCondition = false"
+      @apply="applyCondition"
+    />
   </section>
 </template>

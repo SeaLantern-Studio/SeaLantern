@@ -6,9 +6,14 @@ import {
   Clock3,
   Ear,
   Flag,
+  LogOut,
   Play,
+  Redo2,
+  Repeat,
   RotateCcw,
+  Split,
   SquareTerminal,
+  Variable,
   Video,
   VideoOff,
 } from "lucide-vue-next";
@@ -18,6 +23,9 @@ import type {
   AutomationActionKind,
   AutomationEventKind,
   AutomationTrigger,
+  CompareOp,
+  Condition,
+  ConditionGroup,
   EventMatcher,
   SkippedTrigger,
 } from "@api/automation";
@@ -94,22 +102,23 @@ export const ACTION_ICONS: Record<AutomationActionKind, Component> = {
   record_start: Video,
   record_stop: VideoOff,
   end: Flag,
+  if: Split,
+  loop: Repeat,
+  set_variable: Variable,
+  break: LogOut,
+  continue: Redo2,
 };
 
 /** 编辑器「添加步骤」菜单里的顺序。 */
-export const ACTION_KINDS: AutomationActionKind[] = [
-  "command",
-  "wait",
-  "start",
-  "stop",
-  "restart",
-  "backup",
-  "listen",
-  "notify",
-  "record_start",
-  "record_stop",
-  "end",
+/** 「添加步骤」面板里的分组，各组并排显示。 */
+export const ACTION_GROUPS: { key: string; kinds: AutomationActionKind[] }[] = [
+  { key: "server", kinds: ["start", "stop", "restart", "command", "backup"] },
+  { key: "flow", kinds: ["wait", "listen", "if", "loop", "break", "continue", "end"] },
+  { key: "data", kinds: ["set_variable", "record_start", "record_stop", "notify"] },
 ];
+
+/** 所有动作，按上面分组的顺序（筛选菜单等用）。 */
+export const ACTION_KINDS: AutomationActionKind[] = ACTION_GROUPS.flatMap((group) => group.kinds);
 
 export function actionKindLabel(kind: AutomationActionKind): string {
   return i18n.t(`automation.action_${kind}`);
@@ -144,9 +153,45 @@ export function describeAction(action: AutomationAction): string {
       });
     case "end":
       return i18n.t(action.success ? "automation.end_success" : "automation.end_failure");
+    case "if":
+      return describeConditions(action.condition);
+    case "loop":
+      return action.exit
+        ? i18n.t("automation.loop_summary_exit", {
+            times: action.times,
+            condition: describeConditions(action.exit.condition),
+          })
+        : i18n.t("automation.loop_summary", { times: action.times });
+    case "set_variable":
+      return action.name ? `${action.name} = ${action.value}` : "";
     default:
       return "";
   }
+}
+
+export const COMPARE_OPS: CompareOp[] = ["eq", "ne", "gt", "lt", "ge", "le"];
+
+/** 比较符的写法：=、≠、>、<、≥、≤。 */
+export function compareSymbol(op: CompareOp): string {
+  return { eq: "=", ne: "≠", gt: ">", lt: "<", ge: "≥", le: "≤" }[op];
+}
+
+/** 一个条件，例如「{n} > 3」；两边原样显示，空的显示成“空”。 */
+export function describeCondition(condition: Pick<Condition, "left" | "op" | "right">): string {
+  const side = (text: string) => (text === "" ? i18n.t("automation.condition_empty") : text);
+  return `${side(condition.left)} ${compareSymbol(condition.op)} ${side(condition.right)}`;
+}
+
+/** 一组条件，例如「{n} > 3 且（{player} = Steve 或 {player} = Alex）」。子组加括号。 */
+export function describeConditions(group: ConditionGroup): string {
+  const joiner = i18n.t(group.join === "all" ? "automation.join_and" : "automation.join_or");
+  return group.items
+    .map((item) =>
+      item.kind === "condition"
+        ? describeCondition(item)
+        : i18n.t("automation.condition_group_wrap", { inner: describeConditions(item) }),
+    )
+    .join(` ${joiner} `);
 }
 
 /** 没执行的那次是什么触发的：手动、定时，或事件带的内容（玩家名、聊天内容等）。 */

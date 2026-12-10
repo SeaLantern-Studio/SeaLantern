@@ -26,16 +26,18 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use sealantern_contract::AutomationServiceError;
 use sealantern_contract::automation::{
-    AutomationChanged, AutomationLogFormat, AutomationNotice, AutomationPlannedRun, AutomationRun,
-    AutomationRunPage, AutomationTask, AutomationTaskDraft, AutomationTrigger, PatternTest,
-    RunError, RunMessage, RunNowOutcome, RunStatus, RunTrigger, RunningState, SkippedTrigger,
-    SkippedTriggerPage,
+    ActionIssue, AutomationAction, AutomationChanged, AutomationLogFormat, AutomationNotice,
+    AutomationPlannedRun, AutomationRun, AutomationRunPage, AutomationSettings, AutomationTask,
+    AutomationTaskDraft, AutomationTrigger, ConditionGroup, ConditionTextError, ConditionTextParse,
+    PatternTest, RunError, RunMessage, RunNowOutcome, RunStatus, RunTrigger, RunningState,
+    SkippedTrigger, SkippedTriggerPage,
 };
 use sealantern_core::instance::InstanceId;
 use sealantern_feature::config::instance::{AutomationTaskEntry, DocumentStore};
 use sealantern_feature::server::automation::event::is_ready_line;
 use sealantern_feature::server::automation::{
-    CompiledMatcher, DraftProblem, ParsedLine, Schedule, normalize_draft, store,
+    CompiledMatcher, DraftProblem, ParsedLine, Schedule, check_actions, condition_text,
+    normalize_draft, store,
 };
 use sealantern_feature::server::{
     InstanceDatabase, instance_database_exists, open_instance_database,
@@ -1228,6 +1230,32 @@ impl<H: AutomationHost> AutomationService for CoreAutomationService<H> {
         lines: Vec<String>,
     ) -> Result<PatternTest, AutomationServiceError> {
         self.pattern_test(server_id, pattern, lines).await
+    }
+
+    fn check_actions(
+        &self,
+        actions: &[AutomationAction],
+        settings: &AutomationSettings,
+    ) -> Vec<ActionIssue> {
+        check_actions(actions, settings)
+    }
+
+    fn format_condition(&self, condition: &ConditionGroup) -> String {
+        condition_text::format(condition)
+    }
+
+    fn parse_condition(&self, text: &str) -> ConditionTextParse {
+        match condition_text::parse(text) {
+            Ok(condition) => ConditionTextParse { condition: Some(condition), error: None },
+            Err(error) => ConditionTextParse {
+                condition: None,
+                error: Some(ConditionTextError {
+                    line: error.line,
+                    column: error.column,
+                    message: error.message,
+                }),
+            },
+        }
     }
 
     fn subscribe_notices(&self) -> broadcast::Receiver<AutomationNotice> {

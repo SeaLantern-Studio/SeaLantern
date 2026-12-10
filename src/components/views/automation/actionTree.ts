@@ -1,5 +1,13 @@
 /** 动作树的增删查改（编辑页使用）。 */
-import type { AutomationAction, AutomationActionKind, EventMatcher } from "@api/automation";
+import type {
+  ActionField,
+  AutomationAction,
+  AutomationActionKind,
+  ConditionGroup,
+  ConditionItem,
+  EventMatcher,
+} from "@api/automation";
+import { EVENT_VARIABLES } from "./automationText";
 
 let nextActionId = 0;
 
@@ -37,47 +45,119 @@ export function createAction(kind: AutomationActionKind): AutomationAction {
       };
     case "record_start":
     case "record_stop":
+    case "break":
+    case "continue":
       return { kind, id };
     case "end":
       return { kind, id, success: false };
+    case "if":
+      return { kind, id, condition: emptyConditionGroup(), on_true: [], on_false: [] };
+    case "loop":
+      return { kind, id, times: "3", variable: "i", exit: null, body: [], on_exit_unmet: [] };
+    case "set_variable":
+      return { kind, id, name: "", value: "" };
   }
+}
+
+/** 新建判断、打开循环退出条件时的初始条件：一条空的“等于”。 */
+export function emptyConditionGroup(): ConditionGroup {
+  return { join: "all", items: [emptyCondition()] };
+}
+
+export function emptyCondition(): ConditionItem {
+  return { kind: "condition", left: "", op: "eq", right: "" };
+}
+
+/** 带分支的动作（监听、判断、循环）的两个分支，按编号顺序；其他动作为空。 */
+export function branchesOf(action: AutomationAction): AutomationAction[][] {
+  switch (action.kind) {
+    case "listen":
+      return [action.on_match, action.on_timeout];
+    case "if":
+      return [action.on_true, action.on_false];
+    case "loop":
+      return [action.body, action.on_exit_unmet];
+    default:
+      return [];
+  }
+}
+
+/** 一步里各输入项的问题（已翻译），来自后端的检查。 */
+export type StepErrors = Partial<Record<ActionField, string>>;
+
+/** 一步外面的一层：哪个带分支的动作、在它的第几个分支里（0 或 1）。 */
+export interface Enclosing {
+  action: AutomationAction;
+  branch: number;
+  /** 这个动作所在的列表和位置。 */
+  list: AutomationAction[];
+  index: number;
 }
 
 export interface ActionLocation {
   list: AutomationAction[];
   index: number;
   action: AutomationAction;
-  /** 嵌套层数：顶层为 0，监听分支内每深一层加 1。 */
+  /** 嵌套层数：顶层为 0，每进一层分支加 1。 */
   depth: number;
-  /** 这一步所在的各层「监听到了」分支对应的监听条件，由外到内；分支里能用这些监听的变量。 */
-  matchedBy: EventMatcher[];
+  /** 外面的各层（由外到内），用来算这一步能用哪些变量、在不在循环里。 */
+  enclosing: Enclosing[];
 }
 
 export function locate(
   list: AutomationAction[],
   id: string,
-  depth = 0,
-  matchedBy: EventMatcher[] = [],
+  enclosing: Enclosing[] = [],
 ): ActionLocation | null {
   for (const [index, action] of list.entries()) {
-    if (action.id === id) return { list, index, action, depth, matchedBy };
-    if (action.kind === "listen") {
-      const found =
-        locate(action.on_match, id, depth + 1, [...matchedBy, action.matcher]) ??
-        locate(action.on_timeout, id, depth + 1, matchedBy);
+    if (action.id === id) return { list, index, action, depth: enclosing.length, enclosing };
+    for (const [branch, inner] of branchesOf(action).entries()) {
+      const found = locate(inner, id, [...enclosing, { action, branch, list, index }]);
       if (found) return found;
     }
   }
   return null;
 }
 
-/** 所有动作（含分支内）的扁平列表，从上往下的顺序：监听步骤之后是它的成功分支，再是超时分支。 */
+/** 在不在循环里（循环体内，含其中的其他分支）：“跳出循环”“下一轮”只在这里可用。 */
+export function insideLoop(enclosing: Enclosing[]): boolean {
+  return enclosing.some((outer) => outer.action.kind === "loop" && outer.branch === 0);
+}
+
+/** 自定义规则里命名分组的名字，即监听、触发匹配到后带出的变量。 */
+export function matcherVariables(matcher: EventMatcher): string[] {
+  if (matcher.event !== "custom") return EVENT_VARIABLES[matcher.event];
+  return [...matcher.pattern.matchAll(/\(\?P?<([A-Za-z_]\w*)>/g)].map((match) => match[1]);
+}
+
+/**
+ * 某一步能用的变量：触发事件的变量，外面各层“监听到了”分支的变量、循环变量，
+ * 以及同一层或外层在它前面设置过的变量（分支里设置的出了分支就没了）。
+ */
+export function variablesAt(location: ActionLocation, triggerVariables: string[]): string[] {
+  const names = new Set(triggerVariables);
+  const addSetBefore = (list: AutomationAction[], index: number) => {
+    for (const action of list.slice(0, index)) {
+      if (action.kind === "set_variable" && action.name.trim()) names.add(action.name.trim());
+    }
+  };
+  for (const outer of location.enclosing) {
+    addSetBefore(outer.list, outer.index);
+    const { action, branch } = outer;
+    if (action.kind === "listen" && branch === 0) {
+      for (const name of matcherVariables(action.matcher)) names.add(name);
+    }
+    if (action.kind === "loop" && branch === 0 && action.variable.trim()) {
+      names.add(action.variable.trim());
+    }
+  }
+  addSetBefore(location.list, location.index);
+  return [...names];
+}
+
+/** 所有动作（含分支内）的扁平列表，从上往下的顺序：带分支的动作之后是它的第一个分支，再是第二个。 */
 export function flatten(list: AutomationAction[]): AutomationAction[] {
-  return list.flatMap((action) =>
-    action.kind === "listen"
-      ? [action, ...flatten(action.on_match), ...flatten(action.on_timeout)]
-      : [action],
-  );
+  return list.flatMap((action) => [action, ...branchesOf(action).flatMap(flatten)]);
 }
 
 /** 每一步是第几步：从上往下连续数（从 1 起），分支里的步骤也接着数。编辑页左边列表和右栏共用。 */

@@ -172,6 +172,21 @@ const axumRouteMap: Record<string, AxumRoute> = {
     path: (a) => `/instances/${encodeURIComponent(String(a.server_id))}/automation-pattern-test`,
     body: (a) => ({ pattern: a.pattern, lines: a.lines }),
   },
+  check_automation_actions: {
+    method: "POST",
+    path: () => "/automation-action-check",
+    body: (a) => ({ actions: a.actions, settings: a.settings }),
+  },
+  format_automation_condition: {
+    method: "POST",
+    path: () => "/automation-condition-format",
+    body: (a) => ({ condition: a.condition }),
+  },
+  parse_automation_condition: {
+    method: "POST",
+    path: () => "/automation-condition-parse",
+    body: (a) => ({ text: a.text }),
+  },
   settings_overview: { method: "GET", path: () => "/settings" },
   check_update: { method: "GET", path: () => "/update" },
   download_create: {

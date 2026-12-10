@@ -50,6 +50,9 @@ const { layerStyle } = useScopedLayer(() => props.scope, open, close);
             <h3 class="sl-dialog-title">
               <slot name="title">{{ title }}</slot>
             </h3>
+            <div v-if="$slots.headerTools" class="sl-dialog-header-tools">
+              <slot name="headerTools" />
+            </div>
             <cmz-button
               variant="ghost"
               size="sm"
@@ -75,7 +78,11 @@ const { layerStyle } = useScopedLayer(() => props.scope, open, close);
 <style scoped>
 .sl-dialog-layer {
   position: fixed;
-  z-index: 8000;
+  /*
+   * 放在组件库的遮罩层级：组件库的下拉框、弹窗（--cmz-z-modal）、提示、toast 都挂在 body 上，
+   * 层级都比它高，在这里面打开时才显示在上面
+   */
+  z-index: var(--cmz-z-modal-backdrop);
   overflow: hidden;
   display: flex;
   align-items: center;
@@ -114,6 +121,13 @@ const { layerStyle } = useScopedLayer(() => props.scope, open, close);
   gap: var(--sl-space-sm);
   padding: var(--sl-space-sm) var(--sl-space-sm) var(--sl-space-sm) var(--sl-space-lg);
   border-bottom: 1px solid var(--sl-border-light);
+}
+
+.sl-dialog-header-tools {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: var(--sl-space-sm);
 }
 
 .sl-dialog-title {

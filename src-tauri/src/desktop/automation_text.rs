@@ -8,9 +8,7 @@
 
 use std::sync::LazyLock;
 
-use sealantern_contract::automation::{
-    AutomationNotice, RunError, RunTriggerKind, SkippedTrigger,
-};
+use sealantern_contract::automation::{AutomationNotice, RunError, RunTriggerKind, SkippedTrigger};
 use serde_json::Value;
 
 const FALLBACK: &str = "en-US";

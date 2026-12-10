@@ -11,9 +11,9 @@ use sealantern_core::instance::InstanceId;
 use tauri::{AppHandle, Emitter};
 use tokio::sync::broadcast::{Receiver, error::RecvError};
 
+use crate::desktop::automation_notice;
 use crate::desktop::automation_text::Texts;
 use crate::desktop::notification::{self, SystemNotification};
-use crate::desktop::automation_notice;
 
 const TARGET: &str = "sealantern.tauri.automation";
 

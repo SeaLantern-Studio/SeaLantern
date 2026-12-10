@@ -5,8 +5,9 @@ use sealantern_application::port::{AutomationService, DequeueTarget};
 use sealantern_application::services::AppServices;
 use sealantern_contract::AutomationServiceError;
 use sealantern_contract::automation::{
-    AutomationLogFormat, AutomationPlannedRun, AutomationRun, AutomationRunPage, AutomationTask,
-    AutomationTaskDraft, PatternTest, RunNowOutcome, SkippedTrigger, SkippedTriggerPage,
+    ActionIssue, AutomationAction, AutomationLogFormat, AutomationPlannedRun, AutomationRun,
+    AutomationRunPage, AutomationSettings, AutomationTask, AutomationTaskDraft, ConditionGroup,
+    ConditionTextParse, PatternTest, RunNowOutcome, SkippedTrigger, SkippedTriggerPage,
 };
 use tauri::State;
 
@@ -195,6 +196,34 @@ pub async fn get_automation_log_format(
     server_id: String,
 ) -> Result<AutomationLogFormat> {
     services.automation().log_format(&server_id).await
+}
+
+/// 检查每一步，列出所有问题（编辑页提示用）。
+#[tauri::command(rename_all = "snake_case")]
+pub async fn check_automation_actions(
+    services: State<'_, AppServices>,
+    actions: Vec<AutomationAction>,
+    settings: AutomationSettings,
+) -> Result<Vec<ActionIssue>> {
+    Ok(services.automation().check_actions(&actions, &settings))
+}
+
+/// 条件树写成表达式并排好格式。
+#[tauri::command(rename_all = "snake_case")]
+pub async fn format_automation_condition(
+    services: State<'_, AppServices>,
+    condition: ConditionGroup,
+) -> Result<String> {
+    Ok(services.automation().format_condition(&condition))
+}
+
+/// 表达式解析成条件树，写错时给出位置。
+#[tauri::command(rename_all = "snake_case")]
+pub async fn parse_automation_condition(
+    services: State<'_, AppServices>,
+    text: String,
+) -> Result<ConditionTextParse> {
+    Ok(services.automation().parse_condition(&text))
 }
 
 /// 用执行时相同的引擎和这台服务器的前缀测试一条自定义规则。
