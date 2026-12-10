@@ -387,10 +387,16 @@ const actionsError = computed(() => {
   const issue = taskIssue("actions");
   return submitted.value && issue ? issueText(issue) : "";
 });
-/** 执行规则的问题（输入框已经限制了范围，一般只有绕过编辑页时才会出现）。 */
-const settingsError = computed(() => {
-  const issue = taskIssue("settings");
-  return submitted.value && issue ? issueText(issue) : "";
+/** 执行规则里超出范围的数值，按设置项名，显示在对应的输入框下面。 */
+const settingErrors = computed(() => {
+  const errors: Partial<Record<string, string>> = {};
+  if (!submitted.value) return errors;
+  for (const issue of inspection.value.issues) {
+    if (issue.action_id === null && issue.field === "settings") {
+      errors[String(issue.message.params.setting)] = issueText(issue);
+    }
+  }
+  return errors;
 });
 
 function hasProblems(): boolean {
@@ -411,6 +417,8 @@ async function save() {
   if (hasProblems()) {
     const first = [...stepProblems.value.keys()][0];
     if (first) selectedId.value = first;
+    // 执行规则默认收起，有问题时展开，不然看不到是哪一项
+    if (Object.keys(settingErrors.value).length > 0) advancedOpen.value = true;
     toast.error(i18n.t("automation.save_invalid"));
     return;
   }
@@ -604,7 +612,6 @@ watch(
                 @select="(id: string) => (selectedId = id)"
               />
               <p v-if="actionsError" class="auto-error">{{ actionsError }}</p>
-              <p v-if="settingsError" class="auto-error">{{ settingsError }}</p>
             </div>
             <div class="auto-actions-detail">
               <ActionStepEditor
@@ -651,6 +658,7 @@ watch(
             :settings="form.settings"
             :is-schedule="form.triggerKind === 'schedule'"
             :is-once="isOnce"
+            :errors="settingErrors"
           />
         </section>
       </template>

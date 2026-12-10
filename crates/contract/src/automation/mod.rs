@@ -64,8 +64,8 @@ pub struct EventMatcher {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AutomationTrigger {
-    /// 定时触发。`cron_expression` 按本机时区计算：6 段 cron、带年份的 7 段（单次），
-    /// 或 `@every Nm`（每天从 0:00 起每 N 分钟）。
+    /// 定时触发。`cron_expression` 按本机时区计算：5 或 6 段 cron、带年份的 7 段
+    /// （日期时间都固定、星期为 `*` 的是单次任务），或 `@every Nm`（每天从 0:00 起每 N 分钟）。
     Schedule { cron_expression: String },
     /// 服务器事件触发。
     Event(EventMatcher),

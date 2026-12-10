@@ -43,6 +43,8 @@ struct FakeHost {
     logs: broadcast::Sender<LogEvent>,
     lifecycle: broadcast::Sender<ServerLifecycleEvent>,
     print_ready: bool,
+    /// 停止时服务器一直不退出。
+    stop_hangs: std::sync::atomic::AtomicBool,
 }
 
 fn log_event(line: &str) -> LogEvent {
@@ -68,6 +70,7 @@ impl FakeHost {
             logs: broadcast::channel(16).0,
             lifecycle: broadcast::channel(16).0,
             print_ready,
+            stop_hangs: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -141,6 +144,9 @@ impl AutomationHost for FakeHost {
 
     async fn stop(&self, server_id: &str, _force_after: Option<Duration>) -> Result<(), HostError> {
         self.calls.lock().unwrap().push("stop");
+        if self.stop_hangs.load(std::sync::atomic::Ordering::Relaxed) {
+            std::future::pending::<()>().await;
+        }
         self.running.lock().unwrap().insert(server_id.into(), false);
         Ok(())
     }
@@ -599,6 +605,29 @@ async fn cancelling_stops_the_current_wait() {
     let run = fixture.only_run(&task.id).await;
     assert_eq!(run.status, RunStatus::Cancelled);
     assert_eq!(run.steps.len(), 1);
+}
+
+#[tokio::test]
+async fn cancelling_stops_waiting_for_the_server_to_stop() {
+    let fixture = Fixture::new(false).await;
+    fixture.host().set_running(true);
+    fixture
+        .host()
+        .stop_hangs
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    let stop = AutomationAction::Stop {
+        id: "s".into(),
+        when_unmet: WhenUnmet::Skip,
+        force_after_seconds: None,
+    };
+    let task = fixture.service.create(draft(vec![stop])).await.unwrap();
+    fixture.service.run_now(&task.id).await.unwrap();
+    fixture.first_step_started(&task.id).await;
+    fixture.service.cancel(&task.id).await.unwrap();
+    fixture.settle(&task.id).await;
+
+    let run = fixture.only_run(&task.id).await;
+    assert_eq!(run.status, RunStatus::Cancelled);
 }
 
 #[tokio::test]

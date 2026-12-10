@@ -40,8 +40,15 @@ function onPointerDown(event: PointerEvent) {
   open.value = false;
 }
 
+/**
+ * Esc 只收起面板，不再往外传：面板常在弹窗、抽屉里，它们也按 Esc 关闭，
+ * 一起响应的话会把整个弹窗关掉、丢掉里面没应用的修改。
+ * 在 window 的捕获阶段先接住，弹窗挂在 document 上的处理就收不到了。
+ */
 function onKeydown(event: KeyboardEvent) {
-  if (event.key === "Escape") open.value = false;
+  if (event.key !== "Escape") return;
+  event.stopPropagation();
+  open.value = false;
 }
 
 let observer: ResizeObserver | null = null;
@@ -54,7 +61,7 @@ watch(open, async (value) => {
     observer = new ResizeObserver(position);
     if (panelRef.value) observer.observe(panelRef.value);
     document.addEventListener("pointerdown", onPointerDown, true);
-    document.addEventListener("keydown", onKeydown);
+    window.addEventListener("keydown", onKeydown, true);
     window.addEventListener("resize", position);
   } else {
     cleanup();
@@ -65,7 +72,7 @@ function cleanup() {
   observer?.disconnect();
   observer = null;
   document.removeEventListener("pointerdown", onPointerDown, true);
-  document.removeEventListener("keydown", onKeydown);
+  window.removeEventListener("keydown", onKeydown, true);
   window.removeEventListener("resize", position);
 }
 

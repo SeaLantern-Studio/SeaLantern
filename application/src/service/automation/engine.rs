@@ -1085,7 +1085,12 @@ impl<H: AutomationHost> Execution<'_, H> {
                 let force_after =
                     force_after_seconds.map(|seconds| Duration::from_secs(u64::from(seconds)));
                 self.note("停止服务器").await;
-                match host.stop(server, force_after).await {
+                // 等服务器退出时可以取消：取消后不再等，服务器自己继续关闭
+                let stopped = tokio::select! {
+                    result = host.stop(server, force_after) => result,
+                    _ = until_cancelled(&mut self.cancel) => return StepResult::Cancelled,
+                };
+                match stopped {
                     Ok(()) => StepResult::Done(None),
                     Err(error) => StepResult::Failed(
                         RunMessage::new("stop_failed").with("detail", error.detail),
@@ -1118,9 +1123,12 @@ impl<H: AutomationHost> Execution<'_, H> {
                         }
                         BackupWhenRunning::StopAndResume => {
                             self.note("备份前先停止服务器").await;
-                            if let Err(error) =
-                                host.stop(server, Some(BACKUP_STOP_FORCE_AFTER)).await
-                            {
+                            // 和“停止服务器”一样可以取消；取消时不备份，也不再启动
+                            let stopped = tokio::select! {
+                                result = host.stop(server, Some(BACKUP_STOP_FORCE_AFTER)) => result,
+                                _ = until_cancelled(&mut self.cancel) => return StepResult::Cancelled,
+                            };
+                            if let Err(error) = stopped {
                                 return StepResult::Failed(
                                     RunMessage::new("stop_failed").with("detail", error.detail),
                                 );
