@@ -19,7 +19,8 @@ use adapter::tauri::commands::automation::{
     list_automation_planned_between, list_automation_runs, list_automation_skipped,
     list_automation_skipped_between, list_automation_task_runs, list_automation_tasks,
     mark_automation_skipped_seen, parse_automation_condition, run_automation_task,
-    set_automation_task_enabled, test_automation_pattern, update_automation_task,
+    set_automation_log_prefix, set_automation_task_enabled, test_automation_log_prefix,
+    test_automation_pattern, update_automation_task,
 };
 use adapter::tauri::commands::backup::{
     create_backup, delete_backup, get_backup_dir, get_backup_list, get_backup_settings,
@@ -278,6 +279,8 @@ fn main() {
             list_automation_skipped_between,
             list_automation_planned_between,
             get_automation_log_format,
+            set_automation_log_prefix,
+            test_automation_log_prefix,
             test_automation_pattern,
             inspect_automation_draft,
             format_automation_condition,
@@ -501,6 +504,8 @@ mod tests {
         "list_automation_skipped_between",
         "list_automation_planned_between",
         "get_automation_log_format",
+        "set_automation_log_prefix",
+        "test_automation_log_prefix",
         "test_automation_pattern",
         "inspect_automation_draft",
         "format_automation_condition",

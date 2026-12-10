@@ -76,7 +76,13 @@ function emptyForm(): FormState {
     enabled: true,
     triggerKind: "schedule",
     schedule: defaultScheduleForm(),
-    matcher: { event: "player_join", players: [], keyword: "", pattern: "" },
+    matcher: {
+      event: "player_join",
+      players: [],
+      keyword: "",
+      prefix_pattern: "",
+      body_pattern: "",
+    },
     actions: [],
     settings: defaultAutomationSettings(),
   };
@@ -146,7 +152,13 @@ function applyTemplate(key: TemplateKey) {
     ];
   } else if (key === "player_welcome") {
     next.triggerKind = "event";
-    next.matcher = { event: "player_join", players: [], keyword: "", pattern: "" };
+    next.matcher = {
+      event: "player_join",
+      players: [],
+      keyword: "",
+      prefix_pattern: "",
+      body_pattern: "",
+    };
     // 等玩家加载完再发，不然消息会被进服时的刷屏盖掉
     next.actions = [
       { ...(createAction("wait") as Extract<AutomationAction, { kind: "wait" }>), seconds: 3 },
@@ -158,7 +170,13 @@ function applyTemplate(key: TemplateKey) {
     next.settings.rate_limit_per_minute = 30;
   } else {
     next.triggerKind = "event";
-    next.matcher = { event: "server_crashed", players: [], keyword: "", pattern: "" };
+    next.matcher = {
+      event: "server_crashed",
+      players: [],
+      keyword: "",
+      prefix_pattern: "",
+      body_pattern: "",
+    };
     next.settings.rate_limit_per_minute = 2;
     next.actions = [createAction("record_start"), createAction("start"), createAction("notify")];
     const notify = next.actions[2];
@@ -353,10 +371,13 @@ const scheduleErrors = computed(() => {
 });
 
 const matcherErrors = computed(() => {
-  const issue = taskIssue("pattern");
-  return submitted.value && form.triggerKind === "event" && issue
-    ? { pattern: issueText(issue) }
-    : {};
+  if (!submitted.value || form.triggerKind !== "event") return {};
+  const errors: Partial<Record<"prefix_pattern" | "body_pattern", string>> = {};
+  for (const field of ["prefix_pattern", "body_pattern"] as const) {
+    const issue = taskIssue(field);
+    if (issue) errors[field] = issueText(issue);
+  }
+  return errors;
 });
 
 /** 每一步的问题：同一个输入项只显示第一个。 */

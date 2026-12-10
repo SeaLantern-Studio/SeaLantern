@@ -1,5 +1,5 @@
 /**
- * 规则弹窗里的测试区域编辑器（CodeMirror）：可以直接改文字，
+ * 规则弹窗和前缀规则弹窗里的测试区域编辑器（CodeMirror）：可以直接改文字，
  * 后端测试结果作为背景高亮叠在文字上（前缀变淡、匹配、命名分组按颜色）。
  *
  * 高亮跟着编辑移动；新结果回来时，只有它测的正是当前文字才换上去。
@@ -156,6 +156,8 @@ export function applyPatternTest(
   testedText: string,
   result: PatternTest | null,
   groupClass: (name: string) => string,
+  /** 把没有前缀的行标出来（前缀规则弹窗用：这些行不会触发内置日志事件）。 */
+  markUnprefixed = false,
 ) {
   const doc = view.state.doc;
   if (doc.toString() !== testedText) return;
@@ -166,6 +168,9 @@ export function applyPatternTest(
     // 空行执行时不会出现，不标
     if (!line.text.trim()) return;
     if (tested.variables) ranges.push(Decoration.line({ class: "is-matched" }).range(line.from));
+    if (markUnprefixed && !tested.segments.some((part) => part.kind === "prefix")) {
+      ranges.push(Decoration.line({ class: "is-unprefixed" }).range(line.from));
+    }
     // 片段拼起来要和这一行一致才标（含颜色码或超长被截断的行对不上）
     if (tested.segments.map((part) => part.text).join("") !== line.text) return;
     let pos = line.from;

@@ -73,6 +73,11 @@ pub struct InstanceDocument {
     #[serde(default)]
     pub automation: Vec<AutomationTaskEntry>,
 
+    /// 自动任务用的日志前缀正则，用户手动填写。为空时自动识别（核心类型的内置格式，
+    /// 启动后发 `list` 校准）；填了就一直按它分开前缀和正文，不再发 `list`。
+    #[serde(default)]
+    pub automation_log_prefix: Option<String>,
+
     /// 最近一次运行时采集的服务器元数据快照。
     #[serde(default)]
     pub server_metadata: Option<ServerMetadataSnapshot>,
@@ -105,6 +110,7 @@ impl InstanceDocument {
             required_java: instance.required_java,
             startup: StartupSpec::try_from_instance(instance)?,
             automation: Vec::new(),
+            automation_log_prefix: None,
             server_metadata: instance.server_metadata.clone(),
             created_at_unix_secs: Some(instance.created_at_unix_secs),
             last_started_at_unix_secs: instance.last_started_at_unix_secs,
@@ -642,6 +648,7 @@ mod tests {
             }
             .with_port(25565),
             automation: Vec::new(),
+            automation_log_prefix: None,
             server_metadata: None,
             created_at_unix_secs: Some(1_700_000_000),
             last_started_at_unix_secs: None,

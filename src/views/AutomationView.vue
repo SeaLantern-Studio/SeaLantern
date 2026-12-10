@@ -224,7 +224,8 @@ const visibleTasks = computed(() => {
       const texts = [
         task.name,
         describeTrigger(task.trigger),
-        task.trigger.kind === "event" ? task.trigger.pattern : "",
+        task.trigger.kind === "event" ? task.trigger.prefix_pattern : "",
+        task.trigger.kind === "event" ? task.trigger.body_pattern : "",
         ...flatten(task.actions).map((action) => (action.kind === "command" ? action.text : "")),
       ];
       return texts.join("\n").toLowerCase().includes(query);
@@ -581,7 +582,7 @@ onDeactivated(() => {
 
       <cmz-button
         v-if="serverId"
-        class="auto-create-btn"
+        class="auto-toolbar-btn"
         :aria-label="i18n.t('automation.create')"
         @click="openEditor()"
       >

@@ -38,7 +38,13 @@ export function createAction(kind: AutomationActionKind): AutomationAction {
       return {
         kind,
         id,
-        matcher: { event: "custom", players: [], keyword: "", pattern: "" },
+        matcher: {
+          event: "custom",
+          players: [],
+          keyword: "",
+          prefix_pattern: "",
+          body_pattern: "",
+        },
         timeout_seconds: 30,
         on_match: [],
         on_timeout: [],
@@ -124,10 +130,13 @@ export function insideLoop(enclosing: Enclosing[]): boolean {
   return enclosing.some((outer) => outer.action.kind === "loop" && outer.branch === 0);
 }
 
-/** 自定义规则里命名分组的名字，即监听、触发匹配到后带出的变量。 */
+/** 自定义规则里命名分组的名字（前缀、正文两个正则的都算），即监听、触发匹配到后带出的变量。 */
 export function matcherVariables(matcher: EventMatcher): string[] {
   if (matcher.event !== "custom") return EVENT_VARIABLES[matcher.event];
-  return [...matcher.pattern.matchAll(/\(\?P?<([A-Za-z_]\w*)>/g)].map((match) => match[1]);
+  const names = [matcher.prefix_pattern, matcher.body_pattern].flatMap((pattern) =>
+    [...pattern.matchAll(/\(\?P?<([A-Za-z_]\w*)>/g)].map((match) => match[1]),
+  );
+  return [...new Set(names)];
 }
 
 /**

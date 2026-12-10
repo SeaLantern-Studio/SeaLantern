@@ -2,13 +2,13 @@
 //! 保存时再用同一份规则把关（插件、旧界面、并发都可能绕过编辑页）。
 
 use chrono::{DateTime, Utc};
-use regex::Regex;
 use sealantern_contract::automation::{
     AutomationAction, AutomationEventKind, AutomationSettings, AutomationTaskDraft,
     AutomationTrigger, ConditionGroup, ConditionItem, DraftIssue, EventMatcher, IssueField,
-    RunMessage,
+    LogPart, RunMessage,
 };
 
+use super::event::{compile_pattern, matcher_patterns};
 use super::expr::{self, LOOP_MAX_ROUNDS};
 use super::schedule::Schedule;
 
@@ -129,8 +129,8 @@ pub fn check_draft(draft: &AutomationTaskDraft, now: DateTime<Utc>) -> Vec<Draft
             }
         },
         AutomationTrigger::Event(matcher) => {
-            if let Some(message) = matcher_problem(matcher) {
-                issues.push(task_issue(IssueField::Pattern, message));
+            for (field, message) in matcher_problems(matcher) {
+                issues.push(task_issue(field, message));
             }
         }
     }
@@ -178,16 +178,37 @@ impl<'a> Place<'a> {
     }
 }
 
-fn matcher_problem(matcher: &EventMatcher) -> Option<RunMessage> {
+/// 自定义规则的问题：前缀、正文两个正则至少填一个（都没填时两个输入框下面都提示），
+/// 填了的要能编译。
+fn matcher_problems(matcher: &EventMatcher) -> Vec<(IssueField, RunMessage)> {
     if matcher.event != AutomationEventKind::Custom {
-        return None;
+        return Vec::new();
     }
-    if matcher.pattern.trim().is_empty() {
-        return Some(RunMessage::new("pattern"));
+    let field = |part| match part {
+        LogPart::Prefix => IssueField::PrefixPattern,
+        LogPart::Body => IssueField::BodyPattern,
+    };
+    let patterns = matcher_patterns(matcher);
+    if patterns
+        .iter()
+        .all(|(_, pattern)| pattern.trim().is_empty())
+    {
+        return patterns
+            .iter()
+            .map(|(part, _)| (field(*part), RunMessage::new("pattern")))
+            .collect();
     }
-    Regex::new(&matcher.pattern)
-        .err()
-        .map(|error| RunMessage::new("pattern_invalid").with("detail", error))
+    patterns
+        .iter()
+        .filter_map(|(part, pattern)| {
+            compile_pattern(pattern).err().map(|error| {
+                (
+                    field(*part),
+                    RunMessage::new("pattern_invalid").with("detail", error.to_string()),
+                )
+            })
+        })
+        .collect()
 }
 
 /// 一步的问题收集器。
@@ -325,8 +346,8 @@ fn collect_issues<'a>(
                 ..
             } => {
                 issues.nesting(place, limits);
-                if let Some(message) = matcher_problem(matcher) {
-                    issues.push(IssueField::Pattern, message);
+                for (field, message) in matcher_problems(matcher) {
+                    issues.push(field, message);
                 }
                 if *timeout_seconds == 0 || *timeout_seconds > limits.listen_max_seconds {
                     issues.push(
@@ -443,7 +464,8 @@ mod tests {
                 event: AutomationEventKind::PlayerJoin,
                 players: vec![],
                 keyword: String::new(),
-                pattern: String::new(),
+                prefix_pattern: String::new(),
+                body_pattern: String::new(),
             },
             timeout_seconds: 60,
             on_match: inner,
@@ -495,7 +517,8 @@ mod tests {
             event: AutomationEventKind::Custom,
             players: vec![],
             keyword: String::new(),
-            pattern: "(unclosed".into(),
+            prefix_pattern: String::new(),
+            body_pattern: "(unclosed".into(),
         };
         let mut task = draft(AutomationTrigger::Event(matcher), vec![command("say hi")]);
         assert!(normalize_draft(&mut task, Utc::now()).is_err());
@@ -730,13 +753,20 @@ mod tests {
             event: AutomationEventKind::Custom,
             players: vec![],
             keyword: String::new(),
-            pattern: " ".into(),
+            prefix_pattern: String::new(),
+            body_pattern: " ".into(),
         };
         let task = draft(AutomationTrigger::Event(matcher), vec![command("say")]);
         let found: Vec<_> = check_draft(&task, Utc::now())
             .into_iter()
             .map(|issue| (issue.action_id, issue.field, issue.message.code))
             .collect();
-        assert_eq!(found, vec![(None, IssueField::Pattern, "pattern".to_owned())]);
+        assert_eq!(
+            found,
+            vec![
+                (None, IssueField::PrefixPattern, "pattern".to_owned()),
+                (None, IssueField::BodyPattern, "pattern".to_owned()),
+            ]
+        );
     }
 }
