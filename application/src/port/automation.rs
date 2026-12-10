@@ -163,6 +163,11 @@ pub trait AutomationService: Send + Sync {
     /// 订阅要告诉用户的事：执行失败、未执行、“桌面通知”动作。怎么显示由宿主决定。
     fn subscribe_notices(&self) -> broadcast::Receiver<AutomationNotice>;
 
+    /// 宿主已经订阅提醒、可以显示了。在这之前发出的提醒先存着（每条最多 5 秒），
+    /// 调用时广播出去，之后直接广播；只有已经订阅的才收得到，所以要先订阅再调用。
+    /// 调度器在宿主订阅之前就开始运行，不这样做启动时的提醒会丢。
+    fn notices_ready(&self);
+
     /// 订阅任务状态变化。
     fn subscribe_changes(&self) -> broadcast::Receiver<AutomationChanged>;
 }

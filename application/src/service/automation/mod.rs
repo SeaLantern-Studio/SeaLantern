@@ -14,6 +14,7 @@ mod due;
 mod engine;
 mod host;
 mod log_format;
+mod notice;
 #[cfg(test)]
 mod tests;
 
@@ -90,6 +91,8 @@ struct Slot {
     /// 过去 60 秒内被接受的自动触发，次数保护用。
     recent: VecDeque<DateTime<Utc>>,
     last_failure_notice: Option<DateTime<Utc>>,
+    /// 正在删除（写 `sl.json` 期间）：不再接受触发。
+    deleting: bool,
 }
 
 impl Slot {
@@ -115,6 +118,7 @@ impl Slot {
             queue: VecDeque::new(),
             recent: VecDeque::new(),
             last_failure_notice: None,
+            deleting: false,
         };
         slot.reschedule(now);
         // 时钟往回调过时记下的时间会比现在晚，这时从现在算
@@ -182,7 +186,7 @@ pub struct CoreAutomationService<H: AutomationHost = ServerHost> {
     host: Arc<H>,
     runtime: Mutex<Runtime>,
     /// 要告诉用户的事（执行失败、未执行、“桌面通知”动作），怎么显示由宿主决定。
-    notices: broadcast::Sender<AutomationNotice>,
+    notices: notice::Notices,
     changes: broadcast::Sender<AutomationChanged>,
     scheduler: Mutex<Option<SchedulerHandle>>,
     /// 每台服务器这次运行的日志格式。
@@ -223,7 +227,7 @@ impl<H: AutomationHost> CoreAutomationService<H> {
             instance,
             host: Arc::new(host),
             runtime: Mutex::new(Runtime::default()),
-            notices: broadcast::channel(64).0,
+            notices: notice::Notices::new(),
             changes: broadcast::channel(256).0,
             scheduler: Mutex::new(None),
             logs: std::sync::Mutex::new(HashMap::new()),
@@ -357,7 +361,13 @@ impl<H: AutomationHost> CoreAutomationService<H> {
     /// 重新读所有服务器的任务。不再受信任的服务器的任务移出内存（正在执行的除外）。
     async fn reload_all(&self) -> Result<(), AutomationServiceError> {
         let servers = self.instance_dirs().await?;
-        for (server_id, dir) in &servers {
+        self.load_servers(&servers).await;
+        Ok(())
+    }
+
+    /// 读入这些服务器的任务；不在其中的服务器的任务移出内存（正在执行的除外）。
+    async fn load_servers(&self, servers: &[(String, PathBuf)]) {
+        for (server_id, dir) in servers {
             if let Err(error) = self.sync_server(server_id, dir).await {
                 tracing::warn!(target: TARGET, server_id, error = %error, "failed to load automation tasks");
             }
@@ -366,7 +376,6 @@ impl<H: AutomationHost> CoreAutomationService<H> {
         runtime.tasks.retain(|_, slot| {
             slot.is_busy() || servers.iter().any(|(id, _)| id == &slot.server_id)
         });
-        Ok(())
     }
 
     /// 找到任务所在的服务器；内存里没有时先重新读一遍。
@@ -476,13 +485,20 @@ impl<H: AutomationHost> CoreAutomationService<H> {
             return false;
         };
         let (shutdown, mut shutdown_rx) = watch::channel(false);
+        let (recovered, recovered_rx) = tokio::sync::oneshot::channel::<()>();
         let events = {
             let service = service.clone();
             let shutdown_rx = shutdown_rx.clone();
-            tokio::spawn(async move { service.dispatch_events(shutdown_rx).await })
+            tokio::spawn(async move {
+                // 恢复完再收事件，见 [`Self::recover`]
+                if recovered_rx.await.is_ok() {
+                    service.dispatch_events(shutdown_rx).await;
+                }
+            })
         };
         let task = tokio::spawn(async move {
             service.recover().await;
+            let _ = recovered.send(());
             let mut ticks = 0u32;
             loop {
                 tokio::select! {
@@ -558,7 +574,9 @@ impl<H: AutomationHost> CoreAutomationService<H> {
         runtime
             .tasks
             .iter()
-            .filter(|(_, slot)| slot.server_id == event.instance_id && slot.entry.enabled)
+            .filter(|(_, slot)| {
+                slot.server_id == event.instance_id && slot.entry.enabled && !slot.deleting
+            })
             .filter_map(|(id, slot)| {
                 let matcher = slot
                     .matcher
@@ -579,7 +597,9 @@ impl<H: AutomationHost> CoreAutomationService<H> {
         runtime
             .tasks
             .iter()
-            .filter(|(_, slot)| slot.server_id == event.instance_id && slot.entry.enabled)
+            .filter(|(_, slot)| {
+                slot.server_id == event.instance_id && slot.entry.enabled && !slot.deleting
+            })
             .filter_map(|(id, slot)| {
                 let variables = slot.matcher.as_ref()?.match_state(kind, &variables)?;
                 Some((id.clone(), engine::event_trigger(kind, variables)))
@@ -587,24 +607,28 @@ impl<H: AutomationHost> CoreAutomationService<H> {
             .collect()
     }
 
-    /// 启动时：读入任务，把上次退出时没执行完的记为中断。
+    /// 启动时：把上次退出时没执行完的记为中断，再读入任务。
+    ///
+    /// 顺序不能反：读入任务之后就可能开始新的执行，先读再标会把它也记成中断。
+    /// 所以调度器也要等这里做完才开始收事件（[`Self::start_scheduler`]）。
     async fn recover(&self) {
-        if let Err(error) = self.reload_all().await {
-            tracing::warn!(target: TARGET, error = %error, "failed to load automation tasks");
-        }
-        let Ok(servers) = self.instance_dirs().await else {
-            return;
+        let servers = match self.instance_dirs().await {
+            Ok(servers) => servers,
+            Err(error) => {
+                tracing::warn!(target: TARGET, error = %error, "failed to load automation tasks");
+                return;
+            }
         };
         let error = RunError {
             step: None,
             message: RunMessage::new("interrupted"),
         };
-        for (server_id, dir) in servers {
+        for (server_id, dir) in &servers {
             // 没有数据库文件说明从没记过，不为此创建文件
-            if !instance_database_exists(&dir) {
+            if !instance_database_exists(dir) {
                 continue;
             }
-            let result = match open_instance_database(&dir).await {
+            let result = match open_instance_database(dir).await {
                 Ok(database) => store::interrupt_unfinished(&database, Utc::now(), &error).await,
                 Err(error) => Err(error),
             };
@@ -612,6 +636,7 @@ impl<H: AutomationHost> CoreAutomationService<H> {
                 tracing::warn!(target: TARGET, server_id, error = %error, "failed to mark interrupted runs");
             }
         }
+        self.load_servers(&servers).await;
     }
 
     /// 处理到期的定时任务：晚不到一分钟的照常触发，更晚的补跑或记为错过（见 [`due`]）。
@@ -621,7 +646,7 @@ impl<H: AutomationHost> CoreAutomationService<H> {
         {
             let mut runtime = self.runtime.lock().await;
             for (id, slot) in runtime.tasks.iter_mut() {
-                if !slot.entry.enabled {
+                if !slot.entry.enabled || slot.deleting {
                     continue;
                 }
                 let (Some(schedule), Some(first)) = (&slot.schedule, slot.next_due) else {
@@ -844,16 +869,18 @@ impl<H: AutomationHost> AutomationService for CoreAutomationService<H> {
         let entry = AutomationTaskEntry::from_draft(task_id.to_owned(), draft);
         let written = entry.clone();
         let id = task_id.to_owned();
-        self.write_entry(&dir, move |entries| {
-            match entries.iter_mut().find(|item| item.id == id) {
-                Some(item) => {
-                    *item = written;
-                    true
-                }
-                None => false,
+        // 和文件里原来那条比，不和内存里的比：写完到拿锁之间碰上定时重读，
+        // 内存里已经是新的，就比不出改了名字、总执行次数
+        let mut previous = None;
+        self.write_entry(&dir, |entries| match entries.iter_mut().find(|item| item.id == id) {
+            Some(item) => {
+                previous = Some(std::mem::replace(item, written));
+                true
             }
+            None => false,
         })
         .await?;
+        let old = previous.ok_or(AutomationServiceError::TaskNotFound)?;
 
         let (recount, renamed) = {
             let mut runtime = self.runtime.lock().await;
@@ -861,7 +888,7 @@ impl<H: AutomationHost> AutomationService for CoreAutomationService<H> {
                 .tasks
                 .get_mut(task_id)
                 .ok_or(AutomationServiceError::TaskNotFound)?;
-            let old = std::mem::replace(&mut slot.entry, entry.clone());
+            slot.entry = entry.clone();
             if !entry.enabled {
                 slot.drop_queue();
             }
@@ -889,19 +916,36 @@ impl<H: AutomationHost> AutomationService for CoreAutomationService<H> {
     async fn delete(&self, task_id: &str) -> Result<(), AutomationServiceError> {
         let (server_id, dir) = self.locate(task_id).await?;
         {
-            let runtime = self.runtime.lock().await;
-            if runtime.tasks.get(task_id).is_some_and(Slot::is_busy) {
+            let mut runtime = self.runtime.lock().await;
+            let slot = runtime
+                .tasks
+                .get_mut(task_id)
+                .ok_or(AutomationServiceError::TaskNotFound)?;
+            if slot.is_busy() {
                 return Err(AutomationServiceError::TaskRunning);
             }
+            // 写文件时不拿着锁，这期间触发的执行会在删除之后才结束，
+            // 保存记录时又把“已删除”标记改回去；所以检查的同时标上，不再接受触发
+            slot.deleting = true;
         }
         let id = task_id.to_owned();
-        self.write_entry(&dir, move |entries| {
-            let before = entries.len();
-            entries.retain(|item| item.id != id);
-            entries.len() != before
-        })
-        .await?;
-        self.runtime.lock().await.tasks.remove(task_id);
+        let written = self
+            .write_entry(&dir, move |entries| {
+                let before = entries.len();
+                entries.retain(|item| item.id != id);
+                entries.len() != before
+            })
+            .await;
+        {
+            let mut runtime = self.runtime.lock().await;
+            if let Err(error) = written {
+                if let Some(slot) = runtime.tasks.get_mut(task_id) {
+                    slot.deleting = false;
+                }
+                return Err(error);
+            }
+            runtime.tasks.remove(task_id);
+        }
         if instance_database_exists(&dir) {
             let database = self.database(&dir).await?;
             store::mark_task_deleted(&database, task_id)
@@ -1303,6 +1347,10 @@ impl<H: AutomationHost> AutomationService for CoreAutomationService<H> {
 
     fn subscribe_notices(&self) -> broadcast::Receiver<AutomationNotice> {
         self.notices.subscribe()
+    }
+
+    fn notices_ready(&self) {
+        self.notices.ready();
     }
 
     fn subscribe_changes(&self) -> broadcast::Receiver<AutomationChanged> {

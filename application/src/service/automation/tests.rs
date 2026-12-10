@@ -18,7 +18,7 @@ use sealantern_contract::backup::BackupContentType;
 use sealantern_contract::console::ConsoleLogLine;
 use sealantern_core::instance::{InstanceId, InstanceSpec, LocalLaunch, StartupMode};
 use sealantern_feature::config::SettingsManager;
-use sealantern_feature::config::instance::DocumentStore;
+use sealantern_feature::config::instance::{AutomationTaskEntry, DocumentStore};
 use tokio::sync::broadcast;
 
 use super::engine::{Accepted, TriggerMode, schedule_trigger};
@@ -233,6 +233,13 @@ impl Fixture {
 
     fn host(&self) -> &FakeHost {
         &self.service.host
+    }
+
+    /// 像宿主那样订阅提醒，再说准备好。
+    fn notices(&self) -> broadcast::Receiver<AutomationNotice> {
+        let receiver = self.service.subscribe_notices();
+        self.service.notices_ready();
+        receiver
     }
 
     /// 等这个任务没有正在执行和排队的。
@@ -639,7 +646,7 @@ async fn automatic_triggers_while_running_are_skipped_and_noticed_once() {
         .create(draft(vec![wait("w", 3600)]))
         .await
         .unwrap();
-    let mut notices = fixture.service.subscribe_notices();
+    let mut notices = fixture.notices();
 
     assert_eq!(
         fixture
@@ -842,7 +849,7 @@ async fn end_action_finishes_the_run_early() {
         ]))
         .await
         .unwrap();
-    let mut notices = fixture.service.subscribe_notices();
+    let mut notices = fixture.notices();
     fixture.service.run_now(&task.id).await.unwrap();
     fixture.settle(&task.id).await;
 
@@ -878,6 +885,78 @@ async fn deleted_tasks_keep_their_records() {
 }
 
 #[tokio::test]
+async fn a_task_being_deleted_accepts_no_triggers() {
+    let fixture = Fixture::new(false).await;
+    fixture.host().set_running(true);
+    let task = fixture
+        .service
+        .create(draft(vec![command("a1", "say hi", WhenUnmet::Skip)]))
+        .await
+        .unwrap();
+    // 删除时写文件期间的状态
+    fixture
+        .service
+        .runtime
+        .lock()
+        .await
+        .tasks
+        .get_mut(&task.id)
+        .unwrap()
+        .deleting = true;
+
+    assert_eq!(
+        fixture.service.run_now(&task.id).await,
+        Err(AutomationServiceError::TaskNotFound)
+    );
+    assert_eq!(
+        fixture
+            .service
+            .trigger(&task.id, schedule_trigger(), TriggerMode::Auto)
+            .await,
+        Err(AutomationServiceError::TaskNotFound)
+    );
+    assert!(fixture.host().commands().is_empty());
+}
+
+#[tokio::test]
+async fn an_update_after_a_reload_still_renames_and_recounts() {
+    let fixture = Fixture::new(false).await;
+    fixture.host().set_running(true);
+    let task = fixture
+        .service
+        .create(draft(vec![command("a1", "say hi", WhenUnmet::Skip)]))
+        .await
+        .unwrap();
+    fixture.service.run_now(&task.id).await.unwrap();
+    fixture.settle(&task.id).await;
+    let run_id = fixture.only_run(&task.id).await.id;
+
+    let mut changed = draft(vec![command("a1", "say hi", WhenUnmet::Skip)]);
+    changed.name = "新名字".into();
+    changed.settings.max_runs = Some(5);
+    // 写文件之后、比较之前碰上定时重读：内存里已经是改过的
+    fixture
+        .service
+        .runtime
+        .lock()
+        .await
+        .tasks
+        .get_mut(&task.id)
+        .unwrap()
+        .entry = AutomationTaskEntry::from_draft(task.id.clone(), changed.clone());
+
+    let viewed = fixture.service.update(&task.id, changed).await.unwrap();
+    assert_eq!(viewed.run_count, 0, "改了总执行次数要重新计数");
+    let run = fixture
+        .service
+        .get_run(SERVER, &run_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(run.task_name, "新名字");
+}
+
+#[tokio::test]
 async fn unfinished_runs_are_marked_interrupted_on_recovery() {
     let fixture = Fixture::new(false).await;
     let task = fixture
@@ -892,6 +971,8 @@ async fn unfinished_runs_are_marked_interrupted_on_recovery() {
     let instance = fixture.service.instance.clone();
     let restarted = CoreAutomationService::new(instance, FakeHost::new(false));
     restarted.recover().await;
+    // 标完中断再读入任务
+    assert!(restarted.runtime.lock().await.tasks.contains_key(&task.id));
     let page = restarted
         .task_runs(SERVER, &task.id, None, 10)
         .await
@@ -1531,7 +1612,7 @@ async fn catch_up_runs_the_most_recent_missed_times() {
     let (task_id, base) = restart_after_gap(&fixture, settings).await;
     // 第 1–10 分钟晚了一分钟以上：补跑 9、10，其余记错过；第 11 分钟晚 30 秒，照常触发
     let now = base + chrono::Duration::minutes(10) + chrono::Duration::seconds(90);
-    let mut notices = fixture.service.subscribe_notices();
+    let mut notices = fixture.notices();
     fixture.service.fire_due(now).await;
     fixture.settle(&task_id).await;
 
@@ -1599,7 +1680,7 @@ fn notify(id: &str, title: &str, message: &str) -> AutomationAction {
 #[tokio::test]
 async fn notify_action_sends_a_message_notice() {
     let fixture = Fixture::new(false).await;
-    let mut notices = fixture.service.subscribe_notices();
+    let mut notices = fixture.notices();
     let mut welcome = draft(vec![notify("a1", "欢迎 {player}", "来自 {ip}\n{unknown}")]);
     welcome.trigger = AutomationTrigger::Event(matcher(AutomationEventKind::PlayerLogin));
     let task = fixture.service.create(welcome).await.unwrap();

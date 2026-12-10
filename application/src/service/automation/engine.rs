@@ -288,6 +288,7 @@ impl<H: AutomationHost> CoreAutomationService<H> {
             let slot = runtime
                 .tasks
                 .get_mut(task_id)
+                .filter(|slot| !slot.deleting)
                 .ok_or(AutomationServiceError::TaskNotFound)?;
             let settings = slot.entry.settings.clone();
             let decision = if (!manual && !slot.entry.enabled) || slot.entry.actions.is_empty() {
@@ -434,7 +435,7 @@ impl<H: AutomationHost> CoreAutomationService<H> {
             .await
             .map_err(storage_error)?;
         if counters.skipped_unseen == 1 {
-            let _ = self.notices.send(AutomationNotice::Skipped {
+            self.notices.send(AutomationNotice::Skipped {
                 server_id: server_id.to_owned(),
                 task_id: task_id.to_owned(),
                 task_name,
@@ -579,7 +580,7 @@ impl<H: AutomationHost> CoreAutomationService<H> {
             }
             slot.last_failure_notice = Some(now);
         }
-        let _ = self.notices.send(AutomationNotice::Failed {
+        self.notices.send(AutomationNotice::Failed {
             server_id: server_id.to_owned(),
             task_id: task_id.to_owned(),
             task_name: run.task_name.clone(),
@@ -1196,7 +1197,7 @@ impl<H: AutomationHost> Execution<'_, H> {
                     Err(error) => return StepResult::Failed(error.message()),
                 };
                 self.note(format!("桌面通知：{title}")).await;
-                let _ = self.service.notices.send(AutomationNotice::Message {
+                self.service.notices.send(AutomationNotice::Message {
                     server_id: self.server_id.to_owned(),
                     task_id: self.task_id.to_owned(),
                     task_name: run.task_name.clone(),
