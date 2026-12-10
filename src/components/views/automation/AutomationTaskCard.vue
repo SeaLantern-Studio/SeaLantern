@@ -19,7 +19,7 @@ import {
 } from "lucide-vue-next";
 import { i18n } from "@language";
 import type { AutomationTask } from "@api/automation";
-import { onceAt, parseExpression } from "@utils/cronSchedule";
+import { parseExpression } from "@utils/cronSchedule";
 import { formatDateTime, formatRelative } from "./scheduleText";
 import { ACTION_ICONS, actionKindLabel, describeTrigger } from "./automationText";
 import SLTooltip from "@components/common/SLTooltip.vue";
@@ -71,11 +71,7 @@ const isOnce = computed(
 );
 
 /** 停用中的单次任务时间已经过了：打开也不会执行，开关不让打开，要先改时间。 */
-const oncePassed = computed(() => {
-  if (!isOnce.value || props.task.enabled || props.task.trigger.kind !== "schedule") return false;
-  const at = onceAt(parseExpression(props.task.trigger.cron_expression));
-  return at !== null && at.getTime() <= props.now;
-});
+const oncePassed = computed(() => !props.task.enabled && props.task.once_passed);
 
 /** 设置了总执行次数时还剩几次；不限时为 null。 */
 const runsLeft = computed(() => {

@@ -1,11 +1,11 @@
 /** 动作树的增删查改（编辑页使用）。 */
 import type {
-  ActionField,
   AutomationAction,
   AutomationActionKind,
   ConditionGroup,
   ConditionItem,
   EventMatcher,
+  IssueField,
 } from "@api/automation";
 import { EVENT_VARIABLES } from "./automationText";
 
@@ -83,7 +83,7 @@ export function branchesOf(action: AutomationAction): AutomationAction[][] {
 }
 
 /** 一步里各输入项的问题（已翻译），来自后端的检查。 */
-export type StepErrors = Partial<Record<ActionField, string>>;
+export type StepErrors = Partial<Record<IssueField, string>>;
 
 /** 一步外面的一层：哪个带分支的动作、在它的第几个分支里（0 或 1）。 */
 export interface Enclosing {
@@ -163,9 +163,4 @@ export function flatten(list: AutomationAction[]): AutomationAction[] {
 /** 每一步是第几步：从上往下连续数（从 1 起），分支里的步骤也接着数。编辑页左边列表和右栏共用。 */
 export function stepNumbers(list: AutomationAction[]): Map<string, number> {
   return new Map(flatten(list).map((action, index) => [action.id, index + 1]));
-}
-
-/** 监听动作紧跟在发送命令后面时，会在命令发出前开始监听。 */
-export function listensEarly(list: AutomationAction[], index: number): boolean {
-  return list[index]?.kind === "listen" && list[index - 1]?.kind === "command";
 }

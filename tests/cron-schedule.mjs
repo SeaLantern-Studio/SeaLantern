@@ -5,7 +5,6 @@ import {
   buildExpression,
   defaultScheduleForm,
   parseExpression,
-  previewNextRun,
   validateSchedule,
 } from "../src/utils/cronSchedule.ts";
 
@@ -65,12 +64,6 @@ test("intervals that cron cannot express use @every and count from midnight", ()
     assert.equal(parsed.kind, "interval");
     assert.equal(parsed.intervalMinutes, minutes);
   }
-  const now = new Date(2026, 11, 6, 23, 10);
-  // 90 分钟：22:30 之后是第二天 0:00
-  assert.equal(
-    previewNextRun(form({ kind: "interval", intervalMinutes: 90 }), now)?.getTime(),
-    new Date(2026, 11, 7, 0, 0).getTime(),
-  );
   assert.equal(validateSchedule(form({ kind: "interval", intervalMinutes: 0 })), "interval");
   assert.equal(validateSchedule(form({ kind: "interval", intervalMinutes: 1441 })), "interval");
   assert.equal(validateSchedule(form({ kind: "hourly", minute: 60 })), "minute");
@@ -93,13 +86,9 @@ test("one-time runs carry the year and round-trip", () => {
   assert.equal(parseExpression("0 0 4 30 2 * 2027").kind, "custom");
 });
 
-test("one-time runs validate the date and only preview a future time", () => {
+test("one-time runs validate the date and time fields", () => {
   assert.equal(validateSchedule(form({ kind: "once", date: "2026-02-30" })), "date");
   assert.equal(validateSchedule(form({ kind: "once", date: "2026-12-24", time: "24:00" })), "time");
-  const once = form({ kind: "once", date: "2026-12-24", time: "20:00" });
-  const before = new Date(2026, 11, 24, 19, 0);
-  assert.equal(previewNextRun(once, before)?.getTime(), new Date(2026, 11, 24, 20, 0).getTime());
-  assert.equal(previewNextRun(once, new Date(2026, 11, 24, 20, 1)), null);
 });
 
 test("unrecognised expressions stay custom and are kept verbatim", () => {
@@ -120,30 +109,9 @@ test("five-field expressions from the backend are recognised", () => {
   assert.equal(parseExpression("0 4 * * *").time, "04:00");
 });
 
-test("validation reports the first problem", () => {
+test("validation reports the first problem in the form fields", () => {
   assert.equal(validateSchedule(form({ kind: "daily", time: "25:00" })), "time");
   assert.equal(validateSchedule(form({ kind: "weekly", weekdays: [] })), "weekdays");
-  assert.equal(validateSchedule(form({ kind: "custom", expression: "0 4 *" })), "expression");
-  assert.equal(validateSchedule(form({ kind: "custom", expression: "0 0 4 * * *" })), null);
-});
-
-test("next run preview uses local time", () => {
-  const now = new Date(2026, 11, 7, 3, 30, 20); // 周一 03:30:20（本地）
-  assert.deepEqual(
-    previewNextRun(form({ kind: "daily", time: "04:00" }), now),
-    new Date(2026, 11, 7, 4, 0),
-  );
-  assert.deepEqual(
-    previewNextRun(form({ kind: "daily", time: "03:00" }), now),
-    new Date(2026, 11, 8, 3, 0),
-  );
-  assert.deepEqual(
-    previewNextRun(form({ kind: "weekly", time: "04:00", weekdays: [3] }), now),
-    new Date(2026, 11, 9, 4, 0),
-  );
-  assert.deepEqual(
-    previewNextRun(form({ kind: "interval", intervalMinutes: 20 }), now),
-    new Date(2026, 11, 7, 3, 40),
-  );
-  assert.equal(previewNextRun(form({ kind: "custom", expression: "0 0 4 * * *" }), now), null);
+  // 自定义表达式由后端检查（Schedule::parse），表单这边不判断
+  assert.equal(validateSchedule(form({ kind: "custom", expression: "0 4 *" })), null);
 });

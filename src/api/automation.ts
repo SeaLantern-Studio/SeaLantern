@@ -241,6 +241,8 @@ export interface AutomationTask extends AutomationTaskDraft {
   skipped_unseen: number;
   /** 自动触发已经执行的次数，用来和 `settings.max_runs` 比较；修改次数或重新启用时清零。 */
   run_count: number;
+  /** 单次任务的时间已经过了（不会再执行，启用前要先改时间）。 */
+  once_passed: boolean;
   /** 正在执行时的进度。 */
   running: {
     /** 正在执行第几步（见 `RunStep.number`）和任务一共几步（含分支里的）。 */
@@ -275,8 +277,25 @@ export interface ConditionTextParse {
   error: { line: number; column: number; message: RunMessage } | null;
 }
 
-/** 出问题的输入项；`step` 是整步的问题（放的位置、嵌套层数）。 */
-export type ActionField =
+/** 编辑页查询任务内容的结果（规则都在后端，前端只显示）。 */
+export interface DraftInspection {
+  /** 所有问题：任务本身的和每一步的，规则和保存时的检查是同一份。 */
+  issues: DraftIssue[];
+  /** 定时触发的下次执行时间（预览用）；不是定时、写法有误或单次时间已过时为空。 */
+  next_run_at: string | null;
+  /** 会在命令发出前就开始监听的监听步骤。 */
+  early_listens: string[];
+}
+
+/**
+ * 出问题的输入项。name/actions/schedule/settings 是任务本身的；step 是整步的问题；
+ * pattern 是自定义规则（触发方式和监听步骤都用）；name 也是设置变量的变量名（看 action_id）。
+ */
+export type IssueField =
+  | "name"
+  | "actions"
+  | "schedule"
+  | "settings"
   | "step"
   | "command"
   | "title"
@@ -288,13 +307,12 @@ export type ActionField =
   | "condition"
   | "times"
   | "variable"
-  | "name"
   | "value";
 
-/** 编辑页里某一步的一个问题，按 `automation.error_<code>` 翻译。规则只在后端。 */
-export interface ActionIssue {
-  action_id: string;
-  field: ActionField;
+/** 编辑页上的一个问题：哪一步（任务本身的为 null）、哪个输入项，按 `automation.error_<code>` 翻译。 */
+export interface DraftIssue {
+  action_id: string | null;
+  field: IssueField;
   message: RunMessage;
 }
 
@@ -445,9 +463,9 @@ export const automationApi = {
   parseCondition(text: string): Promise<ConditionTextParse> {
     return invoke("parse_automation_condition", { text });
   },
-  /** 检查每一步，列出所有问题（编辑页提示用；保存时后端用同一份规则把关）。 */
-  checkActions(actions: AutomationAction[], settings: AutomationSettings): Promise<ActionIssue[]> {
-    return invoke("check_automation_actions", { actions, settings });
+  /** 编辑页查询任务内容：所有问题（保存时后端用同一份规则把关）、下次执行时间预览、提前监听的步骤。 */
+  inspectDraft(draft: AutomationTaskDraft): Promise<DraftInspection> {
+    return invoke("inspect_automation_draft", { draft });
   },
   /** 这台服务器的日志格式（编辑页提示和规则测试用）。 */
   logFormat(serverId: string): Promise<AutomationLogFormat> {

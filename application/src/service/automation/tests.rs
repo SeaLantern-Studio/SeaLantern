@@ -1768,3 +1768,41 @@ async fn progress_shows_the_innermost_round() {
     }
     panic!("loop never reached the wait step");
 }
+
+#[tokio::test]
+async fn inspect_draft_reports_problems_preview_and_early_listens() {
+    let fixture = Fixture::new(false).await;
+    let mut task = draft(vec![
+        command("c", "list", WhenUnmet::Fail),
+        listen(custom("^There are"), 5, vec![], vec![]),
+        when(
+            "if",
+            condition("{x}", CompareOp::Eq, "1"),
+            vec![command("c2", "list", WhenUnmet::Fail), listen(custom("x"), 5, vec![], vec![])],
+            vec![],
+        ),
+    ]);
+    task.name = " ".into();
+    let inspection = fixture.service.inspect_draft(&task);
+    // 问题和保存时的检查一样：这里只有名字是空的
+    let codes: Vec<_> = inspection
+        .issues
+        .iter()
+        .map(|issue| (issue.action_id.clone(), issue.message.code.as_str()))
+        .collect();
+    assert_eq!(codes, vec![(None, "name_required")]);
+    // 每天 4 点：下次执行在未来
+    assert!(
+        inspection
+            .next_run_at
+            .is_some_and(|at| at > chrono::Utc::now())
+    );
+    // 紧跟在发送命令后面的监听，分支里的也算
+    let listens: Vec<_> = task
+        .actions
+        .iter()
+        .map(|action| action.id().to_owned())
+        .collect();
+    assert_eq!(inspection.early_listens.len(), 2);
+    assert_eq!(inspection.early_listens[0], listens[1]);
+}
