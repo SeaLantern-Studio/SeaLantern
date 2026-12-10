@@ -1180,7 +1180,11 @@ mod tests {
 
         // 模拟超时：等确认的截止时间已过
         let past = std::time::Instant::now() - Duration::from_secs(1);
-        service.stopping.lock().unwrap().insert("a".into(), Some(past));
+        service
+            .stopping
+            .lock()
+            .unwrap()
+            .insert("a".into(), Some(past));
         service.expire_unconfirmed_stops();
         assert!(!service.is_stopping("a"), "超时没确认的 stop 当作没生效");
         assert!(service.is_stopping("b"), "已确认的不会超时");

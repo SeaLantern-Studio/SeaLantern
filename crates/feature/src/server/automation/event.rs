@@ -21,7 +21,7 @@ use sealantern_contract::automation::{
 
 use crate::server::log::strip_ansi;
 
-/// 事件带出的变量，在命令里用 `{名字}` 引用。
+/// 事件带出的变量，在命令里用 `{名字}` 引用（替换见 [`super::expr`]）。
 pub type EventVariables = BTreeMap<String, String>;
 
 /// 认出的一个事件。
@@ -415,31 +415,6 @@ pub fn sanitize(value: &str) -> String {
     value.chars().filter(|c| !c.is_control()).collect()
 }
 
-/// 把一行命令里的 `{名字}` 换成变量值（去掉控制字符）；没有这个变量时原样保留。
-pub fn substitute(text: &str, variables: &EventVariables) -> String {
-    if variables.is_empty() || !text.contains('{') {
-        return text.to_owned();
-    }
-    let mut result = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(start) = rest.find('{') {
-        result.push_str(&rest[..start]);
-        let after = &rest[start + 1..];
-        match after.find('}') {
-            Some(end) if variables.contains_key(&after[..end]) => {
-                result.push_str(&sanitize(&variables[&after[..end]]));
-                rest = &after[end + 1..];
-            }
-            _ => {
-                result.push('{');
-                rest = after;
-            }
-        }
-    }
-    result.push_str(rest);
-    result
-}
-
 /// 用执行时相同的引擎和前缀处理测试一条自定义规则：每行拆成前缀、正文、匹配、命名分组几段。
 pub fn test_pattern(pattern: &str, lines: &[String], format: Option<&LogFormat>) -> PatternTest {
     let (regex, error) = if pattern.trim().is_empty() {
@@ -770,16 +745,6 @@ mod tests {
                 .match_line(&ParsedLine::new("[1 INFO]: Stopping server", Some(&core("paper"))))
                 .is_none()
         );
-    }
-
-    #[test]
-    fn substitutes_known_variables_without_control_characters() {
-        let variables = vars(&[("player", "Steve"), ("message", "{x}\nop Steve\r\x1b[0m")]);
-        assert_eq!(
-            substitute("say 欢迎 {player}，你说 {message} {unknown} {", &variables),
-            "say 欢迎 Steve，你说 {x}op Steve[0m {unknown} {"
-        );
-        assert_eq!(substitute("say {player}{player}", &variables), "say SteveSteve");
     }
 
     #[test]

@@ -131,7 +131,10 @@ pub fn build_router(services: AppServices, assets: FrontendAssets<'static>) -> R
         .route(
             "/instances/{server_id}/automation-pattern-test",
             post(handlers::test_automation_pattern),
-        );
+        )
+        .route("/automation-action-check", post(handlers::check_automation_actions))
+        .route("/automation-condition-format", post(handlers::format_automation_condition))
+        .route("/automation-condition-parse", post(handlers::parse_automation_condition));
 
     let update_routes = Router::new().route("/update", get(handlers::check_update));
 

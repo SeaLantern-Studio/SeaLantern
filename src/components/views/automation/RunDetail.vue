@@ -6,9 +6,8 @@
  * 日程里计划中的一次只有概要和到时要执行的步骤。
  */
 import { computed } from "vue";
-import { CircleAlert, CircleCheck, CircleDashed, Loader, SkipForward } from "lucide-vue-next";
+import { CircleDashed } from "lucide-vue-next";
 import { i18n } from "@language";
-import type { RunStep } from "@api/automation";
 import { eventLabel } from "./automationText";
 import {
   actionLabel,
@@ -16,10 +15,11 @@ import {
   fullTime,
   isPlanned,
   isSkip,
-  messageText,
   plannedSteps,
+  stepTree,
   type RunRecord,
 } from "./runText";
+import RunStepList from "./RunStepList.vue";
 import { MISSED_SEGMENTS_SHOWN, missedCount, missedSegments, segmentText } from "./missedTimes";
 import type { TimeSegment } from "@api/automation";
 
@@ -34,21 +34,6 @@ const planned = computed(() => (props.record && isPlanned(props.record) ? props.
 
 /** 计划中的那次到时要执行的动作。 */
 const steps = computed(() => (planned.value ? plannedSteps(planned.value.actions) : []));
-
-const STEP_ICONS = {
-  succeeded: CircleCheck,
-  skipped: SkipForward,
-  failed: CircleAlert,
-  running: Loader,
-} as const;
-
-function stepTime(iso: string): string {
-  return new Date(iso).toLocaleTimeString(i18n.getLocale(), {
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-  });
-}
 
 function duration(ms: number): string {
   const total = Math.max(0, Math.round(ms / 1000));
@@ -215,10 +200,6 @@ function consoleLines(lines: string[]) {
         : ("output" as const),
   }));
 }
-
-function stepIcon(step: RunStep) {
-  return STEP_ICONS[step.status];
-}
 </script>
 
 <template>
@@ -269,31 +250,7 @@ function stepIcon(step: RunStep) {
       <p v-if="run.steps.length === 0" class="auto-hint">
         {{ i18n.t("automation.run_detail_no_steps") }}
       </p>
-      <ol v-else class="auto-run-drawer-steps">
-        <li
-          v-for="(step, index) in run.steps"
-          :key="index"
-          class="auto-run-drawer-step"
-          :class="`is-${step.status}`"
-        >
-          <component
-            :is="stepIcon(step)"
-            :size="15"
-            class="auto-run-drawer-step-icon"
-            :class="{ 'auto-spin': step.status === 'running' }"
-          />
-          <div class="auto-run-drawer-step-main">
-            <div class="auto-run-drawer-step-line">
-              <span class="auto-run-drawer-step-number">{{ step.number }}</span>
-              <span class="auto-run-drawer-step-label">{{ actionLabel(step.action) }}</span>
-              <span class="auto-run-drawer-step-time">{{ stepTime(step.at) }}</span>
-            </div>
-            <p v-if="step.message" class="auto-run-drawer-step-message">
-              {{ messageText(step.message) }}
-            </p>
-          </div>
-        </li>
-      </ol>
+      <RunStepList v-else :nodes="stepTree(run.steps)" />
     </section>
 
     <section v-if="planned" class="auto-run-drawer-section">

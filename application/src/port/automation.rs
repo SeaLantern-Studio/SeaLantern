@@ -4,8 +4,9 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use sealantern_contract::AutomationServiceError;
 use sealantern_contract::automation::{
-    AutomationChanged, AutomationLogFormat, AutomationNotice, AutomationPlannedRun, AutomationRun,
-    AutomationRunPage, AutomationTask, AutomationTaskDraft, PatternTest, RunNowOutcome,
+    ActionIssue, AutomationAction, AutomationChanged, AutomationLogFormat, AutomationNotice,
+    AutomationPlannedRun, AutomationRun, AutomationRunPage, AutomationSettings, AutomationTask,
+    AutomationTaskDraft, ConditionGroup, ConditionTextParse, PatternTest, RunNowOutcome,
     SkippedTrigger, SkippedTriggerPage,
 };
 use tokio::sync::broadcast;
@@ -137,6 +138,19 @@ pub trait AutomationService: Send + Sync {
         pattern: &str,
         lines: Vec<String>,
     ) -> Result<PatternTest, AutomationServiceError>;
+
+    /// 检查每一步，列出所有问题（编辑页提示用；保存时用同一份规则把关）。
+    fn check_actions(
+        &self,
+        actions: &[AutomationAction],
+        settings: &AutomationSettings,
+    ) -> Vec<ActionIssue>;
+
+    /// 条件树写成表达式并排好格式（条件编辑弹窗切到“表达式”时用）。
+    fn format_condition(&self, condition: &ConditionGroup) -> String;
+
+    /// 表达式解析成条件树；写错时给出第几行第几列、什么问题。
+    fn parse_condition(&self, text: &str) -> ConditionTextParse;
 
     /// 订阅要告诉用户的事：执行失败、未执行、“桌面通知”动作。怎么显示由宿主决定。
     fn subscribe_notices(&self) -> broadcast::Receiver<AutomationNotice>;

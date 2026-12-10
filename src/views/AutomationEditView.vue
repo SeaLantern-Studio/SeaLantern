@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, toRaw, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, reactive, ref, toRaw, watch } from "vue";
 import { onBeforeRouteLeave, useRoute, useRouter } from "vue-router";
 import { useToast } from "cmzya-modern-ui";
 import {
@@ -15,6 +15,7 @@ import { useServerStore } from "@stores/serverStore";
 import {
   automationApi,
   defaultAutomationSettings,
+  type ActionIssue,
   type AutomationAction,
   type AutomationSettings,
   type AutomationTask,
@@ -36,12 +37,13 @@ import EventMatcherFields from "@components/views/automation/EventMatcherFields.
 import ActionList from "@components/views/automation/ActionList.vue";
 import ActionStepEditor from "@components/views/automation/ActionStepEditor.vue";
 import AdvancedSettings from "@components/views/automation/AdvancedSettings.vue";
-import { EVENT_VARIABLES } from "@components/views/automation/automationText";
 import {
   createAction,
-  flatten,
   locate,
+  matcherVariables,
   stepNumbers,
+  variablesAt,
+  type StepErrors,
 } from "@components/views/automation/actionTree";
 import "@styles/views/AutomationView.css";
 
@@ -225,22 +227,12 @@ onMounted(async () => {
 const selected = computed(() => (selectedId.value ? locate(form.actions, selectedId.value) : null));
 const numbers = computed(() => stepNumbers(form.actions));
 
-/** 选中步骤能用的变量：触发事件的变量，加上所在「监听到了」分支的变量。 */
+/** 选中步骤能用的变量：触发事件的变量，外面的监听、循环带出的，和前面设置过的。 */
 const stepVariables = computed(() => {
-  const names = new Set<string>();
-  if (form.triggerKind === "event") {
-    for (const name of matcherVariables(form.matcher)) names.add(name);
-  }
-  for (const matcher of selected.value?.matchedBy ?? []) {
-    for (const name of matcherVariables(matcher)) names.add(name);
-  }
-  return [...names];
+  if (!selected.value) return [];
+  const trigger = form.triggerKind === "event" ? matcherVariables(form.matcher) : [];
+  return variablesAt(selected.value, trigger);
 });
-
-function matcherVariables(matcher: EventMatcher): string[] {
-  if (matcher.event !== "custom") return EVENT_VARIABLES[matcher.event];
-  return [...matcher.pattern.matchAll(/\(\?P?<([A-Za-z_]\w*)>/g)].map((match) => match[1]);
-}
 
 function removeSelected() {
   const loc = selected.value;
@@ -316,34 +308,44 @@ const matcherErrors = computed(() =>
     : {},
 );
 
-/** 每个步骤的问题（不论是否已显示）。 */
-const stepProblems = computed(() => {
-  const result = new Map<
-    string,
-    Partial<Record<"command" | "pattern" | "timeout" | "title", string>>
-  >();
-  for (const action of flatten(form.actions)) {
-    const problems: Partial<Record<"command" | "pattern" | "timeout" | "title", string>> = {};
-    if (action.kind === "command" && !action.text.trim()) {
-      problems.command = i18n.t("automation.error_command");
-    }
-    if (action.kind === "notify" && !action.title.trim()) {
-      problems.title = i18n.t("automation.error_title");
-    }
-    if (action.kind === "listen") {
-      if (action.matcher.event === "custom" && !action.matcher.pattern.trim()) {
-        problems.pattern = i18n.t("automation.error_pattern");
-      }
-      if (action.timeout_seconds > form.settings.listen_max_seconds) {
-        problems.timeout = i18n.t("automation.error_listen_timeout", {
-          n: form.settings.listen_max_seconds,
-        });
-      }
-    }
-    if (Object.keys(problems).length > 0) result.set(action.id, problems);
+/**
+ * 每个步骤的问题，由后端检查（规则只在后端一份）。第一次点保存时检查，
+ * 之后每次修改停顿 0.3 秒再查一次。
+ */
+const stepProblems = ref(new Map<string, StepErrors>());
+let checkToken = 0;
+let checkTimer: ReturnType<typeof setTimeout> | undefined;
+
+async function checkSteps() {
+  const token = ++checkToken;
+  let issues: ActionIssue[];
+  try {
+    issues = await automationApi.checkActions(clone(form.actions), clone(form.settings));
+  } catch {
+    // 查不到时不拦着，保存时后端还会再检查一次
+    issues = [];
   }
-  return result;
-});
+  if (token !== checkToken) return;
+  const result = new Map<string, StepErrors>();
+  for (const issue of issues) {
+    const errors = result.get(issue.action_id) ?? {};
+    // 同一个输入项只显示第一个问题
+    errors[issue.field] ??= i18n.t(`automation.error_${issue.message.code}`, issue.message.params);
+    result.set(issue.action_id, errors);
+  }
+  stepProblems.value = result;
+}
+
+watch(
+  () => [form.actions, form.settings],
+  () => {
+    if (!submitted.value) return;
+    clearTimeout(checkTimer);
+    checkTimer = setTimeout(() => void checkSteps(), 300);
+  },
+  { deep: true },
+);
+onBeforeUnmount(() => clearTimeout(checkTimer));
 
 const invalidIds = computed(() => new Set(submitted.value ? stepProblems.value.keys() : []));
 
@@ -380,6 +382,8 @@ function clone<T>(value: T): T {
 
 async function save() {
   submitted.value = true;
+  clearTimeout(checkTimer);
+  await checkSteps();
   if (hasProblems()) {
     const first = [...stepProblems.value.keys()][0];
     if (first) selectedId.value = first;
@@ -582,6 +586,7 @@ watch(
                 :max-depth="form.settings.max_depth"
                 :invalid-ids="invalidIds"
                 :numbers="numbers"
+                :in-loop="false"
                 @select="(id: string) => (selectedId = id)"
               />
               <p v-if="actionsError" class="auto-error">{{ actionsError }}</p>

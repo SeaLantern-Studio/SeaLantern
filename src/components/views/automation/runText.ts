@@ -24,9 +24,18 @@ import type {
   RunStatus,
   SkipReason,
   SkippedTrigger,
+  RunStep,
+  ConditionCheck,
+  AutomationTask,
 } from "@api/automation";
 import { flatten } from "./actionTree";
-import { actionKindLabel, describeAction, eventLabel, skippedTrigger } from "./automationText";
+import {
+  actionKindLabel,
+  describeAction,
+  describeCondition,
+  eventLabel,
+  skippedTrigger,
+} from "./automationText";
 
 /** 动作的一句话名称：类型加内容，例如“发送命令：say hi”。 */
 export function actionLabel(action: AutomationAction): string {
@@ -237,4 +246,83 @@ export function fullTime(iso: string): string {
     minute: "2-digit",
     second: "2-digit",
   });
+}
+
+/** 执行详情里的一行：普通步骤，或一个循环（下面按轮折叠）。 */
+export type StepNode =
+  | { kind: "step"; step: RunStep }
+  | { kind: "loop"; step: RunStep; rounds: { round: number; nodes: StepNode[] }[] };
+
+/**
+ * 把执行记录的步骤按循环分组：循环步骤后面紧跟的、轮次层数更深的步骤属于这个循环，
+ * 再按这一层的第几轮分开。“跑满仍未满足退出条件”分支的步骤不在循环里，照常排在后面。
+ */
+export function stepTree(steps: RunStep[], depth = 0): StepNode[] {
+  const nodes: StepNode[] = [];
+  let index = 0;
+  while (index < steps.length) {
+    const step = steps[index];
+    index += 1;
+    if (step.action.kind !== "loop" || step.rounds.length !== depth) {
+      nodes.push({ kind: "step", step });
+      continue;
+    }
+    const inner: RunStep[] = [];
+    while (index < steps.length && steps[index].rounds.length > depth) {
+      inner.push(steps[index]);
+      index += 1;
+    }
+    const rounds: { round: number; nodes: StepNode[] }[] = [];
+    for (const item of inner) {
+      const round = item.rounds[depth];
+      const last = rounds[rounds.length - 1];
+      if (last && last.round === round) last.nodes.push({ kind: "step", step: item });
+      else rounds.push({ round, nodes: [{ kind: "step", step: item }] });
+    }
+    for (const group of rounds) {
+      group.nodes = stepTree(
+        group.nodes.map((node) => node.step),
+        depth + 1,
+      );
+    }
+    nodes.push({ kind: "loop", step, rounds });
+  }
+  return nodes;
+}
+
+/** 这些步骤里有没有失败的（含循环里的）：失败的那一轮默认展开。 */
+export function hasFailedStep(nodes: StepNode[]): boolean {
+  return nodes.some(
+    (node) =>
+      node.step.status === "failed" ||
+      (node.kind === "loop" && node.rounds.some((group) => hasFailedStep(group.nodes))),
+  );
+}
+
+/** 判断、循环退出条件的实际值，例如「5 > 3（成立）、Steve = Alex（不成立）」。 */
+export function checksText(checks: ConditionCheck[]): string {
+  return checks
+    .map((check) =>
+      i18n.t("automation.check_item", {
+        condition: describeCondition(check),
+        result: i18n.t(check.met ? "automation.check_met" : "automation.check_unmet"),
+      }),
+    )
+    .join("、");
+}
+
+/** 正在执行到哪一步，例如“第 4/6 步（第 3/20 轮）：发送命令：say hi”。卡片和记录抽屉共用。 */
+export function runningText(running: NonNullable<AutomationTask["running"]>): string {
+  const params = {
+    step: running.step,
+    total: running.total,
+    label: actionLabel(running.action),
+  };
+  return running.round
+    ? i18n.t("automation.running_step_round", {
+        ...params,
+        round: running.round.current,
+        rounds: running.round.total,
+      })
+    : i18n.t("automation.running_step", params);
 }

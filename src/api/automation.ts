@@ -50,6 +50,36 @@ export type WhenUnmet = "fail" | "skip";
 
 export type BackupContent = "core" | "config" | "plugins" | "world" | "logs";
 
+/** 比较符。两边都是数字时按数值比；否则按文字比，文字只能等于、不等于。 */
+export type CompareOp = "eq" | "ne" | "gt" | "lt" | "ge" | "le";
+
+/** 一个条件：两边是可以带 `{变量}` 和 `{= 表达式}` 的文字。 */
+export interface Condition {
+  left: string;
+  op: CompareOp;
+  right: string;
+}
+
+/**
+ * 一组条件：全部满足（且）或任一满足（或）。组里可以再放组，例如“A 且（B 或 C）”。
+ * 判断和循环的退出条件共用。
+ */
+export interface ConditionGroup {
+  join: "all" | "any";
+  items: ConditionItem[];
+}
+
+/** 条件组里的一项：一个条件，或者一个子组。 */
+export type ConditionItem =
+  | ({ kind: "condition" } & Condition)
+  | ({ kind: "group" } & ConditionGroup);
+
+/** 循环的退出条件：每轮开始前还是结束后判断。 */
+export interface LoopExit {
+  check: "before_round" | "after_round";
+  condition: ConditionGroup;
+}
+
 export type AutomationAction =
   | { kind: "command"; id: string; text: string; when_unmet: WhenUnmet }
   | { kind: "wait"; id: string; seconds: number }
@@ -80,7 +110,38 @@ export type AutomationAction =
     }
   | { kind: "record_start"; id: string }
   | { kind: "record_stop"; id: string }
-  | { kind: "end"; id: string; success: boolean };
+  | { kind: "end"; id: string; success: boolean }
+  | {
+      /** 判断：条件成立执行 `on_true`，否则执行 `on_false`。 */
+      kind: "if";
+      id: string;
+      condition: ConditionGroup;
+      on_true: AutomationAction[];
+      on_false: AutomationAction[];
+    }
+  | {
+      /**
+       * 循环：最多 `times` 轮（可带变量和表达式，算出来必须是 1 到 200 的整数），
+       * 第几轮放在变量 `variable` 里。设了退出条件时，跑满仍未满足就执行 `on_exit_unmet`
+       * （没设退出条件时为空）。
+       */
+      kind: "loop";
+      id: string;
+      times: string;
+      variable: string;
+      exit: LoopExit | null;
+      body: AutomationAction[];
+      on_exit_unmet: AutomationAction[];
+    }
+  | {
+      /** 设置变量：外层已有就改它的值，没有就在当前这一层新建。 */
+      kind: "set_variable";
+      id: string;
+      name: string;
+      value: string;
+    }
+  | { kind: "break"; id: string }
+  | { kind: "continue"; id: string };
 
 export type AutomationActionKind = AutomationAction["kind"];
 
@@ -101,7 +162,7 @@ export interface AutomationSettings {
   /** 软件未运行期间错过的定时触发是否补跑，以及最多补跑几次。 */
   catch_up: boolean;
   catch_up_limit: number;
-  /** 监听分支的最大嵌套层数。 */
+  /** 分支（监听、判断、循环）的最大嵌套层数。 */
   max_depth: number;
   /** 监听动作的最长等待时间（秒）。 */
   listen_max_seconds: number;
@@ -187,6 +248,8 @@ export interface AutomationTask extends AutomationTaskDraft {
     total: number;
     /** 正在执行的动作。 */
     action: AutomationAction;
+    /** 在循环里时，最内层循环的第几轮和总轮数。 */
+    round: { current: number; total: number } | null;
     /** 排在这一次后面等着执行的次数。 */
     queued: number;
   } | null;
@@ -195,11 +258,52 @@ export interface AutomationTask extends AutomationTaskDraft {
 export interface RunStep {
   /** 第几步：从上往下连续数，分支里的也接着数，和编辑页的编号一致；执行时算好存下。 */
   number: number;
-  /** 执行时的动作（监听动作不带分支内容）。 */
+  /** 在循环里时，从外层到内层每个循环的第几轮；不在循环里为空。 */
+  rounds: number[];
+  /** 执行时的动作（带分支的动作不带分支内容）。 */
   action: AutomationAction;
   status: "succeeded" | "skipped" | "failed" | "running";
   at: string;
   message: RunMessage | null;
+  /** 判断、循环退出条件算出来的结果（两边替换后的实际值）。 */
+  checks: ConditionCheck[];
+}
+
+/** 条件的表达式写法解析出来的结果：条件树，或者写错的地方（行、列从 1 起）。 */
+export interface ConditionTextParse {
+  condition: ConditionGroup | null;
+  error: { line: number; column: number; message: RunMessage } | null;
+}
+
+/** 出问题的输入项；`step` 是整步的问题（放的位置、嵌套层数）。 */
+export type ActionField =
+  | "step"
+  | "command"
+  | "title"
+  | "message"
+  | "seconds"
+  | "timeout"
+  | "contents"
+  | "pattern"
+  | "condition"
+  | "times"
+  | "variable"
+  | "name"
+  | "value";
+
+/** 编辑页里某一步的一个问题，按 `automation.error_<code>` 翻译。规则只在后端。 */
+export interface ActionIssue {
+  action_id: string;
+  field: ActionField;
+  message: RunMessage;
+}
+
+/** 一个条件的判断结果。 */
+export interface ConditionCheck {
+  left: string;
+  op: CompareOp;
+  right: string;
+  met: boolean;
 }
 
 export interface AutomationRun {
@@ -332,6 +436,18 @@ export const automationApi = {
   /** 用和执行时相同的引擎、这台服务器的前缀测试一条自定义规则。 */
   testPattern(serverId: string, pattern: string, lines: string[]): Promise<PatternTest> {
     return invoke("test_automation_pattern", { server_id: serverId, pattern, lines });
+  },
+  /** 条件树写成表达式并排好格式（条件弹窗切到“表达式”时用）。 */
+  formatCondition(condition: ConditionGroup): Promise<string> {
+    return invoke("format_automation_condition", { condition });
+  },
+  /** 表达式解析成条件树，写错时给出位置。 */
+  parseCondition(text: string): Promise<ConditionTextParse> {
+    return invoke("parse_automation_condition", { text });
+  },
+  /** 检查每一步，列出所有问题（编辑页提示用；保存时后端用同一份规则把关）。 */
+  checkActions(actions: AutomationAction[], settings: AutomationSettings): Promise<ActionIssue[]> {
+    return invoke("check_automation_actions", { actions, settings });
   },
   /** 这台服务器的日志格式（编辑页提示和规则测试用）。 */
   logFormat(serverId: string): Promise<AutomationLogFormat> {

@@ -24,7 +24,7 @@ import { formatDateTime, formatRelative } from "./scheduleText";
 import { ACTION_ICONS, actionKindLabel, describeTrigger } from "./automationText";
 import SLTooltip from "@components/common/SLTooltip.vue";
 import TaskIcon from "./TaskIcon.vue";
-import { actionLabel, errorText, fullTime, RUN_STATUS_ICONS } from "./runText";
+import { errorText, fullTime, runningText, RUN_STATUS_ICONS } from "./runText";
 
 const props = defineProps<{
   task: AutomationTask;
@@ -142,13 +142,7 @@ const runLabel = computed(() =>
         <template v-if="task.running">
           <span class="auto-chip is-running">
             <Loader :size="12" class="auto-spin" />
-            {{
-              i18n.t("automation.running_step", {
-                step: task.running.step,
-                total: task.running.total,
-                label: actionLabel(task.running.action),
-              })
-            }}
+            {{ runningText(task.running) }}
             <button type="button" class="auto-chip-action" @click="emit('cancel')">
               {{ i18n.t("automation.cancel_run") }}
             </button>

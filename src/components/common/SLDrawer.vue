@@ -66,7 +66,11 @@ const { layerStyle } = useScopedLayer(
 <style scoped>
 .sl-drawer-layer {
   position: fixed;
-  z-index: 8000;
+  /*
+   * 放在组件库的遮罩层级：组件库的下拉框、弹窗（--cmz-z-modal）、提示、toast 都挂在 body 上，
+   * 层级都比它高，在这里面打开时才显示在上面
+   */
+  z-index: var(--cmz-z-modal-backdrop);
   overflow: hidden;
 }
 
