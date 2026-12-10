@@ -1895,7 +1895,6 @@
       "error_name_required": "Enter a name",
       "error_actions_required": "Add at least one step",
       "error_name_too_long": "Use at most {{max}} characters",
-      "error_setting_out_of_range": "A value in the run rules is out of range ({{min}}–{{max}})",
       "error_command": "Enter a command",
       "error_title": "Enter a title",
       "error_pattern": "Enter a pattern",

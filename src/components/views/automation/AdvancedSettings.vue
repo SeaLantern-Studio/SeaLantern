@@ -3,19 +3,16 @@
 import { computed } from "vue";
 import { i18n } from "@language";
 import type { AutomationSettings } from "@api/automation";
+import NumberField from "./NumberField.vue";
 
 const props = defineProps<{
   settings: AutomationSettings;
   isSchedule: boolean;
   /** 单次执行：总执行次数固定为 1，不能改。 */
   isOnce: boolean;
+  /** 后端查出的超出范围，按设置项名（如 queue_limit）。 */
+  errors: Partial<Record<string, string>>;
 }>();
-
-function clamp(value: string, min: number, max: number): number {
-  const parsed = Math.round(Number(value));
-  if (!Number.isFinite(parsed)) return min;
-  return Math.min(Math.max(parsed, min), max);
-}
 
 const whenRunningOptions = computed(() => [
   { value: "skip", label: i18n.t("automation.when_running_skip") },
@@ -57,13 +54,9 @@ const keepLimited = computed({
           />
           <template v-if="settings.when_running === 'queue'">
             <span>{{ i18n.t("automation.queue_limit_prefix") }}</span>
-            <cmz-input
-              :model-value="String(settings.queue_limit)"
-              type="number"
-              class="auto-input-number"
-              @update:model-value="(v: string) => (settings.queue_limit = clamp(v, 1, 100))"
-            />
+            <NumberField v-model="settings.queue_limit" :invalid="!!errors.queue_limit" />
             <span>{{ i18n.t("automation.queue_limit_suffix") }}</span>
+            <p v-if="errors.queue_limit" class="auto-error">{{ errors.queue_limit }}</p>
           </template>
         </div>
       </div>
@@ -74,13 +67,14 @@ const keepLimited = computed({
       <div class="auto-field-control">
         <div class="auto-inline">
           <span>{{ i18n.t("automation.rate_limit_prefix") }}</span>
-          <cmz-input
-            :model-value="String(settings.rate_limit_per_minute)"
-            type="number"
-            class="auto-input-number"
-            @update:model-value="(v: string) => (settings.rate_limit_per_minute = clamp(v, 1, 600))"
+          <NumberField
+            v-model="settings.rate_limit_per_minute"
+            :invalid="!!errors.rate_limit_per_minute"
           />
           <span>{{ i18n.t("automation.rate_limit_suffix") }}</span>
+          <p v-if="errors.rate_limit_per_minute" class="auto-error">
+            {{ errors.rate_limit_per_minute }}
+          </p>
         </div>
         <p class="auto-hint">{{ i18n.t("automation.rate_limit_hint") }}</p>
       </div>
@@ -116,14 +110,14 @@ const keepLimited = computed({
           <span v-if="!runsLimited">{{ i18n.t("automation.max_runs_unlimited") }}</span>
           <template v-else>
             <span>{{ i18n.t("automation.max_runs_prefix") }}</span>
-            <cmz-input
-              :model-value="String(settings.max_runs)"
-              type="number"
-              class="auto-input-number"
+            <NumberField
+              :model-value="settings.max_runs ?? 0"
               :disabled="isOnce"
-              @update:model-value="(v: string) => (settings.max_runs = clamp(v, 1, 100000))"
+              :invalid="!!errors.max_runs"
+              @update:model-value="(v: number) => (settings.max_runs = v)"
             />
             <span>{{ i18n.t("automation.max_runs_suffix") }}</span>
+            <p v-if="errors.max_runs" class="auto-error">{{ errors.max_runs }}</p>
           </template>
         </div>
         <p v-if="isOnce" class="auto-hint">{{ i18n.t("automation.max_runs_once_hint") }}</p>
@@ -138,13 +132,9 @@ const keepLimited = computed({
           <cmz-switch v-model="settings.catch_up" />
           <template v-if="settings.catch_up">
             <span>{{ i18n.t("automation.catch_up_prefix") }}</span>
-            <cmz-input
-              :model-value="String(settings.catch_up_limit)"
-              type="number"
-              class="auto-input-number"
-              @update:model-value="(v: string) => (settings.catch_up_limit = clamp(v, 1, 50))"
-            />
+            <NumberField v-model="settings.catch_up_limit" :invalid="!!errors.catch_up_limit" />
             <span>{{ i18n.t("automation.catch_up_suffix") }}</span>
+            <p v-if="errors.catch_up_limit" class="auto-error">{{ errors.catch_up_limit }}</p>
           </template>
         </div>
         <p class="auto-hint">{{ i18n.t("automation.catch_up_hint") }}</p>
@@ -154,26 +144,18 @@ const keepLimited = computed({
     <div class="auto-field">
       <span class="auto-field-label">{{ i18n.t("automation.field_max_depth") }}</span>
       <div class="auto-field-control auto-inline">
-        <cmz-input
-          :model-value="String(settings.max_depth)"
-          type="number"
-          class="auto-input-number"
-          @update:model-value="(v: string) => (settings.max_depth = clamp(v, 1, 10))"
-        />
+        <NumberField v-model="settings.max_depth" :invalid="!!errors.max_depth" />
         <span>{{ i18n.t("automation.unit_levels") }}</span>
+        <p v-if="errors.max_depth" class="auto-error">{{ errors.max_depth }}</p>
       </div>
     </div>
 
     <div class="auto-field">
       <span class="auto-field-label">{{ i18n.t("automation.field_listen_max") }}</span>
       <div class="auto-field-control auto-inline">
-        <cmz-input
-          :model-value="String(settings.listen_max_seconds)"
-          type="number"
-          class="auto-input-number"
-          @update:model-value="(v: string) => (settings.listen_max_seconds = clamp(v, 1, 86400))"
-        />
+        <NumberField v-model="settings.listen_max_seconds" :invalid="!!errors.listen_max_seconds" />
         <span>{{ i18n.t("automation.unit_seconds") }}</span>
+        <p v-if="errors.listen_max_seconds" class="auto-error">{{ errors.listen_max_seconds }}</p>
       </div>
     </div>
 
@@ -185,13 +167,13 @@ const keepLimited = computed({
           <span v-if="!keepLimited">{{ i18n.t("automation.keep_runs_all") }}</span>
           <template v-else>
             <span>{{ i18n.t("automation.keep_runs_prefix") }}</span>
-            <cmz-input
-              :model-value="String(settings.keep_runs)"
-              type="number"
-              class="auto-input-number"
-              @update:model-value="(v: string) => (settings.keep_runs = clamp(v, 1, 100000))"
+            <NumberField
+              :model-value="settings.keep_runs ?? 0"
+              :invalid="!!errors.keep_runs"
+              @update:model-value="(v: number) => (settings.keep_runs = v)"
             />
             <span>{{ i18n.t("automation.keep_runs_suffix") }}</span>
+            <p v-if="errors.keep_runs" class="auto-error">{{ errors.keep_runs }}</p>
           </template>
         </div>
       </div>

@@ -750,14 +750,72 @@ impl CoreServerService {
     /// 优雅停止，`force_after` 后还没退出就强制结束；为空时一直等到进程自己退出。
     ///
     /// 自动任务的“停止服务器”动作用它，强制等待时间由任务设置决定。
+    /// 和停止按钮不同，等待退出时不占启停锁：等待可能很长（不强制结束时没有上限），
+    /// 占着锁的话，服务器卡住时用户点“强制结束”“启动”都只能干等。
+    /// 等待期间进程被别处结束（例如用户强制结束）就算已经停下；调用方放弃等待
+    /// （执行被取消）时服务器自己继续关闭。
     pub async fn stop_with_timeout(
         &self,
         id: &InstanceId,
         force_after: Option<Duration>,
     ) -> Result<(), ServerServiceError> {
+        let id_str = id.as_str().to_string();
+        let pid = {
+            let _guard = self.lock_lifecycle(id).await?;
+            self.find_instance(id).await?;
+            self.send_command_inner(id, "stop").await?;
+            self.mark_stopping(&id_str);
+            self.running_pid(&id_str)?
+        };
+        let Some(pid) = pid else {
+            return Ok(());
+        };
+
+        let deadline = force_after.map(|timeout| Instant::now() + timeout);
+        loop {
+            if self.stopped_since(&id_str, pid).await? {
+                return Ok(());
+            }
+            if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+                break;
+            }
+            tokio::time::sleep(POLL_INTERVAL).await;
+        }
+
+        // 超时：重新拿锁再强制结束。拿到锁时可能已经停了，或者用户已经重新启动了一个新进程，
+        // 这两种都不能再去结束
         let _guard = self.lock_lifecycle(id).await?;
-        self.find_instance(id).await?;
-        self.stop_unlocked(id, force_after).await
+        if self.stopped_since(&id_str, pid).await? {
+            return Ok(());
+        }
+        self.terminate_after_timeout(&id_str).await
+    }
+
+    /// 正在运行的进程号；没在运行时为空。
+    fn running_pid(&self, id: &str) -> Result<Option<u32>, ServerServiceError> {
+        Ok(self
+            .processes_lock()?
+            .get(id)
+            .map(|managed| managed.daemon.id()))
+    }
+
+    /// 进程号为 `pid` 的那个进程是否已经结束；结束了顺手收尾（取出日志管线、清停止中标记）。
+    /// 进程表里换成了别的进程（停下后又启动了）也算结束，这时停止中标记属于新进程，不动它。
+    async fn stopped_since(&self, id: &str, pid: u32) -> Result<bool, ServerServiceError> {
+        match self.running_pid(id)? {
+            None => {
+                self.clear_stopping(id);
+                return Ok(true);
+            }
+            Some(current) if current != pid => return Ok(true),
+            Some(_) => {}
+        }
+        if let Some(recorder) = self.take_recorder_after_exit(id)? {
+            self.clear_stopping(id);
+            recorder.shutdown().await;
+            return Ok(true);
+        }
+        Ok(false)
     }
 
     async fn stop_unlocked(
@@ -791,18 +849,22 @@ impl CoreServerService {
             tokio::time::sleep(POLL_INTERVAL).await;
         }
 
-        // 超时：强制终止进程树；失败时保留受管进程原状并返回错误。
+        self.terminate_after_timeout(&id_str).await
+    }
+
+    /// 优雅停止超时：强制终止进程树；失败时保留受管进程原状并返回错误。
+    async fn terminate_after_timeout(&self, id_str: &str) -> Result<(), ServerServiceError> {
         {
             let mut processes = self.processes_lock()?;
-            if let Some(managed) = processes.get_mut(&id_str)
+            if let Some(managed) = processes.get_mut(id_str)
                 && let Err(error) = managed.daemon.terminate_tree()
             {
                 return Err(ServerError::OperationFailed { source: Box::new(error) }.into());
             }
         }
         // 终止成功后统一移除受管进程并收敛日志管线。
-        let recorder = self.take_recorder_unconditional(&id_str)?;
-        self.clear_stopping(&id_str);
+        let recorder = self.take_recorder_unconditional(id_str)?;
+        self.clear_stopping(id_str);
         if let Some(recorder) = recorder {
             recorder.shutdown().await;
         }

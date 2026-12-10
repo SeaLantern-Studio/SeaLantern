@@ -1901,7 +1901,6 @@
       "error_name_required": "请输入名称",
       "error_actions_required": "请至少添加一个步骤",
       "error_name_too_long": "名称最多 {{max}} 个字",
-      "error_setting_out_of_range": "执行规则里的数值超出范围（{{min}}～{{max}}）",
       "error_command": "请输入命令",
       "error_title": "请输入通知标题",
       "error_pattern": "请输入匹配规则",
