@@ -34,15 +34,6 @@ const STALE_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
 /// 临时文件清单的读写锁（同一进程内）。
 static REGISTRY: Mutex<()> = Mutex::new(());
 
-/// 改名遇到暂时性错误时，每次重试前等待的时间（共约 3 秒）。
-const RENAME_RETRY_DELAYS: [Duration; 5] = [
-    Duration::from_millis(100),
-    Duration::from_millis(200),
-    Duration::from_millis(400),
-    Duration::from_millis(800),
-    Duration::from_millis(1600),
-];
-
 fn owners() -> std::sync::MutexGuard<'static, HashMap<PathBuf, u64>> {
     OWNERS
         .lock()
@@ -77,16 +68,14 @@ impl PathClaim {
 
     /// 下载完成：把临时文件改名成目标文件（替换已有的同名文件）。
     ///
-    /// Windows 上杀毒软件常在文件刚写完时扫描并短暂锁住它，改名会遇到暂时性
-    /// 错误，此时等一会儿再试（见 [`is_transient_rename_error`]）。
-    ///
-    /// 路径已被新任务登记时不动任何文件，返回错误：临时文件已经归新任务，
-    /// 这次下载的内容可能已被它覆盖。
+    /// 文件被占用（如刚写完就被杀毒软件扫描）时按 [`crate::fs::retry_if_locked`]
+    /// 等待后重试。路径已被新任务登记时不动任何文件，返回错误：临时文件已经
+    /// 归新任务，这次下载的内容可能已被它覆盖。
     pub async fn commit(self) -> std::io::Result<()> {
         self.commit_with(
             |from, to| std::fs::rename(from, to),
-            is_transient_rename_error,
-            &RENAME_RETRY_DELAYS,
+            crate::fs::is_locked_error,
+            &crate::fs::LOCKED_RETRY_DELAYS,
         )
         .await
     }
@@ -94,41 +83,35 @@ impl PathClaim {
     async fn commit_with(
         self,
         mut rename: impl FnMut(&Path, &Path) -> std::io::Result<()>,
-        is_transient: impl Fn(&std::io::Error) -> bool,
+        is_locked: impl Fn(&std::io::Error) -> bool,
         delays: &[Duration],
     ) -> std::io::Result<()> {
-        let mut delays = delays.iter();
-        let result = loop {
-            // 每次都持锁确认归属并改名：新任务要等这里结束才能登记、再建临时文件；
-            // 等待重试时不持锁，期间路径被新任务登记就放弃。
-            let error = {
-                let mut owners = owners();
-                if owners.get(&self.target) != Some(&self.id) {
-                    return Err(std::io::Error::other(
-                        "a newer download to the same path took over the file",
-                    ));
-                }
-                match rename(&self.part, &self.target) {
-                    Ok(()) => {
-                        owners.remove(&self.target);
-                        break Ok(());
-                    }
-                    Err(error) => error,
-                }
-            };
-            match delays.next() {
-                Some(delay) if is_transient(&error) => tokio::time::sleep(*delay).await,
-                _ => {
-                    let mut owners = owners();
-                    if owners.get(&self.target) == Some(&self.id) {
-                        owners.remove(&self.target);
-                        let _ = std::fs::remove_file(&self.part);
-                    }
-                    break Err(error);
-                }
+        let mut superseded = false;
+        // 每次尝试都持锁确认归属并改名：新任务要等这里结束才能登记、再建临时文件；
+        // 等待重试时不持锁，期间路径被新任务登记就放弃。
+        let attempt = || {
+            let mut owners = owners();
+            if owners.get(&self.target) != Some(&self.id) {
+                superseded = true;
+                return Err(std::io::Error::other(
+                    "a newer download to the same path took over the file",
+                ));
             }
+            rename(&self.part, &self.target)?;
+            owners.remove(&self.target);
+            Ok(())
         };
-        self.forget_if_gone();
+        let result = crate::fs::retry_if_locked_with(attempt, is_locked, delays).await;
+        if result.is_err() && !superseded {
+            let mut owners = owners();
+            if owners.get(&self.target) == Some(&self.id) {
+                owners.remove(&self.target);
+                let _ = std::fs::remove_file(&self.part);
+            }
+        }
+        if !superseded {
+            self.forget_if_gone();
+        }
         result
     }
 
@@ -151,21 +134,6 @@ impl PathClaim {
             forget_part(&self.part);
         }
     }
-}
-
-/// 改名失败是否可能是暂时的：文件正被其他进程（通常是杀毒软件）占用。
-///
-/// 只认 Windows 上的拒绝访问（5）、共享冲突（32）、锁冲突（33）；其他平台
-/// 改名不会因为别的进程打开着文件而失败。拒绝访问也可能是真的没有权限，
-/// 那样重试约 3 秒后照样失败。
-#[cfg(windows)]
-fn is_transient_rename_error(error: &std::io::Error) -> bool {
-    matches!(error.raw_os_error(), Some(5 | 32 | 33))
-}
-
-#[cfg(not(windows))]
-fn is_transient_rename_error(_error: &std::io::Error) -> bool {
-    false
 }
 
 /// 删除上次运行中断时留下、超过一天没修改的临时文件，返回删除的个数。
