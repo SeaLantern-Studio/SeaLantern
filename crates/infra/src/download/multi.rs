@@ -98,12 +98,14 @@ impl Downloader {
         output_path: &str,
         thread_count: usize,
     ) -> Result<Arc<DownloadStatus>, DownloadError> {
-        // 建文件前登记路径，之前用这个路径的任务收尾时就不会删掉新文件。
+        // 建文件前登记路径，之前用这个路径的任务收尾时就不会动新任务的文件。
+        // 下载期间只写临时文件，完成后才改名成目标文件。
         let claim = PathClaim::take(output_path);
-        let remote = match prepare(&client, url, output_path, &self.config).await {
+        let part_path = claim.part_path();
+        let remote = match prepare(&client, url, &part_path, &self.config).await {
             Ok(remote) => remote,
             Err(err) => {
-                claim.release(false);
+                claim.discard();
                 return Err(err);
             }
         };
@@ -117,7 +119,7 @@ impl Downloader {
                 StreamContext {
                     client,
                     url: url.to_string(),
-                    path: output_path.to_string(),
+                    path: part_path,
                     status: Arc::clone(&status),
                     config: self.config.clone(),
                 },
@@ -139,7 +141,7 @@ impl Downloader {
         spawn_segmented_download(SegmentedJob {
             client,
             url: url.to_string(),
-            path: output_path.to_string(),
+            path: part_path,
             status: Arc::clone(&status),
             config: self.config.clone(),
             remote,

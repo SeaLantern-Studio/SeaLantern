@@ -74,6 +74,7 @@ impl Default for SegmentConfig {
 pub(crate) struct DownloadContext {
     pub client: NetClient,
     pub url: String,
+    /// 写入的文件；经 `Downloader` 启动时是 `<目标>.part`。
     pub path: String,
     pub total_size: u64,
     pub status: Arc<DownloadStatus>,
@@ -470,6 +471,7 @@ pub(super) async fn stream_whole(
 pub(crate) struct StreamContext {
     pub client: NetClient,
     pub url: String,
+    /// 写入的文件；经 `Downloader` 启动时是 `<目标>.part`。
     pub path: String,
     pub status: Arc<DownloadStatus>,
     pub config: SegmentConfig,

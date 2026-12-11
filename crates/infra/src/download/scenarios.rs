@@ -63,11 +63,17 @@ impl TempFile {
     fn path(&self) -> &str {
         self.0.to_str().unwrap()
     }
+
+    /// 下载过程中写入的临时文件。
+    fn part(&self) -> std::path::PathBuf {
+        std::path::PathBuf::from(format!("{}.part", self.path()))
+    }
 }
 
 impl Drop for TempFile {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.0);
+        let _ = std::fs::remove_file(self.part());
     }
 }
 
@@ -105,10 +111,11 @@ fn last_context(status: &DownloadStatus) -> Option<Arc<DownloadContext>> {
 /// 等到没下完的文件被删除（删除在任务结束后的收尾里进行）。
 async fn wait_removed(file: &TempFile) {
     let deadline = Instant::now() + Duration::from_secs(5);
-    while file.0.exists() {
-        assert!(Instant::now() < deadline, "没下完的文件应被删除");
+    while file.part().exists() {
+        assert!(Instant::now() < deadline, "没下完的临时文件应被删除");
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
+    assert!(!file.0.exists(), "没下完时不应出现目标文件");
 }
 
 async fn wait_finished(status: &DownloadStatus, limit: Duration) -> DownloadSnapshot {
@@ -160,6 +167,7 @@ async fn download_ok_with(
     assert_segments_cover_file(&snap);
     let written = std::fs::read(&file.0).unwrap();
     assert!(written == expected, "文件内容与源不一致");
+    assert!(!file.part().exists(), "完成后临时文件应已改名");
     let peak = last_context(&status)
         .expect("应走分段下载")
         .peak_connections
@@ -531,4 +539,31 @@ async fn slow_transfer_outlives_the_client_total_timeout() {
     assert_eq!(snap.error, None, "慢速下载不应被整体超时切断");
     assert_eq!(server.requests(), 2, "探测 + 一次完整下载，没有被切断重来");
     assert!(std::fs::read(&file.0).unwrap() == *server.data);
+}
+
+#[tokio::test]
+#[ignore = "起本地 HTTP 服务器；手动运行：cargo test -p sealantern-infra download::scenarios -- --ignored"]
+async fn failed_download_leaves_the_existing_file_alone() {
+    // 目标路径上已有旧文件：下载期间只写临时文件，失败后旧文件原样保留。
+    let server = TestServer::start(
+        payload(512 * KIB),
+        ServerConfig {
+            disconnect_first: 1,
+            ..Default::default()
+        },
+    )
+    .await;
+    let file = TempFile::new();
+    std::fs::write(&file.0, b"previous version").unwrap();
+    let mut config = test_config();
+    config.max_attempts = 0;
+    let status = start_download(&server, 1, config, &file).await;
+    let snap = wait_finished(&status, Duration::from_secs(30)).await;
+    assert!(snap.error.is_some(), "第一次断开就应失败");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while file.part().exists() {
+        assert!(Instant::now() < deadline, "临时文件应被删除");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(std::fs::read(&file.0).unwrap(), b"previous version");
 }

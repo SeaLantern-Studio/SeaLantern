@@ -21,5 +21,6 @@ mod test_server;
 
 pub use failure::{DownloadFailure, DownloadFailureKind};
 pub use manager::DownloadManager;
+pub use ownership::cleanup_stale_parts;
 pub use single::{fetch_to_bytes, fetch_to_string};
 pub use status::{DownloadError, DownloadSegment, DownloadSnapshot, DownloadStatus};

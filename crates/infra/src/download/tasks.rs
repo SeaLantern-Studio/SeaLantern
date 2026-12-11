@@ -37,6 +37,7 @@ const MAX_RESTARTS: u32 = 2;
 pub(super) struct SegmentedJob {
     pub client: NetClient,
     pub url: String,
+    /// 写入的临时文件（`<目标>.part`），完成后由 `claim` 改名。
     pub path: String,
     pub status: Arc<DownloadStatus>,
     pub config: SegmentConfig,
@@ -53,7 +54,7 @@ pub(super) struct SegmentedJob {
 /// 不支持 Range 时只用一条连接，失败后从头重下。下载中发现服务器上的
 /// 文件变了（大小或内容对不上），重新探测、重建文件，用一条连接从头
 /// 重下，避免把两份文件拼在一起；最多 `MAX_RESTARTS` 次。
-/// 失败或取消时删除没下完的文件：没有断点续传，留着只会被误当成完整文件。
+/// 下载写在临时文件里，成功后改名成目标文件，失败或取消时删除（见 `settle`）。
 pub(super) fn spawn_segmented_download(job: SegmentedJob) {
     tokio::spawn(async move {
         let started = Instant::now();
@@ -127,7 +128,7 @@ pub(super) fn spawn_segmented_download(job: SegmentedJob) {
             status.restart(remote.total_size);
             max_connections = 1;
         };
-        claim.release(result.is_err());
+        let result = settle(claim, result);
         let total = status.total_size.load(Ordering::Relaxed);
         finish(&status, &url, total, started, result).await;
     });
@@ -146,8 +147,7 @@ pub(super) fn spawn_stream_download(ctx: StreamContext, claim: PathClaim) {
             _ = cancel.cancelled() => Err(DownloadError::Cancelled("download cancelled".to_string())),
             result = stream_with_retry(&ctx) => result,
         };
-        // 没下完的文件留着只会被误当成完整文件。
-        claim.release(result.is_err());
+        let result = settle(claim, result);
         let total = ctx.status.downloaded.load(Ordering::Relaxed);
         finish(&ctx.status, &ctx.url, total, started, result).await;
     });
@@ -180,6 +180,22 @@ async fn stream_with_retry(ctx: &StreamContext) -> Result<(), DownloadError> {
             .retry_after()
             .unwrap_or_else(|| backoff(config.retry_base_delay, config.retry_max_delay, failures));
         tokio::time::sleep(delay).await;
+    }
+}
+
+/// 处理临时文件：下载成功时改名成目标文件，失败或取消时删除。
+///
+/// 改名失败（如目标文件正被占用）时下载算作失败。
+fn settle(claim: PathClaim, result: Result<(), DownloadError>) -> Result<(), DownloadError> {
+    match result {
+        Ok(()) => claim.commit().map_err(|err| DownloadError::Failed {
+            failure: DownloadFailure::new(DownloadFailureKind::FileWrite),
+            message: format!("failed to move the downloaded file into place: {err}"),
+        }),
+        Err(err) => {
+            claim.discard();
+            Err(err)
+        }
     }
 }
 
