@@ -13,6 +13,8 @@ interface Props {
   expectedInput?: string;
   loading?: boolean;
   dangerous?: boolean;
+  /** 确认后操作失败的原因，显示在说明下面，弹窗不关。 */
+  error?: string;
 }
 
 const props = withDefaults(defineProps<Props>(), {
@@ -25,6 +27,7 @@ const props = withDefaults(defineProps<Props>(), {
   expectedInput: "",
   loading: false,
   dangerous: false,
+  error: "",
 });
 
 const emit = defineEmits<{
@@ -93,6 +96,7 @@ function handleKeydown(event: KeyboardEvent): void {
       @keydown="handleKeydown"
     >
       <p v-if="message" class="confirm-message" v-html="message"></p>
+      <p v-if="error" class="confirm-error">{{ error }}</p>
 
       <div v-if="requireInput" class="confirm-input-group">
         <cmz-input
