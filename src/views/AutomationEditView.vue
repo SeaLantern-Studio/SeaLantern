@@ -332,6 +332,8 @@ async function inspect() {
 watch(
   form,
   () => {
+    // 一改就作废已经发出去的：等 0.3 秒期间它回来，查的是改之前的内容
+    inspectToken++;
     clearTimeout(inspectTimer);
     inspectTimer = setTimeout(() => void inspect(), 300);
   },

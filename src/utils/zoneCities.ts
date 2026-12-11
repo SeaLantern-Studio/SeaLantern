@@ -6,7 +6,11 @@
  * 标识里的城市（`America/New_York` → New York）。
  */
 
-/** 新版时区标识和旧写法：CLDR 的城市表按旧写法记。 */
+/**
+ * 时区标识的另一种写法和城市表里用的写法：CLDR 的城市表按旧写法记（`Asia/Kolkata` 记成
+ * `Asia/Calcutta`）；不带“/”的旧别名（`PRC`、`Japan` 等）换成正式标识。
+ * 新旧两种都在表里的不用写（`Pacific/Kanton`）。
+ */
 const ALIASES: Record<string, string> = {
   "Africa/Asmara": "Africa/Asmera",
   "America/Argentina/Buenos_Aires": "America/Buenos_Aires",
@@ -32,7 +36,6 @@ const ALIASES: Record<string, string> = {
   Japan: "Asia/Tokyo",
   PRC: "Asia/Shanghai",
   "Pacific/Chuuk": "Pacific/Truk",
-  "Pacific/Kanton": "Pacific/Enderbury",
   "Pacific/Pohnpei": "Pacific/Ponape",
   ROC: "Asia/Taipei",
   Singapore: "Asia/Singapore",
@@ -461,10 +464,12 @@ const ZH_CITIES: Record<string, string> = {
 
 /** 时区对应的城市名；UTC 之类没有城市的返回 null。 */
 export function zoneCity(timeZone: string, locale: string): string | null {
-  if (!timeZone.includes("/") || timeZone.startsWith("Etc/")) return null;
+  // 不带“/”的别名先换成正式标识，英文也用它里面的城市（Japan → Tokyo）
+  const zone = timeZone.includes("/") ? timeZone : (ALIASES[timeZone] ?? timeZone);
+  if (!zone.includes("/") || zone.startsWith("Etc/")) return null;
   if (locale.toLowerCase().startsWith("zh")) {
-    const city = ZH_CITIES[ALIASES[timeZone] ?? timeZone];
+    const city = ZH_CITIES[ALIASES[zone] ?? zone];
     if (city) return city;
   }
-  return timeZone.slice(timeZone.lastIndexOf("/") + 1).replaceAll("_", " ");
+  return zone.slice(zone.lastIndexOf("/") + 1).replaceAll("_", " ");
 }

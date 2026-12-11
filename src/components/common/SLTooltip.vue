@@ -3,8 +3,11 @@
  * 可以和箭头不对齐的悬停提示：外观同 cmz-tooltip，箭头始终指着触发元素的中心，
  * 提示框本身按 align 摆放。触发元素靠右边缘时用 align="end"，提示框往左展开，
  * 不会因为右侧空间不够被挤成一条窄列。
+ *
+ * 内容为空时不显示，可以只在需要时才有提示（比如操作失败的原因）；
+ * 鼠标停在上面或焦点在里面时内容才出现，直接显示出来，不用移开再移回来。
  */
-import { nextTick, onUnmounted, ref, useId } from "vue";
+import { nextTick, onUnmounted, ref, useId, watch } from "vue";
 
 const props = withDefaults(
   defineProps<{
@@ -58,10 +61,13 @@ function position() {
 }
 
 let hideTimer: ReturnType<typeof setTimeout> | undefined;
+/** 鼠标在上面、焦点在里面。 */
+let hovered = false;
+let focused = false;
 
 async function show() {
   clearTimeout(hideTimer);
-  if (visible.value) return;
+  if (visible.value || !props.content) return;
   style.value = { visibility: "hidden" };
   visible.value = true;
   await nextTick();
@@ -77,6 +83,34 @@ function hide() {
     removeListeners();
   }, 80);
 }
+
+function onEnter(event: Event) {
+  if (event.type === "mouseenter") hovered = true;
+  else focused = true;
+  void show();
+}
+
+function onLeave(event: Event) {
+  if (event.type === "mouseleave") hovered = false;
+  else focused = false;
+  hide();
+}
+
+watch(
+  () => props.content,
+  async (content) => {
+    if (!content) {
+      visible.value = false;
+      removeListeners();
+    } else if (visible.value) {
+      // 内容变了，尺寸跟着变
+      await nextTick();
+      position();
+    } else if (hovered || focused) {
+      void show();
+    }
+  },
+);
 
 function removeListeners() {
   window.removeEventListener("scroll", position, true);
@@ -94,10 +128,10 @@ onUnmounted(() => {
     ref="triggerRef"
     class="sl-tooltip"
     :aria-describedby="visible ? id : undefined"
-    @mouseenter="show"
-    @mouseleave="hide"
-    @focusin="show"
-    @focusout="hide"
+    @mouseenter="onEnter"
+    @mouseleave="onLeave"
+    @focusin="onEnter"
+    @focusout="onLeave"
   >
     <slot />
     <Teleport to="body">
