@@ -28,8 +28,9 @@ pub struct CreateDownloadRequest {
     pub url: String,
     /// 本地保存路径。
     pub save_path: String,
-    /// 下载线程数。
-    pub thread_count: usize,
+    /// 同时使用的连接数上限；省略时由下载服务决定。
+    #[serde(default)]
+    pub thread_count: Option<usize>,
 }
 
 /// 创建下载任务，返回任务信息。

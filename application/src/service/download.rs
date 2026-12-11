@@ -9,8 +9,10 @@
 
 use async_trait::async_trait;
 use sealantern_contract::DownloadServiceError;
-use sealantern_contract::download::{DownloadRequest, DownloadTaskInfo, DownloadTaskStatus};
-use sealantern_infra::download::DownloadManager;
+use sealantern_contract::download::{
+    DownloadFailureCode, DownloadRequest, DownloadSegment, DownloadTaskInfo, DownloadTaskStatus,
+};
+use sealantern_infra::download::{DownloadFailureKind, DownloadManager};
 use sealantern_infra::net::{ClientProvider, global_client_provider};
 
 use crate::error::DownloadError;
@@ -18,6 +20,12 @@ use crate::port::DownloadService;
 
 /// 下载线程数上限（防止资源滥用）。
 const MAX_DOWNLOAD_THREAD_COUNT: usize = 64;
+
+/// 调用方未指定线程数时使用的默认值。
+///
+/// 下载器会从一条连接开始按需增加，这里只是上限；取值偏保守，避免对限流
+/// 严格的镜像站一次发起过多连接。
+const DEFAULT_DOWNLOAD_THREAD_COUNT: usize = 8;
 
 /// 基于 `infra` 下载能力的下载任务管理服务实现。
 pub struct CoreDownloadService {
@@ -62,13 +70,16 @@ impl DownloadService for CoreDownloadService {
             return Err(DownloadError::InvalidInput.into());
         }
         // 校验线程数范围，避免 0 或超大值传播到 infra 层（资源滥用/意外错误）。
-        if request.thread_count == 0 || request.thread_count > MAX_DOWNLOAD_THREAD_COUNT {
+        let thread_count = request
+            .thread_count
+            .unwrap_or(DEFAULT_DOWNLOAD_THREAD_COUNT);
+        if thread_count == 0 || thread_count > MAX_DOWNLOAD_THREAD_COUNT {
             return Err(DownloadError::InvalidInput.into());
         }
 
         let (id, _) = self
             .manager
-            .create_with_handle(&request.url, &request.save_path, request.thread_count)
+            .create_with_handle(&request.url, &request.save_path, thread_count)
             .await
             .map_err(DownloadError::from)?;
         Ok(id.to_string())
@@ -87,6 +98,20 @@ impl DownloadService for CoreDownloadService {
             progress: snapshot.progress_percentage,
             status: to_frontend_status(&snapshot),
             is_finished: snapshot.is_finished,
+            error_code: snapshot
+                .failure
+                .map(|failure| to_failure_code(failure.kind)),
+            http_status: snapshot.failure.and_then(|failure| failure.http_status),
+            segments: snapshot
+                .segments
+                .iter()
+                .map(|seg| DownloadSegment {
+                    start: seg.start,
+                    end: seg.end,
+                    done: seg.done,
+                    active: seg.active,
+                })
+                .collect(),
         }))
     }
 
@@ -100,6 +125,22 @@ impl DownloadService for CoreDownloadService {
 /// 解析任务 ID 字符串为 UUID。
 fn parse_task_id(id: &str) -> Result<uuid::Uuid, DownloadError> {
     uuid::Uuid::parse_str(id).map_err(|_| DownloadError::InvalidInput)
+}
+
+/// 将 infra 的失败类别映射为契约失败码。
+fn to_failure_code(kind: DownloadFailureKind) -> DownloadFailureCode {
+    match kind {
+        DownloadFailureKind::RateLimited => DownloadFailureCode::RateLimited,
+        DownloadFailureKind::NotFound => DownloadFailureCode::NotFound,
+        DownloadFailureKind::AccessDenied => DownloadFailureCode::AccessDenied,
+        DownloadFailureKind::ServerError => DownloadFailureCode::ServerError,
+        DownloadFailureKind::RangeUnsupported => DownloadFailureCode::RangeUnsupported,
+        DownloadFailureKind::FileChanged => DownloadFailureCode::FileChanged,
+        DownloadFailureKind::Network => DownloadFailureCode::Network,
+        DownloadFailureKind::FileWrite => DownloadFailureCode::FileWrite,
+        DownloadFailureKind::Cancelled => DownloadFailureCode::Cancelled,
+        DownloadFailureKind::Other => DownloadFailureCode::Other,
+    }
 }
 
 /// 将后端下载快照映射为前端任务状态。
@@ -132,7 +173,7 @@ mod tests {
         let request = DownloadRequest {
             url: "https://example.com/file.zip".to_owned(),
             save_path: "C:\\temp\\file.zip".to_owned(),
-            thread_count: 8,
+            thread_count: Some(8),
         };
 
         let error = service
@@ -140,5 +181,41 @@ mod tests {
             .await
             .expect_err("provider failure must fail");
         assert_eq!(error, DownloadServiceError::OperationFailed);
+    }
+
+    #[tokio::test]
+    async fn omitted_thread_count_uses_backend_default() {
+        // 未指定线程数应通过校验（走到获取客户端这一步才失败），而不是被当作无效输入。
+        let service = CoreDownloadService::with_provider(Box::new(|| {
+            Err(sealantern_infra::net::NetError::Config("模拟获取客户端失败".into()))
+        }));
+        let request = DownloadRequest {
+            url: "https://example.com/file.zip".to_owned(),
+            save_path: "C:\\temp\\file.zip".to_owned(),
+            thread_count: None,
+        };
+
+        let error = service
+            .create(request)
+            .await
+            .expect_err("provider failure must fail");
+        assert_eq!(error, DownloadServiceError::OperationFailed);
+    }
+
+    #[tokio::test]
+    async fn zero_thread_count_is_invalid() {
+        let service =
+            CoreDownloadService::with_provider(Box::new(|| panic!("无效输入不应获取客户端")));
+        let request = DownloadRequest {
+            url: "https://example.com/file.zip".to_owned(),
+            save_path: "C:\\temp\\file.zip".to_owned(),
+            thread_count: Some(0),
+        };
+
+        let error = service
+            .create(request)
+            .await
+            .expect_err("zero threads must fail");
+        assert_eq!(error, DownloadServiceError::InvalidInput);
     }
 }

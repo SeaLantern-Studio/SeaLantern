@@ -4,10 +4,13 @@
 //! 和统一的错误类型 `DownloadError`。
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
 
+use crate::download::failure::{DownloadFailure, DownloadFailureKind};
+use crate::download::segments::SegmentPlan;
 use crate::net::error::NetError;
 use crate::observability;
 
@@ -26,6 +29,36 @@ pub enum DownloadError {
     Cancelled(String),
     /// 其他错误信息
     Message(String),
+    /// 已归类的下载失败（`message` 为诊断文本）
+    Failed {
+        failure: DownloadFailure,
+        message: String,
+    },
+}
+
+impl DownloadError {
+    /// 失败的结构化原因，供宿主生成面向用户的文案。
+    pub fn failure(&self) -> DownloadFailure {
+        match self {
+            DownloadError::Failed { failure, .. } => *failure,
+            DownloadError::Response(status, _)
+            | DownloadError::Net(NetError::Response(status, _)) => {
+                DownloadFailure::from_http_status(*status)
+            }
+            DownloadError::Reqwest(_)
+            | DownloadError::Net(NetError::Timeout)
+            | DownloadError::Net(NetError::Request(_)) => {
+                DownloadFailure::new(DownloadFailureKind::Network)
+            }
+            DownloadError::Io(_) => DownloadFailure::new(DownloadFailureKind::FileWrite),
+            DownloadError::Cancelled(_) | DownloadError::Net(NetError::Cancelled) => {
+                DownloadFailure::new(DownloadFailureKind::Cancelled)
+            }
+            DownloadError::Net(_) | DownloadError::Message(_) => {
+                DownloadFailure::new(DownloadFailureKind::Other)
+            }
+        }
+    }
 }
 
 impl std::fmt::Display for DownloadError {
@@ -37,6 +70,7 @@ impl std::fmt::Display for DownloadError {
             DownloadError::Net(e) => write!(f, "网络错误: {}", e),
             DownloadError::Cancelled(msg) => write!(f, "下载取消: {}", msg),
             DownloadError::Message(msg) => write!(f, "{}", msg),
+            DownloadError::Failed { message, .. } => write!(f, "{}", message),
         }
     }
 }
@@ -73,6 +107,23 @@ pub struct DownloadSnapshot {
     pub is_finished: bool,
     /// 错误信息（取消时包含取消消息）
     pub error: Option<String>,
+    /// 失败的结构化原因（含取消）；未失败时为 `None`。
+    pub failure: Option<DownloadFailure>,
+    /// 每一段已写的部分，按起点排序；只有分段下载（已知文件大小）时才有。
+    pub segments: Vec<DownloadSegment>,
+}
+
+/// 一段已写的部分 `[start, end)`，用于分段展示进度。
+///
+/// `start` 是这一段的起点，创建后不变；`end` 随写入往后推进。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DownloadSegment {
+    pub start: u64,
+    pub end: u64,
+    /// 这一段已经写完。
+    pub done: bool,
+    /// 正有连接在写入这一段。
+    pub active: bool,
 }
 
 /// 单个下载任务的共享状态。
@@ -83,16 +134,20 @@ pub struct DownloadSnapshot {
 /// 字段在 `download` 模块内可见（由分段层和传输层直接访问），
 /// 外部代码通过 `snapshot()` / `cancel()` 等公共方法交互。
 pub struct DownloadStatus {
-    /// 文件总大小
-    pub(super) total_size: u64,
+    /// 文件总大小；服务器上的文件中途变化、从头重下时会更新
+    pub(super) total_size: AtomicU64,
     /// 已下载的字节数（原子计数器，线程安全）
     pub(super) downloaded: AtomicU64,
     /// 是否已下载完成（下载主体结束后置位，与 total_size 无关）
     pub(super) completed: AtomicBool,
     /// 错误信息
     pub(super) error_message: RwLock<Option<String>>,
+    /// 失败的结构化原因（先于 `error_message` 写入）
+    pub(super) failure: Mutex<Option<DownloadFailure>>,
     /// 取消令牌
     pub(super) cancel_token: CancellationToken,
+    /// 分段下载的计划，用于在快照中给出已下载的区间；从头重下时替换。
+    plan: Mutex<Option<Arc<Mutex<SegmentPlan>>>>,
 }
 
 impl DownloadStatus {
@@ -103,12 +158,34 @@ impl DownloadStatus {
     /// - `total_size`: 文件总大小
     pub fn new(total_size: u64) -> Self {
         Self {
-            total_size,
+            total_size: AtomicU64::new(total_size),
             downloaded: AtomicU64::new(0),
             completed: AtomicBool::new(false),
             error_message: RwLock::new(None),
+            failure: Mutex::new(None),
             cancel_token: CancellationToken::new(),
+            plan: Mutex::new(None),
         }
+    }
+
+    /// 关联分段计划（替换之前的），之后的快照会带上已下载的区间。
+    pub(super) fn attach_plan(&self, plan: Arc<Mutex<SegmentPlan>>) {
+        *self.plan.lock().unwrap_or_else(|p| p.into_inner()) = Some(plan);
+    }
+
+    /// 从头重下前清零进度，并换成新的文件大小。
+    pub(super) fn restart(&self, total_size: u64) {
+        self.total_size.store(total_size, Ordering::Relaxed);
+        self.downloaded.store(0, Ordering::Relaxed);
+    }
+
+    fn segments(&self) -> Vec<DownloadSegment> {
+        let plan = self.plan.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        plan.map_or_else(Vec::new, |plan| {
+            plan.lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .progress()
+        })
     }
 
     /// 标记下载已完成（下载主体结束后调用，供进度查询判定）。
@@ -138,21 +215,43 @@ impl DownloadStatus {
         *lock = Some(msg);
     }
 
+    /// 以结构化原因记录失败。
+    ///
+    /// 先写原因再写错误文本：快照按相反顺序读取，读到错误文本时原因一定已就绪。
+    pub async fn fail(&self, failure: DownloadFailure, msg: String) {
+        *self.failure.lock().unwrap_or_else(|p| p.into_inner()) = Some(failure);
+        self.set_error(msg).await;
+    }
+
     /// 获取当前进度快照。
     ///
     /// 当取消时未设置特定错误时，`error` 字段返回取消消息，
     /// 确保前端可以通过 `is_finished` 检测到已取消的状态。
     pub async fn snapshot(&self) -> DownloadSnapshot {
         let downloaded = self.downloaded.load(Ordering::Relaxed);
+        let total_size = self.total_size.load(Ordering::Relaxed);
         let error = self.error_message.read().await.clone();
 
         let is_cancelled = self.cancelled() && error.is_none();
+        let failure = if is_cancelled {
+            Some(DownloadFailure::new(DownloadFailureKind::Cancelled))
+        } else if error.is_some() {
+            // 只调用了 set_error 的旧路径没有结构化原因，归为 Other。
+            Some(
+                self.failure
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .unwrap_or(DownloadFailure::new(DownloadFailureKind::Other)),
+            )
+        } else {
+            None
+        };
 
         DownloadSnapshot {
             downloaded,
-            total_size: self.total_size,
-            progress_percentage: if self.total_size > 0 {
-                (downloaded as f64 / self.total_size as f64) * 100.0
+            total_size,
+            progress_percentage: if total_size > 0 {
+                (downloaded as f64 / total_size as f64) * 100.0
             } else {
                 // 未知总大小时：已完成显示 100，否则显示 0（避免瞬时误判完成）。
                 if self.completed.load(Ordering::Relaxed) {
@@ -163,10 +262,12 @@ impl DownloadStatus {
             },
             is_finished: self.completed.load(Ordering::Relaxed) || error.is_some() || is_cancelled,
             error: if is_cancelled {
-                Some("下载已取消".to_string())
+                Some("download cancelled".to_string())
             } else {
                 error
             },
+            failure,
+            segments: self.segments(),
         }
     }
 }
@@ -199,7 +300,7 @@ mod tests {
         status.cancel();
         let snap = status.snapshot().await;
         assert!(snap.is_finished);
-        assert_eq!(snap.error.unwrap(), "下载已取消");
+        assert_eq!(snap.error.unwrap(), "download cancelled");
     }
 
     #[tokio::test]
@@ -212,7 +313,7 @@ mod tests {
         status.cancel();
         let snap_after = status.snapshot().await;
         assert!(snap_after.is_finished);
-        assert_eq!(snap_after.error.unwrap(), "下载已取消");
+        assert_eq!(snap_after.error.unwrap(), "download cancelled");
         assert_eq!(snap_after.downloaded, 300);
     }
 }
