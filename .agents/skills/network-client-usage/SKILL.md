@@ -164,7 +164,7 @@ It implements the `sealantern_application::port::DownloadService` contract:
 let id = service.create(DownloadRequest {
     url: "...".into(),
     save_path: "...".into(),
-    thread_count: 8,
+    thread_count: Some(8),          // max connections; None uses the default (8)
 }).await?;                       // Result<String, DownloadServiceError>
 
 let info = service.poll(&id).await?;   // Result<Option<DownloadTaskInfo>, ...>

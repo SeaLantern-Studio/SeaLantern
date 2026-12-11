@@ -190,10 +190,17 @@ export const useDownloadStore = defineStore("download", () => {
     lastTimestamp = 0;
 
     try {
-      const id = await downloadApi.downloadFile(opts);
+      const created = await downloadApi.downloadFile(opts);
       if (session !== activeSession) return;
       if (!currentTask.value) return;
-      currentTask.value.id = id;
+      const id = created.id;
+      Object.assign(currentTask.value, created);
+      // 启动阶段就结束的任务（如探测失败）已被后端移除，不再轮询。
+      if (created.is_finished) {
+        if (created.status === "Completed") currentTask.value.progress = 100;
+        startAutoDismissTimer();
+        return;
+      }
 
       let pollingInFlight = false;
       pollTimer = window.setInterval(async () => {

@@ -211,7 +211,7 @@ impl NetClient {
     ///
     /// # Errors
     ///
-    /// 如果服务器不支持 Range 且没有 `Content-Length` 头部，返回 `NetError::Parse`。
+    /// 服务器返回错误状态码，或 206 响应的 `Content-Range` 无法解析时返回错误。
     pub async fn probe(&self, url: &str) -> Result<RemoteFileInfo, NetError> {
         let resp = self.get(url)?.header("Range", "bytes=0-0").send().await?;
 
@@ -224,11 +224,12 @@ impl NetClient {
 
         let supports_range = resp.status() == reqwest::StatusCode::PARTIAL_CONTENT;
 
+        // 不支持 Range 且没有 Content-Length（如分块传输）时大小未知，记为 0，
+        // 由下载器改用单连接整份下载。
         let total_size = if supports_range {
             parse_content_range(resp.headers())?
         } else {
-            resp.content_length()
-                .ok_or_else(|| NetError::Parse("服务器未返回 Content-Length".into()))?
+            resp.content_length().unwrap_or(0)
         };
 
         Ok(RemoteFileInfo { total_size, supports_range })
@@ -238,7 +239,7 @@ impl NetClient {
 /// 远程文件信息。
 #[derive(Debug, Clone, Copy)]
 pub struct RemoteFileInfo {
-    /// 文件总大小（字节）
+    /// 文件总大小（字节）；0 表示服务器没有给出大小
     pub total_size: u64,
     /// 服务器是否支持 Range 请求
     pub supports_range: bool,

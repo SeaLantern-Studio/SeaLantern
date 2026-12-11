@@ -8,16 +8,22 @@
 //!    降到当前连接数，冷却一段时间后再试探；
 //! 4. 已建立的连接中途断开时，从断点续传；同一区间连续失败且没有进展超过
 //!    `max_attempts` 次，或遇到无法恢复的错误，才判定任务失败。
+//!
+//! 文件大小未知时无法分段，由 `spawn_stream_download` 用一条连接整份下载，
+//! 失败后从头重来。
 
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 
-use crate::download::chunk::{DownloadContext, Failure, WorkerEvent, run_segment};
-use crate::download::segments::{Release, SegmentId};
-use crate::download::status::DownloadError;
+use crate::download::chunk::{
+    DownloadContext, Failure, StreamContext, WorkerEvent, run_segment, stream_whole,
+};
+use crate::download::segments::{Release, SegmentId, SegmentState};
+use crate::download::status::{DownloadError, DownloadStatus};
 use crate::observability;
 
 /// 在后台启动分段下载，结束时把结果写入 `DownloadStatus`。
@@ -34,29 +40,92 @@ pub(super) fn spawn_segmented_download(
         let result = Scheduler::new(Arc::clone(&ctx), max_connections, supports_range)
             .run()
             .await;
-        let status = &ctx.status;
-        match result {
-            Ok(()) => {
-                let elapsed = started.elapsed().as_millis() as u64;
-                observability::download_completed(&ctx.url, ctx.total_size, elapsed);
-                tracing::debug!(
-                    target: observability::DOWNLOAD_TARGET,
-                    url = %ctx.url,
-                    peak_connections = ctx.peak_connections.load(std::sync::atomic::Ordering::Relaxed),
-                    "segmented download finished"
-                );
-                status.mark_completed();
-            }
-            // 取消状态由 DownloadStatus::snapshot 统一呈现。
-            Err(DownloadError::Cancelled(_)) => {}
-            Err(err) => {
-                if !status.cancelled() {
-                    observability::download_failed(&ctx.url, &err);
-                    status.fail(err.failure(), err.to_string()).await;
-                }
+        if result.is_ok() {
+            tracing::debug!(
+                target: observability::DOWNLOAD_TARGET,
+                url = %ctx.url,
+                peak_connections = ctx.peak_connections.load(Ordering::Relaxed),
+                "segmented download finished"
+            );
+        }
+        finish(&ctx.status, &ctx.url, ctx.total_size, started, result).await;
+    });
+}
+
+/// 在后台用一条连接整份下载大小未知的文件，失败后从头重来。
+///
+/// 重试规则与不支持 Range 的分段下载相同：每次失败都计数（从头重下不算
+/// 进展），超过 `max_attempts` 次或遇到无法恢复的错误才判定失败。
+pub(super) fn spawn_stream_download(ctx: StreamContext) {
+    tokio::spawn(async move {
+        let started = Instant::now();
+        let cancel = ctx.status.cancel_token.clone();
+        let result = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => Err(DownloadError::Cancelled("download cancelled".to_string())),
+            result = stream_with_retry(&ctx) => result,
+        };
+        if matches!(result, Err(DownloadError::Cancelled(_))) {
+            // 没有总大小，留下的半个文件无从判断是否完整。
+            let _ = tokio::fs::remove_file(&ctx.path).await;
+        }
+        let total = ctx.status.downloaded.load(Ordering::Relaxed);
+        finish(&ctx.status, &ctx.url, total, started, result).await;
+    });
+}
+
+async fn stream_with_retry(ctx: &StreamContext) -> Result<(), DownloadError> {
+    let config = &ctx.config;
+    let mut failures = 0u32;
+    loop {
+        let mut progressed = false;
+        let failure = match stream_whole(ctx, &mut progressed).await {
+            Ok(()) => return Ok(()),
+            Err(failure) => failure,
+        };
+        // 每次都从头开始，已计入的进度清零。
+        if progressed {
+            ctx.status.downloaded.store(0, Ordering::Relaxed);
+        }
+        failures += 1;
+        if failure.is_permanent() || failures > config.max_attempts {
+            let message = if failures > 1 {
+                format!("{failure}; still failing after {} retries", failures - 1)
+            } else {
+                failure.to_string()
+            };
+            return Err(DownloadError::Failed { failure: failure.to_failure(), message });
+        }
+        observability::request_retry(&ctx.url, failures, &failure);
+        let delay = failure
+            .retry_after()
+            .unwrap_or_else(|| backoff(config.retry_base_delay, config.retry_max_delay, failures));
+        tokio::time::sleep(delay).await;
+    }
+}
+
+/// 把下载结果写入状态。取消状态由 `DownloadStatus::snapshot` 统一呈现。
+async fn finish(
+    status: &DownloadStatus,
+    url: &str,
+    total_size: u64,
+    started: Instant,
+    result: Result<(), DownloadError>,
+) {
+    match result {
+        Ok(()) => {
+            let elapsed = started.elapsed().as_millis() as u64;
+            observability::download_completed(url, total_size, elapsed);
+            status.mark_completed();
+        }
+        Err(DownloadError::Cancelled(_)) => {}
+        Err(err) => {
+            if !status.cancelled() {
+                observability::download_failed(url, &err);
+                status.fail(err.failure(), err.to_string()).await;
             }
         }
-    });
+    }
 }
 
 struct Scheduler {
@@ -212,7 +281,10 @@ impl Scheduler {
         let now = Instant::now();
         let mut plan = self.ctx.plan();
         let (pos, end) = (plan.segments[id].pos, plan.segments[id].end);
-        let others_connected = plan.connected() - usize::from(connected);
+        // 不能用 `connected` 来扣：认领到最后几个字节后写文件失败时，这一段
+        // 已经标记为 Done，不在 `plan.connected()` 里。
+        let counted = plan.segments[id].state == SegmentState::Running { connected: true };
+        let others_connected = plan.connected() - usize::from(counted);
 
         if matches!(failure, Failure::Io(_)) || (failure.is_permanent() && others_connected == 0) {
             observability::chunk_failed(&self.ctx.url, pos, end, &failure);
@@ -228,7 +300,7 @@ impl Scheduler {
             self.ctx
                 .status
                 .downloaded
-                .fetch_sub(discarded, std::sync::atomic::Ordering::Relaxed);
+                .fetch_sub(discarded, Ordering::Relaxed);
         }
 
         // 其他连接都正常、只有这条新连接没连上：服务器在限制并发，不算真正的失败。
@@ -261,6 +333,14 @@ impl Scheduler {
             .unwrap_or_else(|| backoff(config.retry_base_delay, config.retry_max_delay, failures));
         let release = plan.release(id, fresh_start, now + delay);
 
+        // 服务器对非零起点返回了完整文件，又没有连接能接手（前一段已结束）：
+        // 只靠重试会一直收到完整文件。改为接受完整响应、跳过起点之前的字节；
+        // Range 已不可靠，也不再切分新连接。
+        if failure.is_full_response() && matches!(release, Release::Requeued { .. }) {
+            self.ctx.accept_full_response.store(true, Ordering::Relaxed);
+            self.growth_enabled = false;
+        }
+
         match release {
             Release::Requeued { failures } if failures > config.max_attempts => {
                 observability::chunk_failed(&self.ctx.url, pos, end, &failure);
@@ -292,6 +372,91 @@ async fn sleep_until(deadline: Option<Instant>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::download::chunk::SegmentConfig;
+    use crate::net::NetClient;
+
+    const MB: u64 = 1024 * 1024;
+
+    fn scheduler(total_size: u64) -> Scheduler {
+        let client = NetClient::from_config(&Default::default()).unwrap();
+        let status = Arc::new(DownloadStatus::new(total_size));
+        let ctx = Arc::new(DownloadContext::new(
+            client,
+            "http://localhost/file",
+            "/nonexistent/file",
+            total_size,
+            status,
+            SegmentConfig::default(),
+        ));
+        Scheduler::new(ctx, 8, true)
+    }
+
+    /// 第一段已连上，再切出第二段，返回第二段的编号。
+    fn split_once(scheduler: &Scheduler) -> SegmentId {
+        let mut plan = scheduler.ctx.plan();
+        plan.start(0);
+        plan.mark_connected(0);
+        plan.split_largest(MB).unwrap().0
+    }
+
+    #[test]
+    fn write_failure_on_the_last_bytes_fails_the_task() {
+        let mut scheduler = scheduler(100);
+        {
+            let mut plan = scheduler.ctx.plan();
+            plan.start(0);
+            plan.mark_connected(0);
+            assert!(plan.claim(0, 100).finished);
+        }
+        let failure = Failure::Io(std::io::Error::other("disk full"));
+        let event = WorkerEvent::Failed {
+            id: 0,
+            failure,
+            connected: true,
+            progressed: true,
+        };
+        let Err(DownloadError::Failed { failure, .. }) = scheduler.handle(event) else {
+            panic!("write failure must fail the task");
+        };
+        assert_eq!(failure.kind, crate::download::DownloadFailureKind::FileWrite);
+    }
+
+    #[test]
+    fn whole_file_response_with_no_one_to_take_over_is_skipped_ahead() {
+        let mut scheduler = scheduler(10 * MB);
+        let second = split_once(&scheduler);
+        // 第一段写完退出，第二段没有前一段可以并入。
+        let first_remaining = scheduler.ctx.plan().segments[0].remaining();
+        assert!(scheduler.ctx.plan().claim(0, first_remaining).finished);
+
+        let failure = Failure::RangeIgnored { status: 200 };
+        let event = WorkerEvent::Failed {
+            id: second,
+            failure,
+            connected: false,
+            progressed: false,
+        };
+        assert!(scheduler.handle(event).is_ok());
+        assert!(scheduler.ctx.accept_full_response.load(Ordering::Relaxed));
+        assert!(!scheduler.growth_enabled);
+    }
+
+    #[test]
+    fn whole_file_response_merges_back_while_the_previous_segment_runs() {
+        let mut scheduler = scheduler(10 * MB);
+        let second = split_once(&scheduler);
+
+        let failure = Failure::RangeIgnored { status: 200 };
+        let event = WorkerEvent::Failed {
+            id: second,
+            failure,
+            connected: false,
+            progressed: false,
+        };
+        assert!(scheduler.handle(event).is_ok());
+        assert_eq!(scheduler.ctx.plan().segments[0].end, 10 * MB - 1);
+        assert!(!scheduler.ctx.accept_full_response.load(Ordering::Relaxed));
+    }
 
     #[test]
     fn backoff_doubles_and_caps() {

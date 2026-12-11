@@ -4,11 +4,10 @@
 
 use std::sync::Arc;
 
-use crate::download::chunk::{DownloadContext, SegmentConfig};
+use crate::download::chunk::{DownloadContext, SegmentConfig, StreamContext};
 use crate::download::failure::DownloadFailure;
-use crate::download::single::stream_download;
 use crate::download::status::{DownloadError, DownloadStatus};
-use crate::download::tasks::spawn_segmented_download;
+use crate::download::tasks::{spawn_segmented_download, spawn_stream_download};
 use crate::net::client::{NetClient, RemoteFileInfo};
 use crate::net::{ClientProvider, NetError};
 use crate::observability;
@@ -47,6 +46,8 @@ impl Downloader {
     /// 2. 创建并预分配本地文件
     /// 3. 启动后台调度：从一条连接开始，按需逐步切分出更多连接
     ///    （不支持 Range 时始终只用一条连接）
+    ///
+    /// 服务器没有给出文件大小时跳过 2，在后台用一条连接整份下载。
     ///
     /// 启动阶段的失败（探测被拒、创建文件失败等）不作为 `Err` 返回，而是
     /// 返回一个已失败的状态，与下载中途的失败一样携带结构化原因，宿主只需
@@ -92,10 +93,19 @@ impl Downloader {
     ) -> Result<Arc<DownloadStatus>, DownloadError> {
         let remote = probe_with_retry(&client, url, &self.config).await?;
 
-        // 服务器未提供 Content-Length（如 chunked 响应）：多线程分段无法预分配，
-        // 改用单线程流式下载，避免「建空文件 + 立即标记完成」的状态失效。
+        // 服务器未提供 Content-Length（如 chunked 响应）：无法预分配和分段，
+        // 改为单连接整份下载，同样在后台进行，失败后从头重试。
         if remote.total_size == 0 {
-            return stream_download(&client, url, output_path).await;
+            let status = Arc::new(DownloadStatus::new(0));
+            observability::download_started(url, 0, 1);
+            spawn_stream_download(StreamContext {
+                client,
+                url: url.to_string(),
+                path: output_path.to_string(),
+                status: Arc::clone(&status),
+                config: self.config.clone(),
+            });
+            return Ok(status);
         }
 
         let actual_thread_count = if remote.supports_range {
