@@ -20,35 +20,112 @@ use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 
 use crate::download::chunk::{
-    DownloadContext, Failure, StreamContext, WorkerEvent, run_segment, stream_whole,
+    DownloadContext, Failure, SegmentConfig, StreamContext, WorkerEvent, run_segment, stream_whole,
 };
+use crate::download::failure::{DownloadFailure, DownloadFailureKind};
+use crate::download::multi::prepare;
+use crate::download::ownership::PathClaim;
 use crate::download::segments::{Release, SegmentId, SegmentState};
 use crate::download::status::{DownloadError, DownloadStatus};
+use crate::net::client::{NetClient, RemoteFileInfo};
 use crate::observability;
+
+/// 服务器上的文件中途变化时，最多从头重下几次。
+const MAX_RESTARTS: u32 = 2;
+
+/// 一次分段下载需要的全部输入。
+pub(super) struct SegmentedJob {
+    pub client: NetClient,
+    pub url: String,
+    pub path: String,
+    pub status: Arc<DownloadStatus>,
+    pub config: SegmentConfig,
+    /// 探测结果；文件大小必须已知。
+    pub remote: RemoteFileInfo,
+    /// 同时使用的连接数上限。
+    pub max_connections: usize,
+    /// 对保存路径的登记，任务结束时注销。
+    pub claim: PathClaim,
+}
 
 /// 在后台启动分段下载，结束时把结果写入 `DownloadStatus`。
 ///
-/// - `max_connections`：同时使用的连接数上限
-/// - `supports_range`：探测结果；不支持 Range 时只用一条连接，失败后从头重下
-pub(super) fn spawn_segmented_download(
-    ctx: Arc<DownloadContext>,
-    max_connections: usize,
-    supports_range: bool,
-) {
+/// 不支持 Range 时只用一条连接，失败后从头重下。下载中发现服务器上的
+/// 文件变了（大小或内容对不上），重新探测、重建文件，用一条连接从头
+/// 重下，避免把两份文件拼在一起；最多 `MAX_RESTARTS` 次。
+/// 失败或取消时删除没下完的文件：没有断点续传，留着只会被误当成完整文件。
+pub(super) fn spawn_segmented_download(job: SegmentedJob) {
     tokio::spawn(async move {
         let started = Instant::now();
-        let result = Scheduler::new(Arc::clone(&ctx), max_connections, supports_range)
-            .run()
-            .await;
-        if result.is_ok() {
-            tracing::debug!(
-                target: observability::DOWNLOAD_TARGET,
-                url = %ctx.url,
-                peak_connections = ctx.peak_connections.load(Ordering::Relaxed),
-                "segmented download finished"
+        let SegmentedJob {
+            client,
+            url,
+            path,
+            status,
+            config,
+            mut remote,
+            mut max_connections,
+            claim,
+        } = job;
+        let mut restarts = 0;
+        let result = loop {
+            let ctx = Arc::new(DownloadContext::new(
+                client.clone(),
+                &url,
+                &path,
+                remote.total_size,
+                Arc::clone(&status),
+                config.clone(),
+            ));
+            let result = Scheduler::new(Arc::clone(&ctx), max_connections, remote.supports_range)
+                .run()
+                .await;
+            if result.is_ok() {
+                tracing::debug!(
+                    target: observability::DOWNLOAD_TARGET,
+                    url = %url,
+                    peak_connections = ctx.peak_connections.load(Ordering::Relaxed),
+                    "segmented download finished"
+                );
+            }
+            let changed = matches!(
+                &result,
+                Err(err) if err.failure().kind == DownloadFailureKind::FileChanged
             );
-        }
-        finish(&ctx.status, &ctx.url, ctx.total_size, started, result).await;
+            if !changed || restarts >= MAX_RESTARTS {
+                break result;
+            }
+            restarts += 1;
+            tracing::warn!(
+                target: observability::DOWNLOAD_TARGET,
+                url = %url,
+                restarts,
+                "file on server changed, downloading again from the start with one connection"
+            );
+
+            let cancel = status.cancel_token.clone();
+            let prepared = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => Err(DownloadError::Cancelled("download cancelled".to_string())),
+                prepared = prepare(&client, &url, &path, &config) => prepared,
+            };
+            match prepared {
+                Ok(info) if info.total_size > 0 => remote = info,
+                Ok(_) => {
+                    break Err(DownloadError::Failed {
+                        failure: DownloadFailure::new(DownloadFailureKind::FileChanged),
+                        message: "file on server changed and no longer reports its size"
+                            .to_string(),
+                    });
+                }
+                Err(err) => break Err(err),
+            }
+            status.restart(remote.total_size);
+            max_connections = 1;
+        };
+        claim.release(result.is_err());
+        let total = status.total_size.load(Ordering::Relaxed);
+        finish(&status, &url, total, started, result).await;
     });
 }
 
@@ -56,7 +133,7 @@ pub(super) fn spawn_segmented_download(
 ///
 /// 重试规则与不支持 Range 的分段下载相同：每次失败都计数（从头重下不算
 /// 进展），超过 `max_attempts` 次或遇到无法恢复的错误才判定失败。
-pub(super) fn spawn_stream_download(ctx: StreamContext) {
+pub(super) fn spawn_stream_download(ctx: StreamContext, claim: PathClaim) {
     tokio::spawn(async move {
         let started = Instant::now();
         let cancel = ctx.status.cancel_token.clone();
@@ -65,10 +142,8 @@ pub(super) fn spawn_stream_download(ctx: StreamContext) {
             _ = cancel.cancelled() => Err(DownloadError::Cancelled("download cancelled".to_string())),
             result = stream_with_retry(&ctx) => result,
         };
-        if matches!(result, Err(DownloadError::Cancelled(_))) {
-            // 没有总大小，留下的半个文件无从判断是否完整。
-            let _ = tokio::fs::remove_file(&ctx.path).await;
-        }
+        // 没下完的文件留着只会被误当成完整文件。
+        claim.release(result.is_err());
         let total = ctx.status.downloaded.load(Ordering::Relaxed);
         finish(&ctx.status, &ctx.url, total, started, result).await;
     });
@@ -204,7 +279,8 @@ impl Scheduler {
                 _ = sleep_until(wake), if wake.is_some() => {}
             }
         };
-        self.workers.abort_all();
+        // 等连接真正退出（释放文件句柄）再返回，之后才能删除文件。
+        self.workers.shutdown().await;
         result
     }
 
@@ -286,7 +362,9 @@ impl Scheduler {
         let counted = plan.segments[id].state == SegmentState::Running { connected: true };
         let others_connected = plan.connected() - usize::from(counted);
 
-        if matches!(failure, Failure::Io(_)) || (failure.is_permanent() && others_connected == 0) {
+        if matches!(failure, Failure::Io(_) | Failure::Changed(_))
+            || (failure.is_permanent() && others_connected == 0)
+        {
             observability::chunk_failed(&self.ctx.url, pos, end, &failure);
             return Err(DownloadError::Failed {
                 failure: failure.to_failure(),
@@ -419,6 +497,23 @@ mod tests {
             panic!("write failure must fail the task");
         };
         assert_eq!(failure.kind, crate::download::DownloadFailureKind::FileWrite);
+    }
+
+    #[test]
+    fn a_changed_file_stops_the_round_even_with_other_connections() {
+        let mut scheduler = scheduler(10 * MB);
+        let second = split_once(&scheduler);
+        let failure = Failure::Changed("server now reports 1 bytes".to_string());
+        let event = WorkerEvent::Failed {
+            id: second,
+            failure,
+            connected: false,
+            progressed: false,
+        };
+        let Err(err) = scheduler.handle(event) else {
+            panic!("a changed file must stop this round");
+        };
+        assert_eq!(err.failure().kind, DownloadFailureKind::FileChanged);
     }
 
     #[test]

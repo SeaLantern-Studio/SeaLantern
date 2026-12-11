@@ -11,7 +11,7 @@ use std::time::{Duration, SystemTime};
 use reqwest::StatusCode;
 use reqwest::header::{CONTENT_RANGE, RANGE, RETRY_AFTER};
 use tokio::fs::OpenOptions;
-use tokio::io::{AsyncSeekExt, AsyncWriteExt, BufWriter, SeekFrom};
+use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt, BufWriter, SeekFrom};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::download::failure::{DownloadFailure, DownloadFailureKind};
@@ -25,6 +25,14 @@ const PROGRESS_FLUSH_BYTES: u64 = 256 * 1024;
 
 /// `Retry-After` 最多等待多久，避免服务器给出过长的等待时间。
 const MAX_RETRY_AFTER: Duration = Duration::from_secs(60);
+
+/// 下载请求的整体超时，覆盖客户端默认的 120 秒。
+///
+/// 客户端的整体超时从发出请求一直算到响应体读完，大文件或慢速镜像一条
+/// 连接往往要读几分钟，会被中途切断（不支持 Range 时只能从头重下，永远
+/// 下不完）。卡住由 `stall_timeout` 和客户端的读超时判断，这里只防止
+/// 请求无限期挂着。
+const DOWNLOAD_REQUEST_TIMEOUT: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// 分段下载的调度参数。
 #[derive(Debug, Clone)]
@@ -153,6 +161,8 @@ pub(super) enum Failure {
     EarlyEof,
     /// 本地文件读写失败。
     Io(std::io::Error),
+    /// 服务器上的文件和开始下载时不是同一份（大小或内容对不上）。
+    Changed(String),
 }
 
 impl Failure {
@@ -178,6 +188,7 @@ impl Failure {
                 DownloadFailure::new(DownloadFailureKind::Network)
             }
             Failure::Io(_) => DownloadFailure::new(DownloadFailureKind::FileWrite),
+            Failure::Changed(_) => DownloadFailure::new(DownloadFailureKind::FileChanged),
         }
     }
 
@@ -223,6 +234,7 @@ impl std::fmt::Display for Failure {
             }
             Failure::EarlyEof => write!(f, "connection closed before the transfer completed"),
             Failure::Io(err) => write!(f, "failed to write file: {err}"),
+            Failure::Changed(detail) => write!(f, "file on server changed: {detail}"),
         }
     }
 }
@@ -268,14 +280,26 @@ async fn transfer(
         .get_reqwest_client()
         .get(&ctx.url)
         .header(RANGE, format!("bytes={}-{}", start, ctx.total_size - 1))
+        .timeout(DOWNLOAD_REQUEST_TIMEOUT)
         .send();
     let mut response = tokio::time::timeout(stall, request)
         .await
         .map_err(|_| Failure::Stalled(stall))?
         .map_err(|err| Failure::Network(describe_reqwest_error(&err)))?;
 
-    let mut skip =
-        check_response(&response, start, ctx.accept_full_response.load(Ordering::Relaxed))?;
+    let mut skip = check_response(
+        &response,
+        start,
+        ctx.total_size,
+        ctx.accept_full_response.load(Ordering::Relaxed),
+    )?;
+    // 要跳过的开头里已经落盘的部分，逐字节核对，确认是同一份文件。
+    let verify = if skip > 0 {
+        ctx.plan().flushed_ranges()
+    } else {
+        Vec::new()
+    };
+    let mut reader = None;
     ctx.plan().mark_connected(id);
     *connected = true;
     let _ = events.send(WorkerEvent::Connected);
@@ -292,6 +316,7 @@ async fn transfer(
         .map_err(Failure::Io)?;
 
     let mut unreported = 0u64;
+    let mut written = start;
     let streamed = async {
         loop {
             let chunk = match tokio::time::timeout(stall, response.chunk()).await {
@@ -301,8 +326,13 @@ async fn transfer(
                 Ok(Ok(Some(chunk))) => chunk,
             };
 
-            // 完整文件的响应：先丢掉起点之前的字节。
+            // 完整文件的响应：先丢掉起点之前的字节（丢之前核对已落盘的部分）。
             let skipped = skip.min(chunk.len() as u64);
+            if skipped > 0 {
+                let offset = start - skip;
+                verify_skipped(&mut reader, &ctx.path, &verify, offset, &chunk[..skipped as usize])
+                    .await?;
+            }
             skip -= skipped;
             let data = &chunk[skipped as usize..];
             if data.is_empty() {
@@ -316,6 +346,7 @@ async fn transfer(
                     .await
                     .map_err(Failure::Io)?;
                 *progressed = true;
+                written += claim.allowed;
                 unreported += claim.allowed;
                 if unreported >= PROGRESS_FLUSH_BYTES {
                     add_progress(&ctx.status, unreported);
@@ -335,8 +366,45 @@ async fn transfer(
     add_progress(&ctx.status, unreported);
     match (streamed, flushed) {
         (_, Err(err)) => Err(Failure::Io(err)),
-        (result, Ok(())) => result,
+        (result, Ok(())) => {
+            ctx.plan().mark_flushed(id, written);
+            result
+        }
     }
+}
+
+/// 核对完整文件响应里要跳过的字节：和已落盘的部分（`flushed`）逐字节比较。
+///
+/// `offset` 是 `data` 在文件中的位置。对不上说明服务器上已经不是同一份文件。
+async fn verify_skipped(
+    reader: &mut Option<tokio::fs::File>,
+    path: &str,
+    flushed: &[(u64, u64)],
+    offset: u64,
+    data: &[u8],
+) -> Result<(), Failure> {
+    let end = offset + data.len() as u64;
+    for &(from, to) in flushed {
+        let (lo, hi) = (from.max(offset), to.min(end));
+        if lo >= hi {
+            continue;
+        }
+        if reader.is_none() {
+            *reader = Some(tokio::fs::File::open(path).await.map_err(Failure::Io)?);
+        }
+        let file = reader.as_mut().expect("reader opened above");
+        let mut on_disk = vec![0u8; (hi - lo) as usize];
+        file.seek(SeekFrom::Start(lo)).await.map_err(Failure::Io)?;
+        file.read_exact(&mut on_disk).await.map_err(Failure::Io)?;
+        let received = &data[(lo - offset) as usize..(hi - offset) as usize];
+        if let Some(i) = on_disk.iter().zip(received).position(|(a, b)| a != b) {
+            return Err(Failure::Changed(format!(
+                "content at byte {} differs from what was already downloaded",
+                lo + i as u64
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// 文件大小未知时整份下载一次：从头请求，写到响应结束为止。
@@ -348,12 +416,17 @@ pub(super) async fn stream_whole(
     progressed: &mut bool,
 ) -> Result<(), Failure> {
     let stall = ctx.config.stall_timeout;
-    let request = ctx.client.get_reqwest_client().get(&ctx.url).send();
+    let request = ctx
+        .client
+        .get_reqwest_client()
+        .get(&ctx.url)
+        .timeout(DOWNLOAD_REQUEST_TIMEOUT)
+        .send();
     let mut response = tokio::time::timeout(stall, request)
         .await
         .map_err(|_| Failure::Stalled(stall))?
         .map_err(|err| Failure::Network(describe_reqwest_error(&err)))?;
-    check_response(&response, 0, false)?;
+    check_response(&response, 0, 0, false)?;
 
     if let Some(parent) = std::path::Path::new(&ctx.path).parent() {
         tokio::fs::create_dir_all(parent)
@@ -410,27 +483,29 @@ fn add_progress(status: &DownloadStatus, bytes: u64) {
 
 /// 检查服务器是否返回了从 `start` 开始的数据，返回需要先跳过的字节数。
 ///
+/// - `total_size`：开始下载时的文件大小，0 表示未知（不核对）
 /// - `accept_full_response`：服务器忽略 Range 返回完整文件时，是否跳过起点
-///   之前的字节继续使用（否则视为 `RangeIgnored`）。
+///   之前的字节继续使用（否则视为 `RangeIgnored`）
 fn check_response(
     response: &reqwest::Response,
     start: u64,
+    total_size: u64,
     accept_full_response: bool,
 ) -> Result<u64, Failure> {
     let status = response.status();
-    if status == StatusCode::PARTIAL_CONTENT {
-        return match content_range_start(response) {
-            Some(actual) if actual == start => Ok(0),
-            _ => Err(Failure::RangeIgnored { status: status.as_u16() }),
-        };
-    }
     if status.is_success() {
-        // 200 返回的是完整文件：从头下载时直接使用，否则要先跳过起点之前的部分。
-        return if start == 0 || accept_full_response {
-            Ok(start)
-        } else {
-            Err(Failure::RangeIgnored { status: status.as_u16() })
-        };
+        let content_range = response
+            .headers()
+            .get(CONTENT_RANGE)
+            .and_then(|value| value.to_str().ok());
+        return check_body(
+            status.as_u16(),
+            content_range,
+            response.content_length(),
+            start,
+            total_size,
+            accept_full_response,
+        );
     }
     if status == StatusCode::TOO_MANY_REQUESTS || status == StatusCode::SERVICE_UNAVAILABLE {
         return Err(Failure::Throttled {
@@ -441,11 +516,63 @@ fn check_response(
     Err(Failure::Http(status.as_u16()))
 }
 
-/// 解析 `Content-Range: bytes <start>-<end>/<total>` 中的起点。
-fn content_range_start(response: &reqwest::Response) -> Option<u64> {
-    let value = response.headers().get(CONTENT_RANGE)?.to_str().ok()?;
+/// 检查成功响应的内容是否可用，参数见 `check_response`。
+///
+/// 响应里的文件大小（206 的 `Content-Range` 总大小、200 的 `Content-Length`）
+/// 和开始时不同，说明服务器上已经换了文件（比如镜像站的不同节点版本不同），
+/// 和已下载的部分拼在一起会得到坏文件。
+fn check_body(
+    status: u16,
+    content_range: Option<&str>,
+    content_length: Option<u64>,
+    start: u64,
+    total_size: u64,
+    accept_full_response: bool,
+) -> Result<u64, Failure> {
+    let changed = |reported: u64| {
+        Failure::Changed(format!("server now reports {reported} bytes, expected {total_size}"))
+    };
+    if status == StatusCode::PARTIAL_CONTENT.as_u16() {
+        let Some((actual, total)) = content_range.and_then(parse_content_range) else {
+            return Err(Failure::RangeIgnored { status });
+        };
+        if let Some(total) = total
+            && total_size > 0
+            && total != total_size
+        {
+            return Err(changed(total));
+        }
+        return if actual == start {
+            Ok(0)
+        } else {
+            Err(Failure::RangeIgnored { status })
+        };
+    }
+    // 其他 2xx 返回的是完整文件。
+    if let Some(length) = content_length
+        && total_size > 0
+        && length != total_size
+    {
+        return Err(changed(length));
+    }
+    // 从头下载时直接使用，否则要先跳过起点之前的部分。
+    if start == 0 || accept_full_response {
+        Ok(start)
+    } else {
+        Err(Failure::RangeIgnored { status })
+    }
+}
+
+/// 解析 `Content-Range: bytes <start>-<end>/<total>`，返回起点和总大小（`*` 为未知）。
+fn parse_content_range(value: &str) -> Option<(u64, Option<u64>)> {
     let range = value.trim().strip_prefix("bytes")?.trim_start();
-    range.split('-').next()?.trim().parse().ok()
+    let (span, total) = range.split_once('/')?;
+    let start = span.split('-').next()?.trim().parse().ok()?;
+    let total = match total.trim() {
+        "*" => None,
+        total => Some(total.parse().ok()?),
+    };
+    Some((start, total))
 }
 
 fn retry_after(response: &reqwest::Response) -> Option<Duration> {
@@ -515,6 +642,63 @@ mod tests {
         assert_eq!(parse_retry_after("Wed, 21 Oct 2015 07:27:00 GMT", now), Some(Duration::ZERO));
         assert_eq!(parse_retry_after("3600", now), Some(MAX_RETRY_AFTER));
         assert_eq!(parse_retry_after("soon", now), None);
+    }
+
+    #[test]
+    fn content_range_gives_start_and_total() {
+        assert_eq!(parse_content_range("bytes 100-199/1000"), Some((100, Some(1000))));
+        assert_eq!(parse_content_range("bytes 0-0/*"), Some((0, None)));
+        assert_eq!(parse_content_range("items 0-1/2"), None);
+    }
+
+    #[test]
+    fn responses_for_a_different_file_size_are_rejected() {
+        let changed = |r: Result<u64, Failure>| matches!(r, Err(Failure::Changed(_)));
+        // 206：总大小对得上才用，起点不对按忽略 Range 处理。
+        assert_eq!(check_body(206, Some("bytes 10-99/100"), Some(90), 10, 100, false).unwrap(), 0);
+        assert!(changed(check_body(206, Some("bytes 10-119/120"), Some(110), 10, 100, false)));
+        assert!(check_body(206, Some("bytes 10-99/*"), None, 10, 100, false).is_ok());
+        assert!(matches!(
+            check_body(206, Some("bytes 0-99/100"), Some(100), 10, 100, false),
+            Err(Failure::RangeIgnored { status: 206 })
+        ));
+        // 200：完整文件，长度要和开始时一样。
+        assert!(changed(check_body(200, None, Some(120), 0, 100, false)));
+        assert!(matches!(
+            check_body(200, None, Some(100), 10, 100, false),
+            Err(Failure::RangeIgnored { status: 200 })
+        ));
+        assert_eq!(check_body(200, None, Some(100), 10, 100, true).unwrap(), 10);
+        // 大小未知时不核对。
+        assert_eq!(check_body(200, None, None, 0, 0, false).unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn skipped_bytes_must_match_what_is_on_disk() {
+        let path = std::env::temp_dir().join(format!("sl-verify-{}.bin", uuid::Uuid::new_v4()));
+        std::fs::write(&path, b"0123456789\0\0\0\0\0").unwrap();
+        let path_str = path.to_str().unwrap();
+        // 只有 0..10 落了盘，10..15 还是空的，不参与核对。
+        let flushed = [(0, 10)];
+
+        let mut reader = None;
+        assert!(
+            verify_skipped(&mut reader, path_str, &flushed, 4, b"456789xyz")
+                .await
+                .is_ok()
+        );
+        let mut reader = None;
+        let result = verify_skipped(&mut reader, path_str, &flushed, 4, b"45X789").await;
+        assert!(matches!(result, Err(Failure::Changed(detail)) if detail.contains("byte 6")));
+        // 没有落盘区间时不需要打开文件。
+        let mut reader = None;
+        assert!(
+            verify_skipped(&mut reader, "/nonexistent", &[], 0, b"abc")
+                .await
+                .is_ok()
+        );
+
+        std::fs::remove_file(&path).unwrap();
     }
 
     #[test]

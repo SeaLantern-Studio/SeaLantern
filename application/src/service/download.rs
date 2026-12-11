@@ -135,6 +135,7 @@ fn to_failure_code(kind: DownloadFailureKind) -> DownloadFailureCode {
         DownloadFailureKind::AccessDenied => DownloadFailureCode::AccessDenied,
         DownloadFailureKind::ServerError => DownloadFailureCode::ServerError,
         DownloadFailureKind::RangeUnsupported => DownloadFailureCode::RangeUnsupported,
+        DownloadFailureKind::FileChanged => DownloadFailureCode::FileChanged,
         DownloadFailureKind::Network => DownloadFailureCode::Network,
         DownloadFailureKind::FileWrite => DownloadFailureCode::FileWrite,
         DownloadFailureKind::Cancelled => DownloadFailureCode::Cancelled,

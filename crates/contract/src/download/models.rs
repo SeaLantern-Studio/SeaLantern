@@ -96,6 +96,8 @@ pub enum DownloadFailureCode {
     ServerError,
     /// 服务器不支持断点续传，下载无法完成。
     RangeUnsupported,
+    /// 下载期间服务器上的文件发生了变化，重新下载后仍不一致。
+    FileChanged,
     /// 网络连接失败或中断，重试后仍然失败。
     Network,
     /// 本地文件创建或写入失败。

@@ -33,6 +33,8 @@ pub(super) struct Segment {
     pub start: u64,
     /// 下一个要写入的字节位置（已被连接认领的字节都在它之前）。
     pub pos: u64,
+    /// `start..flushed` 已确认落盘（连接退出前落盘成功后更新）。
+    pub flushed: u64,
     /// 终点（含）。`pos > end` 表示这一段已经没有剩余字节。
     pub end: u64,
     pub state: SegmentState,
@@ -87,6 +89,7 @@ impl SegmentPlan {
             segments: vec![Segment {
                 start: 0,
                 pos: 0,
+                flushed: 0,
                 end: total_size - 1,
                 state: SegmentState::Idle,
                 failures: 0,
@@ -109,6 +112,24 @@ impl SegmentPlan {
             seg.state = SegmentState::Done;
         }
         Claim { allowed, finished }
+    }
+
+    /// 连接落盘成功：`start..upto` 已写入文件。
+    pub fn mark_flushed(&mut self, id: SegmentId, upto: u64) {
+        let seg = &mut self.segments[id];
+        seg.flushed = seg.flushed.max(upto);
+    }
+
+    /// 已确认落盘的区间 `[start, end)`，按起点排序。
+    pub fn flushed_ranges(&self) -> Vec<(u64, u64)> {
+        let mut ranges: Vec<(u64, u64)> = self
+            .segments
+            .iter()
+            .filter(|s| s.flushed > s.start)
+            .map(|s| (s.start, s.flushed))
+            .collect();
+        ranges.sort_unstable();
+        ranges
     }
 
     /// 标记连接已开始传输。
@@ -150,6 +171,7 @@ impl SegmentPlan {
         self.segments.push(Segment {
             start: mid,
             pos: mid,
+            flushed: mid,
             end,
             state: SegmentState::Running { connected: false },
             failures: 0,
@@ -194,6 +216,7 @@ impl SegmentPlan {
         let seg = &mut self.segments[id];
         let discarded = seg.pos;
         seg.pos = 0;
+        seg.flushed = 0;
         discarded
     }
 
@@ -384,6 +407,22 @@ mod tests {
         plan.claim(0, 30);
         assert_eq!(plan.rewind(0), 30);
         assert_eq!(plan.segments[0].pos, 0);
+    }
+
+    #[test]
+    fn flushed_ranges_only_cover_what_reached_the_disk() {
+        let mut plan = connected_plan(10 * 1024 * 1024);
+        let (second, mid) = plan.split_largest(1024 * 1024).unwrap();
+        plan.mark_connected(second);
+        plan.claim(0, 100);
+        plan.claim(second, 50);
+        // 认领了但还没落盘的不算。
+        assert!(plan.flushed_ranges().is_empty());
+        plan.mark_flushed(second, mid + 50);
+        plan.mark_flushed(0, 100);
+        assert_eq!(plan.flushed_ranges(), vec![(0, 100), (mid, mid + 50)]);
+        plan.rewind(0);
+        assert_eq!(plan.flushed_ranges(), vec![(mid, mid + 50)]);
     }
 
     fn seg(start: u64, end: u64, done: bool, active: bool) -> DownloadSegment {

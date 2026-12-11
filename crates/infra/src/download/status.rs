@@ -4,7 +4,7 @@
 //! 和统一的错误类型 `DownloadError`。
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 
 use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
@@ -134,8 +134,8 @@ pub struct DownloadSegment {
 /// 字段在 `download` 模块内可见（由分段层和传输层直接访问），
 /// 外部代码通过 `snapshot()` / `cancel()` 等公共方法交互。
 pub struct DownloadStatus {
-    /// 文件总大小
-    pub(super) total_size: u64,
+    /// 文件总大小；服务器上的文件中途变化、从头重下时会更新
+    pub(super) total_size: AtomicU64,
     /// 已下载的字节数（原子计数器，线程安全）
     pub(super) downloaded: AtomicU64,
     /// 是否已下载完成（下载主体结束后置位，与 total_size 无关）
@@ -146,8 +146,8 @@ pub struct DownloadStatus {
     pub(super) failure: Mutex<Option<DownloadFailure>>,
     /// 取消令牌
     pub(super) cancel_token: CancellationToken,
-    /// 分段下载的计划，用于在快照中给出已下载的区间。
-    plan: OnceLock<Arc<Mutex<SegmentPlan>>>,
+    /// 分段下载的计划，用于在快照中给出已下载的区间；从头重下时替换。
+    plan: Mutex<Option<Arc<Mutex<SegmentPlan>>>>,
 }
 
 impl DownloadStatus {
@@ -158,23 +158,30 @@ impl DownloadStatus {
     /// - `total_size`: 文件总大小
     pub fn new(total_size: u64) -> Self {
         Self {
-            total_size,
+            total_size: AtomicU64::new(total_size),
             downloaded: AtomicU64::new(0),
             completed: AtomicBool::new(false),
             error_message: RwLock::new(None),
             failure: Mutex::new(None),
             cancel_token: CancellationToken::new(),
-            plan: OnceLock::new(),
+            plan: Mutex::new(None),
         }
     }
 
-    /// 关联分段计划，之后的快照会带上已下载的区间。
+    /// 关联分段计划（替换之前的），之后的快照会带上已下载的区间。
     pub(super) fn attach_plan(&self, plan: Arc<Mutex<SegmentPlan>>) {
-        let _ = self.plan.set(plan);
+        *self.plan.lock().unwrap_or_else(|p| p.into_inner()) = Some(plan);
+    }
+
+    /// 从头重下前清零进度，并换成新的文件大小。
+    pub(super) fn restart(&self, total_size: u64) {
+        self.total_size.store(total_size, Ordering::Relaxed);
+        self.downloaded.store(0, Ordering::Relaxed);
     }
 
     fn segments(&self) -> Vec<DownloadSegment> {
-        self.plan.get().map_or_else(Vec::new, |plan| {
+        let plan = self.plan.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        plan.map_or_else(Vec::new, |plan| {
             plan.lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .progress()
@@ -222,6 +229,7 @@ impl DownloadStatus {
     /// 确保前端可以通过 `is_finished` 检测到已取消的状态。
     pub async fn snapshot(&self) -> DownloadSnapshot {
         let downloaded = self.downloaded.load(Ordering::Relaxed);
+        let total_size = self.total_size.load(Ordering::Relaxed);
         let error = self.error_message.read().await.clone();
 
         let is_cancelled = self.cancelled() && error.is_none();
@@ -241,9 +249,9 @@ impl DownloadStatus {
 
         DownloadSnapshot {
             downloaded,
-            total_size: self.total_size,
-            progress_percentage: if self.total_size > 0 {
-                (downloaded as f64 / self.total_size as f64) * 100.0
+            total_size,
+            progress_percentage: if total_size > 0 {
+                (downloaded as f64 / total_size as f64) * 100.0
             } else {
                 // 未知总大小时：已完成显示 100，否则显示 0（避免瞬时误判完成）。
                 if self.completed.load(Ordering::Relaxed) {
@@ -254,7 +262,7 @@ impl DownloadStatus {
             },
             is_finished: self.completed.load(Ordering::Relaxed) || error.is_some() || is_cancelled,
             error: if is_cancelled {
-                Some("下载已取消".to_string())
+                Some("download cancelled".to_string())
             } else {
                 error
             },
@@ -292,7 +300,7 @@ mod tests {
         status.cancel();
         let snap = status.snapshot().await;
         assert!(snap.is_finished);
-        assert_eq!(snap.error.unwrap(), "下载已取消");
+        assert_eq!(snap.error.unwrap(), "download cancelled");
     }
 
     #[tokio::test]
@@ -305,7 +313,7 @@ mod tests {
         status.cancel();
         let snap_after = status.snapshot().await;
         assert!(snap_after.is_finished);
-        assert_eq!(snap_after.error.unwrap(), "下载已取消");
+        assert_eq!(snap_after.error.unwrap(), "download cancelled");
         assert_eq!(snap_after.downloaded, 300);
     }
 }

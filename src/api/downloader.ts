@@ -11,6 +11,7 @@ export type DownloadFailureCode =
   | "access_denied"
   | "server_error"
   | "range_unsupported"
+  | "file_changed"
   | "network"
   | "file_write"
   | "cancelled"
@@ -48,6 +49,7 @@ const KNOWN_FAILURE_CODES: ReadonlySet<string> = new Set<DownloadFailureCode>([
   "access_denied",
   "server_error",
   "range_unsupported",
+  "file_changed",
   "network",
   "file_write",
   "cancelled",
