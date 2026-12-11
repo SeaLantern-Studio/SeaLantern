@@ -148,6 +148,9 @@ pub struct DownloadStatus {
     pub(super) cancel_token: CancellationToken,
     /// 分段下载的计划，用于在快照中给出已下载的区间；从头重下时替换。
     plan: Mutex<Option<Arc<Mutex<SegmentPlan>>>>,
+    /// 最近一轮分段下载的上下文，供场景测试检查连接数等内部状态。
+    #[cfg(test)]
+    pub(super) last_context: Mutex<Option<Arc<crate::download::chunk::DownloadContext>>>,
 }
 
 impl DownloadStatus {
@@ -165,6 +168,8 @@ impl DownloadStatus {
             failure: Mutex::new(None),
             cancel_token: CancellationToken::new(),
             plan: Mutex::new(None),
+            #[cfg(test)]
+            last_context: Mutex::new(None),
         }
     }
 

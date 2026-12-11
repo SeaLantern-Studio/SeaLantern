@@ -10,10 +10,14 @@ pub mod failure;
 pub mod manager;
 pub(crate) mod multi;
 pub(crate) mod ownership;
+#[cfg(test)]
+mod scenarios;
 pub(crate) mod segments;
 pub(crate) mod single;
 pub mod status;
 pub(crate) mod tasks;
+#[cfg(test)]
+mod test_server;
 
 pub use failure::{DownloadFailure, DownloadFailureKind};
 pub use manager::DownloadManager;

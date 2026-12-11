@@ -40,6 +40,12 @@ impl Downloader {
         }
     }
 
+    /// 使用自定义调度参数创建下载器（场景测试用较短的超时与退避）。
+    #[cfg(test)]
+    pub(crate) fn with_config(client_provider: ClientProvider, config: SegmentConfig) -> Self {
+        Self { client_provider, config }
+    }
+
     /// 下载文件并返回一个可查询进度的状态句柄。
     ///
     /// 流程：

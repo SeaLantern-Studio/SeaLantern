@@ -77,6 +77,10 @@ pub(super) fn spawn_segmented_download(job: SegmentedJob) {
                 Arc::clone(&status),
                 config.clone(),
             ));
+            #[cfg(test)]
+            {
+                *status.last_context.lock().unwrap() = Some(Arc::clone(&ctx));
+            }
             let result = Scheduler::new(Arc::clone(&ctx), max_connections, remote.supports_range)
                 .run()
                 .await;
