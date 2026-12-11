@@ -7,6 +7,7 @@ export type SettingsGroup =
   | "Network"
   | "ServerDefaults"
   | "Console"
+  | "Automation"
   | "Appearance"
   | "Window"
   | "Developer"
@@ -34,6 +35,8 @@ export interface AppSettings {
   console_font_family: string;
   console_letter_spacing: number;
   max_log_lines: number;
+  /** 每个自动任务最多保留几条未执行记录。 */
+  automation_skip_keep: number;
   cached_java_list: JavaInfo[];
   background_image: string;
   background_opacity: number;
@@ -84,6 +87,7 @@ export interface PartialSettings {
   console_font_family?: string;
   console_letter_spacing?: number;
   max_log_lines?: number;
+  automation_skip_keep?: number;
   cached_java_list?: JavaInfo[];
   background_image?: string;
   background_opacity?: number;

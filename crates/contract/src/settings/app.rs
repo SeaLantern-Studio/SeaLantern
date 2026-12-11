@@ -76,6 +76,8 @@ pub enum SettingsGroup {
     PluginCommands,
     /// 实例注册表：主资源目录、附加服务器目录、信任与忽略名单。
     Registry,
+    /// 自动任务。
+    Automation,
 }
 
 /// 完整的应用设置。
@@ -105,6 +107,9 @@ pub struct AppSettings {
     pub console_letter_spacing: i32,
     pub max_log_lines: u32,
     pub console_drop_empty_line: bool,
+
+    /// 每个自动任务最多保留几条未执行记录，超出删最旧的。
+    pub automation_skip_keep: u32,
 
     pub background_image: String,
     pub background_opacity: f32,
@@ -169,6 +174,7 @@ impl Default for AppSettings {
             console_font_family: String::new(),
             console_letter_spacing: 0,
             max_log_lines: 5000,
+            automation_skip_keep: 500,
             console_drop_empty_line: true,
             background_image: String::new(),
             background_opacity: 0.3,
@@ -317,6 +323,10 @@ impl AppSettings {
             || self.console_drop_empty_line != other.console_drop_empty_line
         {
             groups.push(SettingsGroup::Console);
+        }
+
+        if self.automation_skip_keep != other.automation_skip_keep {
+            groups.push(SettingsGroup::Automation);
         }
 
         if self.background_image != other.background_image

@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" class="si si-clock" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <style>    /* 时钟：静止时指向当前时间（角度由 utils/clockIconTime.ts 写到根元素上），悬停时分针转圈。
+       只给分针加动画：侧边栏移出时会等每个动画跑完当前一轮再停，周期必须短 */
+    .si-clock .hand-pos, .si-clock .minute { transform-origin: 12px 12px; }
+    .si-clock .hour-pos { transform: rotate(var(--sl-clock-hour, 90deg)); }
+    .si-clock .minute-pos { transform: rotate(var(--sl-clock-minute, 0deg)); }
+    .si-clock .minute { animation: sl-clock-hand 4s linear infinite; animation-play-state: var(--sl-anim-play, paused); }
+    @keyframes sl-clock-hand { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+    .si-clock:hover { --sl-anim-play: running; }
+  </style>
+  <circle cx="12" cy="12" r="10"/>
+  <g class="hand-pos hour-pos"><path d="M12 12V8.5"/></g>
+  <g class="hand-pos minute-pos"><path class="minute" d="M12 12V6.5"/></g>
+</svg>

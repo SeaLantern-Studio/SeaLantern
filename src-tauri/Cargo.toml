@@ -11,6 +11,7 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 tauri = { version = "2.9", features = ["macos-private-api", "protocol-asset", "tray-icon"] }
+chrono = { version = "0.4", features = ["serde"] }
 tauri-plugin-dialog = "2.6"
 tauri-plugin-fs = "2.4"
 tauri-plugin-http = "2.5"
@@ -28,6 +29,7 @@ async-trait = "0.1.91"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1.53.1", features = ["sync", "rt", "time"] }
+tauri-plugin-notification = "2.8"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_System_Registry"] }

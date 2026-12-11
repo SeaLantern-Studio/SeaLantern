@@ -10,7 +10,7 @@ use axum::response::{IntoResponse, Response};
 use serde::Serialize;
 
 use sealantern_contract::{
-    ConsoleServiceError, CronTaskServiceError, DownloadServiceError, InstanceServiceError,
+    AutomationServiceError, ConsoleServiceError, DownloadServiceError, InstanceServiceError,
     PlayerPositionServiceError, ProvisioningServiceError, ServerServiceError, SettingsServiceError,
     SystemServiceError, UpdateCheckServiceError, WorldMapServiceError,
 };
@@ -52,40 +52,22 @@ impl HttpError {
         }
     }
 
-    /// 由定时任务契约错误构建 HTTP 错误。
-    pub fn from_cron_error(error: CronTaskServiceError) -> Self {
-        match error {
-            CronTaskServiceError::TaskNotFound => Self {
-                status: StatusCode::NOT_FOUND,
-                code: "cron_task_not_found",
-                message: error.to_string(),
-            },
-            CronTaskServiceError::InvalidInput => Self {
-                status: StatusCode::BAD_REQUEST,
-                code: "invalid_cron_task",
-                message: error.to_string(),
-            },
-            CronTaskServiceError::StorageFailed => Self {
-                status: StatusCode::INTERNAL_SERVER_ERROR,
-                code: "cron_task_storage_failed",
-                message: error.to_string(),
-            },
-            CronTaskServiceError::ExecutionFailed => Self {
-                status: StatusCode::INTERNAL_SERVER_ERROR,
-                code: "cron_task_execution_failed",
-                message: error.to_string(),
-            },
-            CronTaskServiceError::OperationFailed => Self {
-                status: StatusCode::INTERNAL_SERVER_ERROR,
-                code: "cron_task_operation_failed",
-                message: error.to_string(),
-            },
-            CronTaskServiceError::Unsupported => Self {
-                status: StatusCode::NOT_IMPLEMENTED,
-                code: "operation_unsupported",
-                message: error.to_string(),
-            },
-        }
+    /// 由自动任务契约错误构建 HTTP 错误。错误代码与 Tauri 模式一致。
+    pub fn from_automation_error(error: AutomationServiceError) -> Self {
+        let (status, code) = match error {
+            AutomationServiceError::TaskNotFound => (StatusCode::NOT_FOUND, "task_not_found"),
+            AutomationServiceError::ServerNotFound => (StatusCode::NOT_FOUND, "server_not_found"),
+            AutomationServiceError::InvalidInput => (StatusCode::BAD_REQUEST, "invalid_input"),
+            AutomationServiceError::TaskRunning => (StatusCode::CONFLICT, "task_running"),
+            AutomationServiceError::OncePassed => (StatusCode::CONFLICT, "once_passed"),
+            AutomationServiceError::StorageFailed => {
+                (StatusCode::INTERNAL_SERVER_ERROR, "storage_failed")
+            }
+            AutomationServiceError::OperationFailed => {
+                (StatusCode::INTERNAL_SERVER_ERROR, "operation_failed")
+            }
+        };
+        Self { status, code, message: error.to_string() }
     }
 
     /// 由接口契约错误构建 HTTP 错误。
@@ -437,9 +419,9 @@ impl From<InstanceServiceError> for HttpError {
     }
 }
 
-impl From<CronTaskServiceError> for HttpError {
-    fn from(error: CronTaskServiceError) -> Self {
-        Self::from_cron_error(error)
+impl From<AutomationServiceError> for HttpError {
+    fn from(error: AutomationServiceError) -> Self {
+        Self::from_automation_error(error)
     }
 }
 

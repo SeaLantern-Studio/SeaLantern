@@ -3,10 +3,10 @@
 //! 这里定义面向业务能力的异步 trait；端口使用的 DTO 和错误由
 //! `sealantern-contract` 提供，具体实现由应用层装配 `feature` 能力完成。
 
+pub mod automation;
 pub mod backup;
 pub mod catalog;
 pub mod console;
-pub mod cron;
 pub mod download;
 pub mod instance;
 pub mod java;
@@ -23,10 +23,10 @@ pub mod settings;
 pub mod system;
 pub mod update;
 
+pub use automation::{AutomationService, DequeueTarget};
 pub use backup::BackupService;
 pub use catalog::ServerCatalogService;
 pub use console::ConsoleService;
-pub use cron::CronTaskService;
 pub use download::DownloadService;
 pub use instance::{InstanceDiscoveryView, InstanceService};
 pub use java::JavaService;

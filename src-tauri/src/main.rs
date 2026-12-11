@@ -12,16 +12,22 @@ use sealantern_application::port::SettingsService;
 use sealantern_application::services::AppServices;
 use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 
+use adapter::tauri::commands::automation::{
+    cancel_automation_run, create_automation_task, delete_automation_task, dequeue_automation_runs,
+    format_automation_condition, get_automation_log_format, get_automation_run,
+    get_automation_task, inspect_automation_draft, list_automation_active_runs,
+    list_automation_planned_between, list_automation_runs, list_automation_skipped,
+    list_automation_skipped_between, list_automation_task_runs, list_automation_tasks,
+    mark_automation_skipped_seen, parse_automation_condition, run_automation_task,
+    set_automation_log_prefix, set_automation_task_enabled, test_automation_log_prefix,
+    test_automation_pattern, update_automation_task,
+};
 use adapter::tauri::commands::backup::{
     create_backup, delete_backup, get_backup_dir, get_backup_list, get_backup_settings,
     restore_backup, update_backup_settings,
 };
 use adapter::tauri::commands::catalog::{catalog_details, catalog_server_types, catalog_versions};
 use adapter::tauri::commands::console::get_server_logs;
-use adapter::tauri::commands::cron::{
-    create_cron_task, delete_cron_task, list_cron_tasks, run_cron_task, set_cron_task_enabled,
-    update_cron_task,
-};
 use adapter::tauri::commands::download::{download_cancel, download_create, download_query};
 use adapter::tauri::commands::instance::{
     create_instance, delete_instance, discover_instances, get_instance, ignore_instance_dir,
@@ -200,6 +206,7 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_http::init())
         .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_notification::init())
         .plugin(
             tauri_plugin_window_state::Builder::new()
                 .with_state_flags(window_state_flags())
@@ -253,13 +260,32 @@ fn main() {
             //实例启动配置（sl.json 的 startup 段）命令
             read_sl_config,
             write_sl_config,
-            //服务器定时任务契约命令
-            create_cron_task,
-            delete_cron_task,
-            list_cron_tasks,
-            run_cron_task,
-            set_cron_task_enabled,
-            update_cron_task,
+            //服务器自动任务契约命令
+            list_automation_tasks,
+            get_automation_task,
+            create_automation_task,
+            update_automation_task,
+            delete_automation_task,
+            set_automation_task_enabled,
+            run_automation_task,
+            cancel_automation_run,
+            list_automation_active_runs,
+            dequeue_automation_runs,
+            mark_automation_skipped_seen,
+            list_automation_runs,
+            list_automation_task_runs,
+            get_automation_run,
+            list_automation_skipped,
+            list_automation_skipped_between,
+            list_automation_planned_between,
+            get_automation_log_format,
+            set_automation_log_prefix,
+            test_automation_log_prefix,
+            test_automation_pattern,
+            inspect_automation_draft,
+            format_automation_condition,
+            parse_automation_condition,
+            desktop::automation_notice::take_automation_open_target,
             //服务器类型目录契约命令
             catalog_details,
             catalog_server_types,
@@ -420,6 +446,10 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         return Err(error);
     }
 
+    // 先接收通知的点击，再开始转发提醒：之前发出的通知点了不会报告
+    desktop::notification::setup(&app_handle);
+    desktop::automation_notice::setup(&app_handle);
+    adapter::tauri::events::automation::forward(app_handle.clone(), &services);
     app.manage(services);
 
     let handle_for_server_log = app_handle.clone();
@@ -456,12 +486,30 @@ fn shutdown_services(services: &AppServices) {
 #[cfg(test)]
 mod tests {
     const SNAKE_CASE_SERVICE_COMMANDS: &[&str] = &[
-        "create_cron_task",
-        "delete_cron_task",
-        "list_cron_tasks",
-        "run_cron_task",
-        "set_cron_task_enabled",
-        "update_cron_task",
+        "list_automation_tasks",
+        "get_automation_task",
+        "create_automation_task",
+        "update_automation_task",
+        "delete_automation_task",
+        "set_automation_task_enabled",
+        "run_automation_task",
+        "cancel_automation_run",
+        "list_automation_active_runs",
+        "dequeue_automation_runs",
+        "mark_automation_skipped_seen",
+        "list_automation_runs",
+        "list_automation_task_runs",
+        "get_automation_run",
+        "list_automation_skipped",
+        "list_automation_skipped_between",
+        "list_automation_planned_between",
+        "get_automation_log_format",
+        "set_automation_log_prefix",
+        "test_automation_log_prefix",
+        "test_automation_pattern",
+        "inspect_automation_draft",
+        "format_automation_condition",
+        "parse_automation_condition",
         "get_default_run_path",
         "get_server_resource_usage",
         "get_system_snapshot",

@@ -13,12 +13,12 @@ use crate::error::InstanceError;
 use crate::plugin::{ApplicationPluginReadHost, CorePluginService, PluginServiceError};
 use crate::port::OnlineTunnelService;
 use crate::service::{
-    CoreBackupService, CoreConsoleService, CoreCronTaskService, CoreDownloadService,
+    CoreAutomationService, CoreBackupService, CoreConsoleService, CoreDownloadService,
     CoreInstanceService, CoreJavaService, CoreOnlineTunnelService, CorePlayerPositionService,
     CorePlayerService, CoreProvisioningService, CoreServerCatalogService, CoreServerConfigService,
     CoreServerPluginService, CoreServerService, CoreServerStartupService, CoreSettingsService,
     CoreSystemService, CoreUpdateCheckService, CoreUpdateInstallService, CoreWorldMapService,
-    ProxyMonitoringService,
+    ProxyMonitoringService, ServerHost,
 };
 
 /// 应用服务聚合句柄；由宿主 composition root 创建并显式传递。
@@ -58,8 +58,8 @@ pub struct AppServicesInner {
     pub server_startup: Arc<CoreServerStartupService>,
     /// 服务器控制台日志服务。
     pub console: Arc<CoreConsoleService>,
-    /// 服务器定时任务服务。
-    pub cron: Arc<CoreCronTaskService>,
+    /// 服务器自动任务服务。
+    pub automation: Arc<CoreAutomationService>,
     /// 设置信息服务。
     pub settings: Arc<CoreSettingsService>,
     /// 系统代理轮询服务。
@@ -88,17 +88,22 @@ impl AppServices {
     pub fn from_inner(settings: Arc<CoreSettingsService>) -> Self {
         let instance = Arc::new(CoreInstanceService::new(settings.clone()));
         let server = Arc::new(CoreServerService::new(instance.clone(), settings.clone()));
+        let backup =
+            Arc::new(CoreBackupService::new(instance.clone(), server.clone(), settings.clone()));
         Self {
             inner: Arc::new(AppServicesInner {
                 background_started: AtomicBool::new(false),
-                backup: Arc::new(CoreBackupService::new(
-                    instance.clone(),
-                    server.clone(),
-                    settings.clone(),
-                )),
+                backup: backup.clone(),
                 download: Arc::new(CoreDownloadService::new()),
                 console: Arc::new(CoreConsoleService::new(instance.clone())),
-                cron: Arc::new(CoreCronTaskService::new(server.clone(), instance.clone())),
+                automation: CoreAutomationService::new(
+                    instance.clone(),
+                    ServerHost {
+                        server: server.clone(),
+                        settings: settings.clone(),
+                        backup,
+                    },
+                ),
                 system: Arc::new(CoreSystemService::new(
                     instance.clone(),
                     server.clone(),
@@ -225,18 +230,18 @@ impl AppServices {
 
     /// 停止由服务容器启动的后台任务并关闭活动在线隧道。
     ///
-    /// 所有步骤都是幂等的；Cron 和代理监控的停止不会失败，在线隧道的
+    /// 所有步骤都是幂等的；自动任务和代理监控的停止不会失败，在线隧道的
     /// 底层错误则返回给宿主记录。宿主退出前应调用此方法，而不是依赖
     /// 丢弃句柄触发后台任务结束。
     pub async fn shutdown(&self) -> Result<(), sealantern_contract::OnlineTunnelServiceError> {
-        self.inner.cron.stop_scheduler().await;
+        self.inner.automation.stop_scheduler().await;
         self.inner.proxy_monitoring.stop().await;
         self.inner.online_tunnel.shutdown().await
     }
 
-    /// 访问服务器定时任务服务（`Arc` 共享句柄，clone 廉价）。
-    pub fn cron(&self) -> &Arc<CoreCronTaskService> {
-        &self.inner.cron
+    /// 访问服务器自动任务服务（`Arc` 共享句柄，clone 廉价）。
+    pub fn automation(&self) -> &Arc<CoreAutomationService> {
+        &self.inner.automation
     }
 
     async fn start_background_services(&self) {
@@ -248,10 +253,11 @@ impl AppServices {
         {
             return;
         }
-        if self.inner.cron.start_scheduler().await {
+        self.inner.server.start_exit_watcher();
+        if self.inner.automation.start_scheduler().await {
             tracing::info!(
-                target: "sealantern.application.cron_task",
-                "cron scheduler started"
+                target: "sealantern.application.automation",
+                "automation scheduler started"
             );
         }
     }

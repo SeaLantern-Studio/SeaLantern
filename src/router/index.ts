@@ -97,6 +97,24 @@ const routes = [
     meta: { titleKey: "common.backup", icon: "archive" },
   },
   {
+    path: "/automation",
+    name: "automation",
+    component: () => import("@views/AutomationView.vue"),
+    meta: { titleKey: "common.automation", icon: "clock" },
+  },
+  {
+    path: "/automation/new",
+    name: "automation-new",
+    component: () => import("@views/AutomationEditView.vue"),
+    meta: { titleKey: "automation.title_new", icon: "clock" },
+  },
+  {
+    path: "/automation/:id",
+    name: "automation-edit",
+    component: () => import("@views/AutomationEditView.vue"),
+    meta: { titleKey: "automation.title_edit", icon: "clock" },
+  },
+  {
     path: "/help",
     name: "help",
     component: () => import("@views/HelpView.vue"),

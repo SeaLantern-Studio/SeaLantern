@@ -1,0 +1,245 @@
+/**
+ * 定时任务的周期表单与 cron 表达式互转。
+ *
+ * 表达式里的时间都是本机时间（运行软件的电脑的时区），后端也按本机时区计算，
+ * 不做 UTC 换算。无法识别的表达式归为「自定义」，原样展示。
+ *
+ * 星期统一写成 SUN..SAT：后端 `cron` crate 的数字星期以 1 表示周日，与常见
+ * crontab（1 = 周一）不同，用名称可以避免歧义。
+ *
+ * 单次执行用 `cron` crate 支持的第 7 段（年份）表示：`秒 分 时 日 月 * 年`，
+ * 到了那一刻执行一次，之后不会再匹配。
+ *
+ * 每隔 N 分钟：N 能整除 60 时写成 `0 *\/N * * * *`；其余（如 45、90、120）cron 表达不了，
+ * 写成 `@every Nm`，含义是按本机时间每天从 0:00 起每隔 N 分钟执行一次（N 整除 1440 时
+ * 就是严格的每隔 N 分钟）。后端需要单独识别这种写法。
+ *
+ * 本文件不依赖项目别名，供 `tests/*.mjs` 直接导入。
+ */
+
+// node 测试直接加载这个文件，相对导入要带扩展名
+import { toDateKey } from "./dateKey.ts";
+
+export type ScheduleKind = "once" | "interval" | "hourly" | "daily" | "weekly" | "custom";
+
+export interface ScheduleForm {
+  kind: ScheduleKind;
+  /** interval：每隔多少分钟，1 到 INTERVAL_MAX。 */
+  intervalMinutes: number;
+  /** hourly：每小时的第几分钟。 */
+  minute: number;
+  /** once / daily / weekly：本机时间 "HH:MM"。 */
+  time: string;
+  /** once：本机日期 "YYYY-MM-DD"。 */
+  date: string;
+  /** weekly：星期，0 = 周日 … 6 = 周六。 */
+  weekdays: number[];
+  /** custom：用户输入的表达式。 */
+  expression: string;
+}
+
+/** 每隔多少分钟的上限：一天。 */
+export const INTERVAL_MAX = 1440;
+
+/** 能用 cron 的 `*\/N` 表达的间隔：整除 60，整点前后间隔才均匀。 */
+function cronInterval(minutes: number): boolean {
+  return minutes < 60 && 60 % minutes === 0;
+}
+
+const DAY_NAMES = ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"] as const;
+
+export function defaultScheduleForm(): ScheduleForm {
+  return {
+    kind: "daily",
+    intervalMinutes: 30,
+    minute: 0,
+    time: "04:00",
+    date: tomorrowKey(),
+    weekdays: [1],
+    expression: "",
+  };
+}
+
+const pad = (value: number) => String(value).padStart(2, "0");
+
+/** 单次执行默认选明天，避免一切换过来就是已经过去的时间。 */
+function tomorrowKey(): string {
+  const date = new Date();
+  date.setDate(date.getDate() + 1);
+  return toDateKey(date);
+}
+
+function parseDate(key: string): { year: number; month: number; day: number } | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(key.trim());
+  if (!match) return null;
+  const [year, month, day] = [Number(match[1]), Number(match[2]), Number(match[3])];
+  const check = new Date(year, month - 1, day);
+  if (check.getFullYear() !== year || check.getMonth() !== month - 1 || check.getDate() !== day) {
+    return null;
+  }
+  return { year, month, day };
+}
+
+function parseTime(time: string): number | null {
+  const match = /^(\d{1,2}):(\d{2})$/.exec(time.trim());
+  if (!match) return null;
+  const hours = Number(match[1]);
+  const minutes = Number(match[2]);
+  if (hours > 23 || minutes > 59) return null;
+  return hours * 60 + minutes;
+}
+
+function formatTime(totalMinutes: number): string {
+  const hours = Math.floor(totalMinutes / 60);
+  const minutes = totalMinutes % 60;
+  return `${String(hours).padStart(2, "0")}:${String(minutes).padStart(2, "0")}`;
+}
+
+/** 表单校验：返回第一个问题对应的键，没有问题时返回 null。 */
+export function validateSchedule(
+  form: ScheduleForm,
+): "date" | "time" | "weekdays" | "interval" | "minute" | null {
+  switch (form.kind) {
+    case "interval":
+      return Number.isInteger(form.intervalMinutes) &&
+        form.intervalMinutes >= 1 &&
+        form.intervalMinutes <= INTERVAL_MAX
+        ? null
+        : "interval";
+    case "hourly":
+      return Number.isInteger(form.minute) && form.minute >= 0 && form.minute <= 59
+        ? null
+        : "minute";
+    case "once":
+      if (parseDate(form.date) === null) return "date";
+      return parseTime(form.time) === null ? "time" : null;
+    case "daily":
+      return parseTime(form.time) === null ? "time" : null;
+    case "weekly":
+      if (parseTime(form.time) === null) return "time";
+      return form.weekdays.length === 0 ? "weekdays" : null;
+    // 自定义表达式由后端检查（编辑页查询任务内容时一起返回）
+    case "custom":
+    default:
+      return null;
+  }
+}
+
+/**
+ * 由表单生成提交给后端的表达式（6 段，单次执行 7 段）。
+ *
+ * 调用前应先通过 `validateSchedule`。
+ */
+export function buildExpression(form: ScheduleForm): string {
+  switch (form.kind) {
+    case "once": {
+      const date = parseDate(form.date) ?? { year: 1970, month: 1, day: 1 };
+      const time = parseTime(form.time) ?? 0;
+      return `0 ${time % 60} ${Math.floor(time / 60)} ${date.day} ${date.month} * ${date.year}`;
+    }
+    case "interval":
+      return cronInterval(form.intervalMinutes)
+        ? `0 */${form.intervalMinutes} * * * *`
+        : `@every ${form.intervalMinutes}m`;
+    case "hourly":
+      return `0 ${form.minute} * * * *`;
+    case "daily":
+    case "weekly": {
+      const time = parseTime(form.time) ?? 0;
+      const base = `0 ${time % 60} ${Math.floor(time / 60)} * *`;
+      if (form.kind === "daily") return `${base} *`;
+      const days = [...new Set(form.weekdays)].toSorted((a, b) => a - b);
+      return `${base} ${days.map((day) => DAY_NAMES[day]).join(",")}`;
+    }
+    case "custom":
+      return form.expression.trim().replace(/\s+/g, " ");
+  }
+}
+
+function parseInteger(field: string, max: number): number | null {
+  if (!/^\d{1,2}$/.test(field)) return null;
+  const value = Number(field);
+  return value <= max ? value : null;
+}
+
+function parseDayList(field: string): number[] | null {
+  const days: number[] = [];
+  for (const part of field.split(",")) {
+    const index = DAY_NAMES.indexOf(part.toUpperCase() as (typeof DAY_NAMES)[number]);
+    if (index < 0) return null;
+    days.push(index);
+  }
+  return days.length > 0 ? days : null;
+}
+
+/**
+ * 把后端保存的表达式还原成表单。
+ *
+ * 只识别本模块生成的几种形状，其余一律返回 custom，避免把用户手写的表达式
+ * 错误地改写。
+ */
+export function parseExpression(expression: string): ScheduleForm {
+  const form: ScheduleForm = { ...defaultScheduleForm(), kind: "custom", expression };
+  const every = /^@every (\d{1,4})m$/.exec(expression.trim());
+  if (every) {
+    const minutes = Number(every[1]);
+    if (minutes >= 1 && minutes <= INTERVAL_MAX) {
+      return { ...form, kind: "interval", intervalMinutes: minutes, expression: "" };
+    }
+    return form;
+  }
+  const fields = expression.trim().split(/\s+/);
+  if (fields.length === 7) return parseOnce(fields) ?? form;
+  if (fields.length === 5) fields.unshift("0");
+  if (fields.length !== 6) return form;
+
+  const [second, minuteField, hourField, dayOfMonth, month, dayOfWeek] = fields;
+  if (second !== "0" || dayOfMonth !== "*" || month !== "*") return form;
+
+  const interval = /^\*\/(\d{1,2})$/.exec(minuteField);
+  if (interval && hourField === "*" && dayOfWeek === "*") {
+    const minutes = Number(interval[1]);
+    if (minutes >= 1 && cronInterval(minutes)) {
+      return { ...form, kind: "interval", intervalMinutes: minutes, expression: "" };
+    }
+    return form;
+  }
+
+  const minute = parseInteger(minuteField, 59);
+  if (minute === null) return form;
+
+  if (hourField === "*" && dayOfWeek === "*") {
+    return { ...form, kind: "hourly", minute, expression: "" };
+  }
+
+  const hour = parseInteger(hourField, 23);
+  if (hour === null) return form;
+  const time = formatTime(hour * 60 + minute);
+
+  if (dayOfWeek === "*") {
+    return { ...form, kind: "daily", time, expression: "" };
+  }
+  const days = parseDayList(dayOfWeek);
+  if (!days) return form;
+  const weekdays = [...new Set(days)].toSorted((a, b) => a - b);
+  return { ...form, kind: "weekly", time, weekdays, expression: "" };
+}
+
+/** 识别 `0 分 时 日 月 * 年` 形式的单次执行。 */
+function parseOnce(fields: string[]): ScheduleForm | null {
+  const [second, minuteField, hourField, dayField, monthField, dayOfWeek, yearField] = fields;
+  if (second !== "0" || dayOfWeek !== "*" || !/^\d{4}$/.test(yearField)) return null;
+  const minute = parseInteger(minuteField, 59);
+  const hour = parseInteger(hourField, 23);
+  const day = parseInteger(dayField, 31);
+  const month = parseInteger(monthField, 12);
+  if (minute === null || hour === null || !day || !month) return null;
+  const date = `${yearField}-${pad(month)}-${pad(day)}`;
+  const parsed = {
+    ...defaultScheduleForm(),
+    kind: "once" as const,
+    date,
+    time: formatTime(hour * 60 + minute),
+  };
+  return parseDate(date) ? parsed : null;
+}

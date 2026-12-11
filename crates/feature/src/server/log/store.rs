@@ -1,24 +1,21 @@
 //! 服务器日志数据库的存储与读取。
 //!
-//! 提供服务器控制台日志的持久化存储访问：按服务器目录初始化 SQLite
-//! 日志库（`log_lines` 表），并按行号游标增量读取。数据访问复用
-//! `infra` 的调用方无关 [`SqliteDatabase`]，本模块只承载日志表结构与
-//! 读写语义，不绑定任何宿主。
+//! 服务器控制台日志存在实例数据库（[`crate::server::database`]）的 `log_lines`
+//! 表里，按行号游标增量读取。本模块只承载日志表结构与读写语义，不绑定任何宿主。
 
-use std::path::Path;
+use sealantern_infra::persistence::{Migration, PersistenceError, SqlValue, SqliteDatabase};
 
-use sealantern_infra::persistence::{PersistenceError, SqlValue, SqliteDatabase};
-
-/// 服务器日志数据库文件名（存放在服务器目录下）。
-pub const LOG_DATABASE_FILE: &str = "sea_lantern_logs.sqlite";
-
-/// 日志库建表语句（幂等）。
-const LOG_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS log_lines (\
+/// 日志表。早期版本直接用这条语句建表、没有迁移记录，所以必须保持幂等。
+pub(crate) const MIGRATION: Migration = Migration {
+    version: 1,
+    name: "log_lines",
+    sql: "CREATE TABLE IF NOT EXISTS log_lines (\
      id INTEGER PRIMARY KEY AUTOINCREMENT,\
      timestamp INTEGER NOT NULL,\
      source TEXT NOT NULL CHECK(source IN ('sealantern', 'server')),\
      line TEXT NOT NULL\
- )";
+ )",
+};
 
 /// 一条持久化的日志行（含递增游标）。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,14 +28,6 @@ pub struct LogLine {
     pub source: String,
     /// 日志行文本。
     pub line: String,
-}
-
-/// 打开（或创建）服务器日志数据库，并确保表结构存在。
-///
-/// 数据库文件创建在 `server_path` 下的 [`LOG_DATABASE_FILE`]；
-/// 重复打开幂等，不丢失已有数据。
-pub async fn open_log_database(server_path: &Path) -> Result<SqliteDatabase, PersistenceError> {
-    SqliteDatabase::open_with_schema(server_path.join(LOG_DATABASE_FILE), LOG_SCHEMA).await
 }
 
 /// 读取 `id` 大于 `since` 的日志行，按行号升序返回。
@@ -94,13 +83,14 @@ fn map_log_line(row: &rusqlite::Row<'_>) -> rusqlite::Result<LogLine> {
 
 #[cfg(test)]
 mod tests {
+    use crate::server::database::{InstanceDatabase, open_instance_database};
     use crate::server::log::LogSource;
 
     use super::*;
 
-    async fn open_test_database() -> (tempfile::TempDir, SqliteDatabase) {
+    async fn open_test_database() -> (tempfile::TempDir, InstanceDatabase) {
         let directory = tempfile::tempdir().expect("临时目录应创建成功");
-        let database = open_log_database(directory.path())
+        let database = open_instance_database(directory.path())
             .await
             .expect("日志数据库应初始化成功");
         (directory, database)
@@ -156,12 +146,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn open_log_database_is_idempotent_and_preserves_data() {
+    async fn reopening_preserves_data() {
         let (directory, first) = open_test_database().await;
         let id = insert_line(&first, 1000, LogSource::Server, "first line").await;
+        drop(first);
 
-        // 重复打开不报错，数据不丢失。
-        let second = open_log_database(directory.path())
+        // 连接关闭后重新打开不报错，数据不丢失。
+        let second = open_instance_database(directory.path())
             .await
             .expect("重复打开应幂等");
         let lines = read_logs(&second, 0, None).await.expect("读取应成功");
