@@ -104,17 +104,18 @@ export const downloadApi = {
   /**
    * 基础 API：创建下载任务
    */
-  async downloadFile(options: DownloadOptions): Promise<string> {
+  async downloadFile(options: DownloadOptions): Promise<DownloadTaskInfo> {
     // 后端 download_create 接收 request 结构体参数（snake_case 字段）；
-    // 未指定线程数时不传，由后端使用默认值。
-    const task = await invoke<DownloadTaskInfo>("download_create", {
+    // 未指定线程数时不传，由后端使用默认值；传了就原样交给后端校验。
+    // 返回创建后的第一份进度：启动阶段就失败的任务此时已结束并被后端移除，
+    // 之后再查询会找不到，调用方要先看这份结果。
+    return invoke<DownloadTaskInfo>("download_create", {
       request: {
         url: options.url,
         save_path: options.save_path,
-        ...(options.thread_count ? { thread_count: options.thread_count } : {}),
+        ...(options.thread_count !== undefined ? { thread_count: options.thread_count } : {}),
       },
     });
-    return task.id;
   },
 
   /**
@@ -166,10 +167,15 @@ export const downloadApi = {
       taskInfo.segments = [];
 
       try {
-        const id = await this.downloadFile(options);
+        const created = await this.downloadFile(options);
         if (session !== activeSession) return;
 
-        taskInfo.id = id;
+        const id = created.id;
+        Object.assign(taskInfo, created);
+        if (created.is_finished) {
+          if (created.status === "Completed") taskInfo.progress = 100;
+          return;
+        }
         let pollingInFlight = false;
 
         const intervalId = window.setInterval(async () => {

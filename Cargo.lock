@@ -5900,6 +5900,7 @@ dependencies = [
  "flate2",
  "font-kit",
  "futures",
+ "httpdate",
  "ipnet",
  "reqwest 0.12.28",
  "rusqlite",

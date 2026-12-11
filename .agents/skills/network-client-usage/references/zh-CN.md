@@ -154,7 +154,7 @@ let service = CoreDownloadService::with_manager(manager);
 let id = service.create(DownloadRequest {
     url: "...".into(),
     save_path: "...".into(),
-    thread_count: 8,
+    thread_count: Some(8),          // 连接数上限；None 时用默认值 8
 }).await?;                       // Result<String, DownloadServiceError>
 
 let info = service.poll(&id).await?;   // Result<Option<DownloadTaskInfo>, ...>

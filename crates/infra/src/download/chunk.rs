@@ -4,9 +4,9 @@
 //! `SegmentPlan` 认领再写入文件；段的终点被调度器缩短后，写到终点就主动
 //! 断开。连接只负责传输和报告结果，是否重试、并发多少由调度器决定。
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use reqwest::StatusCode;
 use reqwest::header::{CONTENT_RANGE, RANGE, RETRY_AFTER};
@@ -75,6 +75,11 @@ pub(crate) struct DownloadContext {
     pub live_connections: AtomicUsize,
     /// 同时存活连接数的峰值。
     pub peak_connections: AtomicUsize,
+    /// 连接是否接受服务器忽略 Range 返回的完整文件（跳过起点之前的字节）。
+    ///
+    /// 服务器对非零起点返回了完整文件、而且没有其他连接能接手这一段时，
+    /// 由调度器打开；之前新连接遇到这种情况只是被拒绝，区间并回前一段。
+    pub accept_full_response: AtomicBool,
 }
 
 impl DownloadContext {
@@ -98,6 +103,7 @@ impl DownloadContext {
             config,
             live_connections: AtomicUsize::new(0),
             peak_connections: AtomicUsize::new(0),
+            accept_full_response: AtomicBool::new(false),
         }
     }
 
@@ -173,6 +179,11 @@ impl Failure {
             }
             Failure::Io(_) => DownloadFailure::new(DownloadFailureKind::FileWrite),
         }
+    }
+
+    /// 服务器忽略 Range、返回了完整文件（而不是起点不对的 206）。
+    pub fn is_full_response(&self) -> bool {
+        matches!(self, Failure::RangeIgnored { status } if *status != 206)
     }
 
     /// 重试也无法恢复的错误（文件不存在、无权访问等）。
@@ -263,7 +274,8 @@ async fn transfer(
         .map_err(|_| Failure::Stalled(stall))?
         .map_err(|err| Failure::Network(describe_reqwest_error(&err)))?;
 
-    check_response(&response, start)?;
+    let mut skip =
+        check_response(&response, start, ctx.accept_full_response.load(Ordering::Relaxed))?;
     ctx.plan().mark_connected(id);
     *connected = true;
     let _ = events.send(WorkerEvent::Connected);
@@ -289,10 +301,18 @@ async fn transfer(
                 Ok(Ok(Some(chunk))) => chunk,
             };
 
-            let claim = ctx.plan().claim(id, chunk.len() as u64);
+            // 完整文件的响应：先丢掉起点之前的字节。
+            let skipped = skip.min(chunk.len() as u64);
+            skip -= skipped;
+            let data = &chunk[skipped as usize..];
+            if data.is_empty() {
+                continue;
+            }
+
+            let claim = ctx.plan().claim(id, data.len() as u64);
             if claim.allowed > 0 {
                 writer
-                    .write_all(&chunk[..claim.allowed as usize])
+                    .write_all(&data[..claim.allowed as usize])
                     .await
                     .map_err(Failure::Io)?;
                 *progressed = true;
@@ -319,25 +339,95 @@ async fn transfer(
     }
 }
 
+/// 文件大小未知时整份下载一次：从头请求，写到响应结束为止。
+///
+/// 没有总大小就无法分段，也无法续传；失败后由调度器决定是否从头重来。
+/// `progressed` 表示这次写入过数据。
+pub(super) async fn stream_whole(
+    ctx: &StreamContext,
+    progressed: &mut bool,
+) -> Result<(), Failure> {
+    let stall = ctx.config.stall_timeout;
+    let request = ctx.client.get_reqwest_client().get(&ctx.url).send();
+    let mut response = tokio::time::timeout(stall, request)
+        .await
+        .map_err(|_| Failure::Stalled(stall))?
+        .map_err(|err| Failure::Network(describe_reqwest_error(&err)))?;
+    check_response(&response, 0, false)?;
+
+    if let Some(parent) = std::path::Path::new(&ctx.path).parent() {
+        tokio::fs::create_dir_all(parent)
+            .await
+            .map_err(Failure::Io)?;
+    }
+    let file = tokio::fs::File::create(&ctx.path)
+        .await
+        .map_err(Failure::Io)?;
+    let mut writer = BufWriter::with_capacity(128 * 1024, file);
+
+    let mut unreported = 0u64;
+    let streamed = async {
+        loop {
+            let chunk = match tokio::time::timeout(stall, response.chunk()).await {
+                Err(_) => return Err(Failure::Stalled(stall)),
+                Ok(Err(err)) => return Err(Failure::Network(describe_reqwest_error(&err))),
+                Ok(Ok(None)) => return Ok(()),
+                Ok(Ok(Some(chunk))) => chunk,
+            };
+            writer.write_all(&chunk).await.map_err(Failure::Io)?;
+            *progressed = true;
+            unreported += chunk.len() as u64;
+            if unreported >= PROGRESS_FLUSH_BYTES {
+                add_progress(&ctx.status, unreported);
+                unreported = 0;
+            }
+        }
+    }
+    .await;
+
+    let flushed = writer.flush().await;
+    add_progress(&ctx.status, unreported);
+    match (streamed, flushed) {
+        (_, Err(err)) => Err(Failure::Io(err)),
+        (result, Ok(())) => result,
+    }
+}
+
+/// 文件大小未知时，单连接整份下载共享的上下文。
+pub(crate) struct StreamContext {
+    pub client: NetClient,
+    pub url: String,
+    pub path: String,
+    pub status: Arc<DownloadStatus>,
+    pub config: SegmentConfig,
+}
+
 fn add_progress(status: &DownloadStatus, bytes: u64) {
     if bytes > 0 {
         status.downloaded.fetch_add(bytes, Ordering::Relaxed);
     }
 }
 
-/// 检查服务器是否返回了从 `start` 开始的数据。
-fn check_response(response: &reqwest::Response, start: u64) -> Result<(), Failure> {
+/// 检查服务器是否返回了从 `start` 开始的数据，返回需要先跳过的字节数。
+///
+/// - `accept_full_response`：服务器忽略 Range 返回完整文件时，是否跳过起点
+///   之前的字节继续使用（否则视为 `RangeIgnored`）。
+fn check_response(
+    response: &reqwest::Response,
+    start: u64,
+    accept_full_response: bool,
+) -> Result<u64, Failure> {
     let status = response.status();
     if status == StatusCode::PARTIAL_CONTENT {
         return match content_range_start(response) {
-            Some(actual) if actual == start => Ok(()),
+            Some(actual) if actual == start => Ok(0),
             _ => Err(Failure::RangeIgnored { status: status.as_u16() }),
         };
     }
     if status.is_success() {
-        // 200 返回的是完整文件，只有从头下载时才能直接使用。
-        return if start == 0 {
-            Ok(())
+        // 200 返回的是完整文件：从头下载时直接使用，否则要先跳过起点之前的部分。
+        return if start == 0 || accept_full_response {
+            Ok(start)
         } else {
             Err(Failure::RangeIgnored { status: status.as_u16() })
         };
@@ -358,17 +448,22 @@ fn content_range_start(response: &reqwest::Response) -> Option<u64> {
     range.split('-').next()?.trim().parse().ok()
 }
 
-/// 解析以秒为单位的 `Retry-After`（不支持 HTTP 日期格式）。
 fn retry_after(response: &reqwest::Response) -> Option<Duration> {
-    let seconds: u64 = response
-        .headers()
-        .get(RETRY_AFTER)?
-        .to_str()
-        .ok()?
-        .trim()
-        .parse()
-        .ok()?;
-    Some(Duration::from_secs(seconds).min(MAX_RETRY_AFTER))
+    let value = response.headers().get(RETRY_AFTER)?.to_str().ok()?;
+    parse_retry_after(value, SystemTime::now())
+}
+
+/// 解析 `Retry-After`：秒数或 HTTP 日期，日期已过按 0 处理；最多等 `MAX_RETRY_AFTER`。
+fn parse_retry_after(value: &str, now: SystemTime) -> Option<Duration> {
+    let value = value.trim();
+    let wait = match value.parse::<u64>() {
+        Ok(seconds) => Duration::from_secs(seconds),
+        Err(_) => httpdate::parse_http_date(value)
+            .ok()?
+            .duration_since(now)
+            .unwrap_or(Duration::ZERO),
+    };
+    Some(wait.min(MAX_RETRY_AFTER))
 }
 
 /// 把 reqwest 错误转成简短说明：类别加最底层的原因（如「Connection reset by peer」）。
@@ -406,6 +501,27 @@ mod tests {
         assert!(!Failure::Http(500).is_permanent());
         assert!(!Failure::Throttled { status: 429, retry_after: None }.is_permanent());
         assert!(!Failure::EarlyEof.is_permanent());
+    }
+
+    #[test]
+    fn retry_after_accepts_seconds_and_http_dates() {
+        let now = httpdate::parse_http_date("Wed, 21 Oct 2015 07:28:00 GMT").unwrap();
+        assert_eq!(parse_retry_after(" 5 ", now), Some(Duration::from_secs(5)));
+        assert_eq!(
+            parse_retry_after("Wed, 21 Oct 2015 07:28:20 GMT", now),
+            Some(Duration::from_secs(20))
+        );
+        // 日期已过：立即重试。
+        assert_eq!(parse_retry_after("Wed, 21 Oct 2015 07:27:00 GMT", now), Some(Duration::ZERO));
+        assert_eq!(parse_retry_after("3600", now), Some(MAX_RETRY_AFTER));
+        assert_eq!(parse_retry_after("soon", now), None);
+    }
+
+    #[test]
+    fn only_a_whole_file_response_can_be_skipped_ahead() {
+        assert!(Failure::RangeIgnored { status: 200 }.is_full_response());
+        assert!(!Failure::RangeIgnored { status: 206 }.is_full_response());
+        assert!(!Failure::EarlyEof.is_full_response());
     }
 
     #[test]
