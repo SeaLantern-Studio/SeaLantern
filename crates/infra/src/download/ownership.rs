@@ -34,6 +34,15 @@ const STALE_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
 /// 临时文件清单的读写锁（同一进程内）。
 static REGISTRY: Mutex<()> = Mutex::new(());
 
+/// 改名遇到暂时性错误时，每次重试前等待的时间（共约 3 秒）。
+const RENAME_RETRY_DELAYS: [Duration; 5] = [
+    Duration::from_millis(100),
+    Duration::from_millis(200),
+    Duration::from_millis(400),
+    Duration::from_millis(800),
+    Duration::from_millis(1600),
+];
+
 fn owners() -> std::sync::MutexGuard<'static, HashMap<PathBuf, u64>> {
     OWNERS
         .lock()
@@ -68,21 +77,56 @@ impl PathClaim {
 
     /// 下载完成：把临时文件改名成目标文件（替换已有的同名文件）。
     ///
+    /// Windows 上杀毒软件常在文件刚写完时扫描并短暂锁住它，改名会遇到暂时性
+    /// 错误，此时等一会儿再试（见 [`is_transient_rename_error`]）。
+    ///
     /// 路径已被新任务登记时不动任何文件，返回错误：临时文件已经归新任务，
     /// 这次下载的内容可能已被它覆盖。
-    pub fn commit(self) -> std::io::Result<()> {
-        let result = {
-            let mut owners = owners();
-            if owners.get(&self.target) != Some(&self.id) {
-                return Err(std::io::Error::other(
-                    "a newer download to the same path took over the file",
-                ));
+    pub async fn commit(self) -> std::io::Result<()> {
+        self.commit_with(
+            |from, to| std::fs::rename(from, to),
+            is_transient_rename_error,
+            &RENAME_RETRY_DELAYS,
+        )
+        .await
+    }
+
+    async fn commit_with(
+        self,
+        mut rename: impl FnMut(&Path, &Path) -> std::io::Result<()>,
+        is_transient: impl Fn(&std::io::Error) -> bool,
+        delays: &[Duration],
+    ) -> std::io::Result<()> {
+        let mut delays = delays.iter();
+        let result = loop {
+            // 每次都持锁确认归属并改名：新任务要等这里结束才能登记、再建临时文件；
+            // 等待重试时不持锁，期间路径被新任务登记就放弃。
+            let error = {
+                let mut owners = owners();
+                if owners.get(&self.target) != Some(&self.id) {
+                    return Err(std::io::Error::other(
+                        "a newer download to the same path took over the file",
+                    ));
+                }
+                match rename(&self.part, &self.target) {
+                    Ok(()) => {
+                        owners.remove(&self.target);
+                        break Ok(());
+                    }
+                    Err(error) => error,
+                }
+            };
+            match delays.next() {
+                Some(delay) if is_transient(&error) => tokio::time::sleep(*delay).await,
+                _ => {
+                    let mut owners = owners();
+                    if owners.get(&self.target) == Some(&self.id) {
+                        owners.remove(&self.target);
+                        let _ = std::fs::remove_file(&self.part);
+                    }
+                    break Err(error);
+                }
             }
-            owners.remove(&self.target);
-            // 持锁改名：新任务要等这里结束才能登记、再建临时文件。
-            std::fs::rename(&self.part, &self.target).inspect_err(|_| {
-                let _ = std::fs::remove_file(&self.part);
-            })
         };
         self.forget_if_gone();
         result
@@ -107,6 +151,21 @@ impl PathClaim {
             forget_part(&self.part);
         }
     }
+}
+
+/// 改名失败是否可能是暂时的：文件正被其他进程（通常是杀毒软件）占用。
+///
+/// 只认 Windows 上的拒绝访问（5）、共享冲突（32）、锁冲突（33）；其他平台
+/// 改名不会因为别的进程打开着文件而失败。拒绝访问也可能是真的没有权限，
+/// 那样重试约 3 秒后照样失败。
+#[cfg(windows)]
+fn is_transient_rename_error(error: &std::io::Error) -> bool {
+    matches!(error.raw_os_error(), Some(5 | 32 | 33))
+}
+
+#[cfg(not(windows))]
+fn is_transient_rename_error(_error: &std::io::Error) -> bool {
+    false
 }
 
 /// 删除上次运行中断时留下、超过一天没修改的临时文件，返回删除的个数。
@@ -231,14 +290,14 @@ mod tests {
         path.to_str().unwrap().to_string()
     }
 
-    #[test]
-    fn commit_replaces_the_target_with_the_part_file() {
+    #[tokio::test]
+    async fn commit_replaces_the_target_with_the_part_file() {
         let target = temp_target();
         std::fs::write(&target, b"old").unwrap();
         let claim = PathClaim::take(&target);
         std::fs::write(claim.part_path(), b"new").unwrap();
         let part = claim.part_path();
-        claim.commit().unwrap();
+        claim.commit().await.unwrap();
         assert_eq!(std::fs::read(&target).unwrap(), b"new");
         assert!(!Path::new(&part).exists());
         std::fs::remove_file(&target).unwrap();
@@ -257,8 +316,8 @@ mod tests {
         std::fs::remove_file(&target).unwrap();
     }
 
-    #[test]
-    fn a_previous_task_leaves_the_new_tasks_file_alone() {
+    #[tokio::test]
+    async fn a_previous_task_leaves_the_new_tasks_file_alone() {
         let target = temp_target();
         let cancelled = PathClaim::take(&target);
         let finishing = PathClaim::take(&target);
@@ -268,7 +327,7 @@ mod tests {
 
         cancelled.discard();
         assert!(Path::new(&part).exists(), "旧任务不应删掉新任务的临时文件");
-        assert!(finishing.commit().is_err(), "旧任务不应把新任务的临时文件改名");
+        assert!(finishing.commit().await.is_err(), "旧任务不应把新任务的临时文件改名");
         assert!(Path::new(&part).exists());
         assert!(!Path::new(&target).exists());
 
@@ -276,16 +335,104 @@ mod tests {
         assert!(!Path::new(&part).exists());
     }
 
-    #[test]
-    fn finished_downloads_leave_the_list() {
+    #[tokio::test]
+    async fn finished_downloads_leave_the_list() {
         let target = temp_target();
         let claim = PathClaim::take(&target);
         let part = PathBuf::from(claim.part_path());
         assert!(load_registry(&registry_path()).contains(&part));
         std::fs::write(&part, b"done").unwrap();
-        claim.commit().unwrap();
+        claim.commit().await.unwrap();
         assert!(!load_registry(&registry_path()).contains(&part));
         std::fs::remove_file(&target).unwrap();
+    }
+
+    /// 模拟 Windows 上被占用时的改名错误。
+    fn locked() -> std::io::Error {
+        std::io::Error::new(std::io::ErrorKind::PermissionDenied, "locked by another process")
+    }
+
+    const FAST: [Duration; 3] = [Duration::from_millis(1); 3];
+
+    #[tokio::test]
+    async fn transient_rename_errors_are_retried() {
+        let target = temp_target();
+        let claim = PathClaim::take(&target);
+        std::fs::write(claim.part_path(), b"done").unwrap();
+        let mut attempts = 0;
+        let rename = |from: &Path, to: &Path| {
+            attempts += 1;
+            if attempts < 3 {
+                Err(locked())
+            } else {
+                std::fs::rename(from, to)
+            }
+        };
+        claim.commit_with(rename, |_| true, &FAST).await.unwrap();
+        assert_eq!(attempts, 3);
+        assert_eq!(std::fs::read(&target).unwrap(), b"done");
+        std::fs::remove_file(&target).unwrap();
+    }
+
+    #[tokio::test]
+    async fn other_rename_errors_fail_at_once_and_drop_the_part() {
+        let target = temp_target();
+        let claim = PathClaim::take(&target);
+        let part = PathBuf::from(claim.part_path());
+        std::fs::write(&part, b"done").unwrap();
+        let mut attempts = 0;
+        let rename = |_: &Path, _: &Path| {
+            attempts += 1;
+            Err(locked())
+        };
+        assert!(claim.commit_with(rename, |_| false, &FAST).await.is_err());
+        assert_eq!(attempts, 1);
+        assert!(!part.exists());
+    }
+
+    #[tokio::test]
+    async fn rename_gives_up_after_the_last_retry() {
+        let target = temp_target();
+        let claim = PathClaim::take(&target);
+        let part = PathBuf::from(claim.part_path());
+        std::fs::write(&part, b"done").unwrap();
+        let mut attempts = 0;
+        let rename = |_: &Path, _: &Path| {
+            attempts += 1;
+            Err(locked())
+        };
+        assert!(claim.commit_with(rename, |_| true, &FAST).await.is_err());
+        assert_eq!(attempts, FAST.len() + 1);
+        assert!(!part.exists());
+        assert!(!Path::new(&target).exists());
+    }
+
+    #[tokio::test]
+    async fn a_newer_task_during_the_retry_wait_keeps_its_file() {
+        let target = temp_target();
+        let claim = PathClaim::take(&target);
+        let part = PathBuf::from(claim.part_path());
+        std::fs::write(&part, b"old task").unwrap();
+        // 等待重试时（不持锁）同一路径开始了新下载。
+        let newer = std::cell::RefCell::new(None);
+        let is_transient = |_: &std::io::Error| {
+            newer.borrow_mut().get_or_insert_with(|| {
+                let newer = PathClaim::take(&target);
+                std::fs::write(newer.part_path(), b"new task").unwrap();
+                newer
+            });
+            true
+        };
+        let rename = |_: &Path, _: &Path| Err(locked());
+        assert!(
+            claim
+                .commit_with(rename, is_transient, &FAST)
+                .await
+                .is_err()
+        );
+        assert_eq!(std::fs::read(&part).unwrap(), b"new task", "不应动新任务的临时文件");
+        assert!(!Path::new(&target).exists());
+        newer.into_inner().unwrap().discard();
     }
 
     #[test]

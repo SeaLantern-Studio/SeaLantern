@@ -128,7 +128,7 @@ pub(super) fn spawn_segmented_download(job: SegmentedJob) {
             status.restart(remote.total_size);
             max_connections = 1;
         };
-        let result = settle(claim, result);
+        let result = settle(claim, result).await;
         let total = status.total_size.load(Ordering::Relaxed);
         finish(&status, &url, total, started, result).await;
     });
@@ -147,7 +147,7 @@ pub(super) fn spawn_stream_download(ctx: StreamContext, claim: PathClaim) {
             _ = cancel.cancelled() => Err(DownloadError::Cancelled("download cancelled".to_string())),
             result = stream_with_retry(&ctx) => result,
         };
-        let result = settle(claim, result);
+        let result = settle(claim, result).await;
         let total = ctx.status.downloaded.load(Ordering::Relaxed);
         finish(&ctx.status, &ctx.url, total, started, result).await;
     });
@@ -186,9 +186,9 @@ async fn stream_with_retry(ctx: &StreamContext) -> Result<(), DownloadError> {
 /// 处理临时文件：下载成功时改名成目标文件，失败或取消时删除。
 ///
 /// 改名失败（如目标文件正被占用）时下载算作失败。
-fn settle(claim: PathClaim, result: Result<(), DownloadError>) -> Result<(), DownloadError> {
+async fn settle(claim: PathClaim, result: Result<(), DownloadError>) -> Result<(), DownloadError> {
     match result {
-        Ok(()) => claim.commit().map_err(|err| DownloadError::Failed {
+        Ok(()) => claim.commit().await.map_err(|err| DownloadError::Failed {
             failure: DownloadFailure::new(DownloadFailureKind::FileWrite),
             message: format!("failed to move the downloaded file into place: {err}"),
         }),
