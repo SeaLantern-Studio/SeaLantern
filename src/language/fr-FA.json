@@ -1137,7 +1137,19 @@
     "error_unsupported_type": "Type de fichier non pris en charge"
   },
   "downloader": {
-    "connection_lost": "Connexion à la tâche perdue"
+    "connection_lost": "Connexion à la tâche perdue",
+    "error": {
+      "rate_limited": "Le serveur de téléchargement est surchargé ou limite les requêtes (HTTP {status}) et le téléchargement a encore échoué après plusieurs tentatives. Veuillez réessayer plus tard.",
+      "not_found": "Le fichier est introuvable sur le serveur de téléchargement (HTTP {status}).",
+      "access_denied": "Le serveur de téléchargement a refusé l'accès (HTTP {status}).",
+      "server_error": "Le serveur de téléchargement a renvoyé une erreur (HTTP {status}).",
+      "range_unsupported": "Le serveur de téléchargement ne prend pas en charge la reprise, le téléchargement n'a donc pas pu être terminé.",
+      "file_changed": "Le fichier sur le serveur de téléchargement a changé pendant le téléchargement et ne correspondait toujours pas après un nouveau téléchargement. Veuillez réessayer plus tard.",
+      "network": "La connexion réseau a échoué ou a été interrompue, et a encore échoué après plusieurs tentatives. Veuillez vérifier votre réseau ou vos paramètres de proxy.",
+      "file_write": "Impossible d'écrire le fichier local. Veuillez vérifier le chemin d'enregistrement et l'espace disque disponible.",
+      "cancelled": "Téléchargement annulé",
+      "other": "Échec du téléchargement : {detail}"
+    }
   },
   "downloadServerView": {
     "title": "Télécharger le serveur",
