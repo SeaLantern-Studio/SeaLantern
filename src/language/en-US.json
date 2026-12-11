@@ -1291,6 +1291,7 @@
         "access_denied": "The download server denied access (HTTP {status}).",
         "server_error": "The download server returned an error (HTTP {status}).",
         "range_unsupported": "The download server does not support resuming, so the download could not be completed.",
+        "file_changed": "The file on the download server changed during the download and was still inconsistent after downloading it again. Please try again later.",
         "network": "The network connection failed or was interrupted and still failed after several retries. Please check your network or proxy settings.",
         "file_write": "Could not write the local file. Please check the save path and free disk space.",
         "cancelled": "Download cancelled",

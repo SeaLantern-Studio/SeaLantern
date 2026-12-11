@@ -1144,6 +1144,7 @@
       "access_denied": "下載伺服器拒絕存取（HTTP {status}）",
       "server_error": "下載伺服器回傳錯誤（HTTP {status}）",
       "range_unsupported": "下載伺服器不支援斷點續傳，下載未能完成",
+      "file_changed": "下載期間伺服器上的檔案發生了變化，重新下載後仍不一致，請稍後再試",
       "network": "網路連線失敗或中斷，多次重試後仍然失敗，請檢查網路或代理設定",
       "file_write": "無法寫入本機檔案，請檢查儲存路徑和磁碟空間",
       "cancelled": "下載已取消",

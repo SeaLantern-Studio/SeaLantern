@@ -9,6 +9,7 @@ pub(crate) mod chunk;
 pub mod failure;
 pub mod manager;
 pub(crate) mod multi;
+pub(crate) mod ownership;
 pub(crate) mod segments;
 pub(crate) mod single;
 pub mod status;

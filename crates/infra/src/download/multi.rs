@@ -4,10 +4,11 @@
 
 use std::sync::Arc;
 
-use crate::download::chunk::{DownloadContext, SegmentConfig, StreamContext};
+use crate::download::chunk::{SegmentConfig, StreamContext};
 use crate::download::failure::DownloadFailure;
+use crate::download::ownership::PathClaim;
 use crate::download::status::{DownloadError, DownloadStatus};
-use crate::download::tasks::{spawn_segmented_download, spawn_stream_download};
+use crate::download::tasks::{SegmentedJob, spawn_segmented_download, spawn_stream_download};
 use crate::net::client::{NetClient, RemoteFileInfo};
 use crate::net::{ClientProvider, NetError};
 use crate::observability;
@@ -91,20 +92,31 @@ impl Downloader {
         output_path: &str,
         thread_count: usize,
     ) -> Result<Arc<DownloadStatus>, DownloadError> {
-        let remote = probe_with_retry(&client, url, &self.config).await?;
+        // 建文件前登记路径，之前用这个路径的任务收尾时就不会删掉新文件。
+        let claim = PathClaim::take(output_path);
+        let remote = match prepare(&client, url, output_path, &self.config).await {
+            Ok(remote) => remote,
+            Err(err) => {
+                claim.release(false);
+                return Err(err);
+            }
+        };
 
         // 服务器未提供 Content-Length（如 chunked 响应）：无法预分配和分段，
         // 改为单连接整份下载，同样在后台进行，失败后从头重试。
         if remote.total_size == 0 {
             let status = Arc::new(DownloadStatus::new(0));
             observability::download_started(url, 0, 1);
-            spawn_stream_download(StreamContext {
-                client,
-                url: url.to_string(),
-                path: output_path.to_string(),
-                status: Arc::clone(&status),
-                config: self.config.clone(),
-            });
+            spawn_stream_download(
+                StreamContext {
+                    client,
+                    url: url.to_string(),
+                    path: output_path.to_string(),
+                    status: Arc::clone(&status),
+                    config: self.config.clone(),
+                },
+                claim,
+            );
             return Ok(status);
         }
 
@@ -114,32 +126,49 @@ impl Downloader {
             1
         };
 
-        if let Some(parent) = std::path::Path::new(output_path).parent() {
-            tokio::fs::create_dir_all(parent).await?;
-        }
-
-        let file = tokio::fs::File::create(output_path).await?;
-
-        file.set_len(remote.total_size).await?;
-
-        drop(file);
-
         let status = Arc::new(DownloadStatus::new(remote.total_size));
 
         observability::download_started(url, remote.total_size, actual_thread_count);
 
-        let ctx = Arc::new(DownloadContext::new(
+        spawn_segmented_download(SegmentedJob {
             client,
-            url,
-            output_path,
-            remote.total_size,
-            Arc::clone(&status),
-            self.config.clone(),
-        ));
-        spawn_segmented_download(ctx, actual_thread_count, remote.supports_range);
+            url: url.to_string(),
+            path: output_path.to_string(),
+            status: Arc::clone(&status),
+            config: self.config.clone(),
+            remote,
+            max_connections: actual_thread_count,
+            claim,
+        });
 
         Ok(status)
     }
+}
+
+/// 探测远端文件；大小已知时建好本地文件并预分配到完整大小。
+///
+/// 首次下载和服务器上的文件变化后从头重下都走这里。
+pub(super) async fn prepare(
+    client: &NetClient,
+    url: &str,
+    output_path: &str,
+    config: &SegmentConfig,
+) -> Result<RemoteFileInfo, DownloadError> {
+    let remote = probe_with_retry(client, url, config).await?;
+    if remote.total_size == 0 {
+        return Ok(remote);
+    }
+
+    if let Some(parent) = std::path::Path::new(output_path).parent() {
+        tokio::fs::create_dir_all(parent).await?;
+    }
+    let file = tokio::fs::File::create(output_path).await?;
+    if let Err(err) = file.set_len(remote.total_size).await {
+        drop(file);
+        let _ = tokio::fs::remove_file(output_path).await;
+        return Err(err.into());
+    }
+    Ok(remote)
 }
 
 /// 探测远端文件；被限流时按退避重试几次。

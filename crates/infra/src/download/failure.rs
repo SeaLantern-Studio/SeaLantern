@@ -16,6 +16,8 @@ pub enum DownloadFailureKind {
     ServerError,
     /// 服务器不支持按 Range 续传，下载无法完成。
     RangeUnsupported,
+    /// 下载期间服务器上的文件发生了变化，从头重下后仍不一致。
+    FileChanged,
     /// 网络连接失败、中断或长时间没有数据，重试后仍然失败。
     Network,
     /// 本地文件创建或写入失败。
