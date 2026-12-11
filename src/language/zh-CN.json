@@ -1290,7 +1290,19 @@
       "error_unsupported_type": "不支持的文件类型"
     },
     "downloader": {
-      "connection_lost": "任务连接丢失"
+      "connection_lost": "任务连接丢失",
+      "error": {
+        "rate_limited": "下载服务器繁忙或限流（HTTP {status}），多次重试后仍然失败，请稍后再试",
+        "not_found": "下载服务器上找不到该文件（HTTP {status}）",
+        "access_denied": "下载服务器拒绝访问（HTTP {status}）",
+        "server_error": "下载服务器返回错误（HTTP {status}）",
+        "range_unsupported": "下载服务器不支持断点续传，下载未能完成",
+        "file_changed": "下载期间服务器上的文件发生了变化，重新下载后仍不一致，请稍后再试",
+        "network": "网络连接失败或中断，多次重试后仍然失败，请检查网络或代理设置",
+        "file_write": "无法写入本地文件，请检查保存路径和磁盘空间",
+        "cancelled": "下载已取消",
+        "other": "下载失败：{detail}"
+      }
     },
     "taskPill": {
       "completed": "下载完成",

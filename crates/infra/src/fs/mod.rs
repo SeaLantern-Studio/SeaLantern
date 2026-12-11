@@ -16,7 +16,11 @@ mod path;
 mod persist;
 mod read;
 
-pub use atomic::{write_atomic, write_atomic_blocking};
+pub(crate) use atomic::LOCKED_RETRY_DELAYS;
+pub use atomic::{
+    StagedFile, is_locked_error, retry_if_locked, retry_if_locked_blocking, write_atomic,
+    write_atomic_blocking,
+};
 pub use cache::FileCache;
 pub use cleanup::{clear_directory, remove_if_exists};
 pub use dir::{ensure_dir, ensure_parent};

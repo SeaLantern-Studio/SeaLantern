@@ -702,7 +702,6 @@ export function useCreateServerPage() {
             {
               url: info.url,
               save_path: tempDownloadPath,
-              thread_count: 32,
             },
             { filename: fileName, savePath: tempDownloadPath, origin: "server" },
           );

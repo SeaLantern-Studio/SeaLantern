@@ -248,6 +248,8 @@ impl AppServices {
         {
             return;
         }
+        // 删除上次运行中断（崩溃或下载途中退出）时留下、超过一天没修改的下载临时文件。
+        tokio::task::spawn_blocking(sealantern_infra::download::cleanup_stale_parts);
         if self.inner.cron.start_scheduler().await {
             tracing::info!(
                 target: "sealantern.application.cron_task",

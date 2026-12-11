@@ -1137,7 +1137,19 @@
     "error_unsupported_type": "不支援的檔案類型"
   },
   "downloader": {
-    "connection_lost": "任務連線遺失"
+    "connection_lost": "任務連線遺失",
+    "error": {
+      "rate_limited": "下載伺服器繁忙或限流（HTTP {status}），多次重試後仍然失敗，請稍後再試",
+      "not_found": "下載伺服器上找不到該檔案（HTTP {status}）",
+      "access_denied": "下載伺服器拒絕存取（HTTP {status}）",
+      "server_error": "下載伺服器回傳錯誤（HTTP {status}）",
+      "range_unsupported": "下載伺服器不支援斷點續傳，下載未能完成",
+      "file_changed": "下載期間伺服器上的檔案發生了變化，重新下載後仍不一致，請稍後再試",
+      "network": "網路連線失敗或中斷，多次重試後仍然失敗，請檢查網路或代理設定",
+      "file_write": "無法寫入本機檔案，請檢查儲存路徑和磁碟空間",
+      "cancelled": "下載已取消",
+      "other": "下載失敗：{detail}"
+    }
   },
   "downloadServerView": {
     "title": "下載伺服器端",

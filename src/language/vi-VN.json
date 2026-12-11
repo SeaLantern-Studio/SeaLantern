@@ -1137,7 +1137,19 @@
     "error_unsupported_type": "Loại tệp không được hỗ trợ"
   },
   "downloader": {
-    "connection_lost": "Mất kết nối tác vụ"
+    "connection_lost": "Mất kết nối tác vụ",
+    "error": {
+      "rate_limited": "Máy chủ tải xuống đang bận hoặc giới hạn yêu cầu (HTTP {status}) và vẫn thất bại sau nhiều lần thử lại. Vui lòng thử lại sau.",
+      "not_found": "Không tìm thấy tệp trên máy chủ tải xuống (HTTP {status}).",
+      "access_denied": "Máy chủ tải xuống từ chối truy cập (HTTP {status}).",
+      "server_error": "Máy chủ tải xuống trả về lỗi (HTTP {status}).",
+      "range_unsupported": "Máy chủ tải xuống không hỗ trợ tải tiếp, nên không thể hoàn tất việc tải xuống.",
+      "file_changed": "Tệp trên máy chủ tải xuống đã thay đổi trong khi tải và vẫn không khớp sau khi tải lại. Vui lòng thử lại sau.",
+      "network": "Kết nối mạng thất bại hoặc bị gián đoạn và vẫn thất bại sau nhiều lần thử lại. Vui lòng kiểm tra mạng hoặc cài đặt proxy.",
+      "file_write": "Không thể ghi tệp cục bộ. Vui lòng kiểm tra đường dẫn lưu và dung lượng đĩa còn trống.",
+      "cancelled": "Đã hủy tải xuống",
+      "other": "Tải xuống thất bại: {detail}"
+    }
   },
   "downloadServerView": {
     "title": "Tải xuống máy chủ",

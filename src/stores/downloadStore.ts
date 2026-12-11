@@ -1,6 +1,11 @@
 import { defineStore } from "pinia";
 import { ref, computed } from "vue";
-import { downloadApi, type DownloadTaskInfo, type DownloadOptions } from "@api/downloader";
+import {
+  describeDownloadError,
+  downloadApi,
+  type DownloadTaskInfo,
+  type DownloadOptions,
+} from "@api/downloader";
 import { i18n } from "@language";
 
 /**
@@ -58,13 +63,10 @@ export const useDownloadStore = defineStore("download", () => {
   /** 任务结束了没，完成或出错都算 */
   const isFinished = computed(() => !!currentTask.value?.is_finished);
 
-  /** 错误信息字符串，没错误返回 null */
-  const taskError = computed(() => {
-    if (!currentTask.value) return null;
-    const s = currentTask.value.status;
-    if (typeof s === "object" && "Error" in s) return s.Error;
-    return null;
-  });
+  /** 面向用户的错误文案，没错误返回 null */
+  const taskError = computed(() =>
+    currentTask.value ? describeDownloadError(currentTask.value) : null,
+  );
 
   /** 出错终止，isFinished 且有错误 */
   const isError = computed(() => isFinished.value && !!taskError.value);
@@ -173,6 +175,9 @@ export const useDownloadStore = defineStore("download", () => {
       progress: 0,
       status: "Pending",
       is_finished: false,
+      error_code: null,
+      http_status: null,
+      segments: [],
     };
     taskOriginTab.value = meta.origin;
     filename.value = meta.filename;
@@ -185,10 +190,17 @@ export const useDownloadStore = defineStore("download", () => {
     lastTimestamp = 0;
 
     try {
-      const id = await downloadApi.downloadFile(opts);
+      const created = await downloadApi.downloadFile(opts);
       if (session !== activeSession) return;
       if (!currentTask.value) return;
-      currentTask.value.id = id;
+      const id = created.id;
+      Object.assign(currentTask.value, created);
+      // 启动阶段就结束的任务（如探测失败）已被后端移除，不再轮询。
+      if (created.is_finished) {
+        if (created.status === "Completed") currentTask.value.progress = 100;
+        startAutoDismissTimer();
+        return;
+      }
 
       let pollingInFlight = false;
       pollTimer = window.setInterval(async () => {
@@ -220,7 +232,8 @@ export const useDownloadStore = defineStore("download", () => {
 
           Object.assign(currentTask.value, data);
           if (data.is_finished) {
-            currentTask.value.progress = 100;
+            // 只有成功才补满进度；失败或取消保留实际进度。
+            if (data.status === "Completed") currentTask.value.progress = 100;
             speed.value = 0;
             stopPolling();
             startAutoDismissTimer();
@@ -233,6 +246,7 @@ export const useDownloadStore = defineStore("download", () => {
             !currentTask.value.is_finished
           ) {
             currentTask.value.status = { Error: i18n.t("downloader.connection_lost") };
+            currentTask.value.error_code = null;
             currentTask.value.is_finished = true;
             speed.value = 0;
             startAutoDismissTimer();
@@ -245,6 +259,7 @@ export const useDownloadStore = defineStore("download", () => {
     } catch (err: any) {
       if (currentTask.value) {
         currentTask.value.status = { Error: err.toString() };
+        currentTask.value.error_code = null;
         currentTask.value.is_finished = true;
         startAutoDismissTimer();
       }
