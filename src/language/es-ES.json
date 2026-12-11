@@ -1137,7 +1137,19 @@
     "error_unsupported_type": "Tipo de archivo no soportado"
   },
   "downloader": {
-    "connection_lost": "Conexión de tarea perdida"
+    "connection_lost": "Conexión de tarea perdida",
+    "error": {
+      "rate_limited": "El servidor de descarga está ocupado o limitando las solicitudes (HTTP {status}) y la descarga siguió fallando tras varios reintentos. Inténtalo de nuevo más tarde.",
+      "not_found": "No se encontró el archivo en el servidor de descarga (HTTP {status}).",
+      "access_denied": "El servidor de descarga denegó el acceso (HTTP {status}).",
+      "server_error": "El servidor de descarga devolvió un error (HTTP {status}).",
+      "range_unsupported": "El servidor de descarga no admite reanudar descargas, por lo que no se pudo completar la descarga.",
+      "file_changed": "El archivo del servidor de descarga cambió durante la descarga y seguía sin coincidir tras volver a descargarlo. Inténtalo de nuevo más tarde.",
+      "network": "La conexión de red falló o se interrumpió y siguió fallando tras varios reintentos. Comprueba tu red o la configuración del proxy.",
+      "file_write": "No se pudo escribir el archivo local. Comprueba la ruta de guardado y el espacio libre en disco.",
+      "cancelled": "Descarga cancelada",
+      "other": "La descarga falló: {detail}"
+    }
   },
   "downloadServerView": {
     "title": "Descargar servidor",

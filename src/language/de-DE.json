@@ -1137,7 +1137,19 @@
     "error_unsupported_type": "Nicht unterstützter Dateityp"
   },
   "downloader": {
-    "connection_lost": "Verbindung zum Task verloren"
+    "connection_lost": "Verbindung zum Task verloren",
+    "error": {
+      "rate_limited": "Der Download-Server ist ausgelastet oder begrenzt Anfragen (HTTP {status}) und auch nach mehreren Versuchen ist der Download fehlgeschlagen. Bitte versuche es später erneut.",
+      "not_found": "Die Datei wurde auf dem Download-Server nicht gefunden (HTTP {status}).",
+      "access_denied": "Der Download-Server hat den Zugriff verweigert (HTTP {status}).",
+      "server_error": "Der Download-Server hat einen Fehler zurückgegeben (HTTP {status}).",
+      "range_unsupported": "Der Download-Server unterstützt kein Fortsetzen, daher konnte der Download nicht abgeschlossen werden.",
+      "file_changed": "Die Datei auf dem Download-Server hat sich während des Downloads geändert und war auch nach einem erneuten Download nicht konsistent. Bitte versuche es später erneut.",
+      "network": "Die Netzwerkverbindung ist fehlgeschlagen oder wurde unterbrochen, auch nach mehreren Versuchen. Bitte prüfe dein Netzwerk oder deine Proxy-Einstellungen.",
+      "file_write": "Die lokale Datei konnte nicht geschrieben werden. Bitte prüfe den Speicherpfad und den freien Speicherplatz.",
+      "cancelled": "Download abgebrochen",
+      "other": "Download fehlgeschlagen: {detail}"
+    }
   },
   "downloadServerView": {
     "title": "Server herunterladen",
