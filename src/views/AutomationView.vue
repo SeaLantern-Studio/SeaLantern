@@ -14,7 +14,9 @@ import {
   type SkippedTrigger,
 } from "@api/automation";
 import SLConfirmDialog from "@components/common/SLConfirmDialog.vue";
-import AutomationTaskCard from "@components/views/automation/AutomationTaskCard.vue";
+import AutomationTaskCard, {
+  type CardAction,
+} from "@components/views/automation/AutomationTaskCard.vue";
 import AutomationFilterMenu from "@components/views/automation/AutomationFilterMenu.vue";
 import DateRangeMenu from "@components/views/automation/DateRangeMenu.vue";
 import ScheduleTimeline from "@components/views/automation/ScheduleTimeline.vue";
@@ -75,6 +77,22 @@ const now = ref(Date.now());
 const busyId = ref<string | null>(null);
 const togglingId = ref<string | null>(null);
 const deleteTarget = ref<AutomationTask | null>(null);
+
+/** 确认弹窗的说明按 HTML 显示（v-html），任务名是用户填的，要转义。 */
+function escapeHtml(text: string): string {
+  return text.replace(
+    /[&<>"']/g,
+    (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]!,
+  );
+}
+/** 删除失败的原因，显示在确认弹窗里。 */
+const deleteError = ref("");
+watch(deleteTarget, () => (deleteError.value = ""));
+/**
+ * 卡片上的开关、立即执行、取消失败了：那个控件标红，原因在悬停提示里（不弹 toast）。
+ * 下次在卡片上操作或列表刷新后清掉。
+ */
+const cardError = ref<{ taskId: string; action: CardAction; message: string } | null>(null);
 const deleting = ref(false);
 const highlightId = ref<string | null>(null);
 
@@ -259,29 +277,54 @@ const bounds = computed(() => rangeBounds(range.value, new Date(now.value)));
 
 // ---------------------------------------------------------------- 数据
 
+// 下面几种请求各自编号：切换服务器、筛选时旧请求可能比新的晚回来，只用最后发出的那次
+let tasksSeq = 0;
+let runsSeq = 0;
+let plannedSeq = 0;
+
 async function loadTasks(silent = false, reorder = !silent) {
   if (!serverId.value) return;
+  const seq = ++tasksSeq;
   if (!silent) loading.value = true;
   try {
-    tasks.value = await automationApi.list(serverId.value);
+    const list = await automationApi.list(serverId.value);
+    if (seq !== tasksSeq) return;
+    tasks.value = list;
+    cardError.value = null;
     now.value = Date.now();
     if (reorder) resort();
   } catch (error) {
-    if (!silent) toast.error(`${i18n.t("automation.load_failed")}：${String(error)}`);
+    if (seq === tasksSeq && !silent)
+      toast.error(`${i18n.t("automation.load_failed")}：${String(error)}`);
   } finally {
-    loading.value = false;
-    loaded.value = true;
+    if (seq === tasksSeq) {
+      loading.value = false;
+      loaded.value = true;
+    }
   }
 }
 
 async function loadRuns() {
   if (!serverId.value || tab.value !== "schedule") return;
+  const seq = ++runsSeq;
+  // 计划时间也在这里取：之前单独取的作废，之后单独取的比这次新
+  const plannedAt = ++plannedSeq;
   const { from, to } = bounds.value;
-  [runs.value, skipped.value, planned.value] = await Promise.all([
-    automationApi.runs(serverId.value, from, to),
-    automationApi.skippedBetween(serverId.value, from, to),
-    automationApi.plannedBetween(serverId.value, from, to),
-  ]);
+  let runList, skippedList, plannedList;
+  try {
+    [runList, skippedList, plannedList] = await Promise.all([
+      automationApi.runs(serverId.value, from, to),
+      automationApi.skippedBetween(serverId.value, from, to),
+      automationApi.plannedBetween(serverId.value, from, to),
+    ]);
+  } catch (error) {
+    console.warn("[automation] failed to load runs", error);
+    return;
+  }
+  if (seq !== runsSeq) return;
+  runs.value = runList;
+  skipped.value = skippedList;
+  if (plannedAt === plannedSeq) planned.value = plannedList;
 }
 
 watch([tab, () => range.value, serverId], () => loadRuns());
@@ -304,8 +347,14 @@ if (isBrowserEnv()) {
   );
   watch(plannedKey, async () => {
     if (!serverId.value || tab.value !== "schedule") return;
+    const seq = ++plannedSeq;
     const { from, to } = bounds.value;
-    planned.value = await automationApi.plannedBetween(serverId.value, from, to);
+    try {
+      const result = await automationApi.plannedBetween(serverId.value, from, to);
+      if (seq === plannedSeq) planned.value = result;
+    } catch (error) {
+      console.warn("[automation] failed to load planned runs", error);
+    }
   });
 }
 
@@ -322,8 +371,17 @@ function replaceTask(task: AutomationTask) {
   if (index >= 0) tasks.value.splice(index, 1, task);
 }
 
+function cardFailed(task: AutomationTask, action: CardAction, error: unknown) {
+  cardError.value = {
+    taskId: task.id,
+    action,
+    message: i18n.t(`automation.${action}_failed`, { error: String(error) }),
+  };
+}
+
 async function toggleEnabled(task: AutomationTask, enabled: boolean) {
   togglingId.value = task.id;
+  cardError.value = null;
   const queued = task.running?.queued ?? 0;
   try {
     replaceTask(await automationApi.setEnabled(task.id, enabled));
@@ -335,6 +393,8 @@ async function toggleEnabled(task: AutomationTask, enabled: boolean) {
           : i18n.t("automation.disable_running", { name: task.name }),
       );
     }
+  } catch (error) {
+    cardFailed(task, "toggle", error);
   } finally {
     togglingId.value = null;
   }
@@ -342,6 +402,7 @@ async function toggleEnabled(task: AutomationTask, enabled: boolean) {
 
 async function runNow(task: AutomationTask) {
   busyId.value = task.id;
+  cardError.value = null;
   try {
     const result = await automationApi.run(task.id);
     toast.success(
@@ -350,13 +411,21 @@ async function runNow(task: AutomationTask) {
       }),
     );
     await loadTasks(true);
+  } catch (error) {
+    cardFailed(task, "run", error);
   } finally {
     busyId.value = null;
   }
 }
 
 async function cancelRun(task: AutomationTask) {
-  await automationApi.cancel(task.id);
+  cardError.value = null;
+  try {
+    await automationApi.cancel(task.id);
+  } catch (error) {
+    cardFailed(task, "cancel", error);
+    return;
+  }
   await loadTasks(true);
 }
 
@@ -369,6 +438,8 @@ async function confirmDelete() {
     tasks.value = tasks.value.filter((item) => item.id !== task.id);
     toast.success(i18n.t("automation.delete_success", { name: task.name }));
     deleteTarget.value = null;
+  } catch (error) {
+    deleteError.value = i18n.t("automation.delete_failed", { error: String(error) });
   } finally {
     deleting.value = false;
   }
@@ -456,6 +527,14 @@ async function applyOpenQuery() {
 }
 
 async function openDeletedRecord(runId: unknown, skipId: unknown, at: unknown) {
+  try {
+    await findDeletedRecord(runId, skipId, at);
+  } catch (error) {
+    console.warn("[automation] failed to open the record of a deleted task", error);
+  }
+}
+
+async function findDeletedRecord(runId: unknown, skipId: unknown, at: unknown) {
   if (typeof runId === "string") {
     const record = await automationApi.getRun(serverId.value, runId);
     if (record) openRecord(record);
@@ -644,6 +723,7 @@ onDeactivated(() => {
           :busy="busyId === task.id"
           :toggling="togglingId === task.id"
           :highlighted="highlightId === task.id"
+          :error="cardError?.taskId === task.id ? cardError : null"
           @toggle="(v: boolean) => toggleEnabled(task, v)"
           @run="runNow(task)"
           @cancel="cancelRun(task)"
@@ -689,9 +769,10 @@ onDeactivated(() => {
     <SLConfirmDialog
       :visible="deleteTarget !== null"
       :title="i18n.t('automation.delete_title')"
-      :message="i18n.t('automation.delete_message', { name: deleteTarget?.name ?? '' })"
+      :message="i18n.t('automation.delete_message', { name: escapeHtml(deleteTarget?.name ?? '') })"
       :confirm-text="i18n.t('automation.delete')"
       :loading="deleting"
+      :error="deleteError"
       dangerous
       @confirm="confirmDelete"
       @cancel="deleteTarget = null"

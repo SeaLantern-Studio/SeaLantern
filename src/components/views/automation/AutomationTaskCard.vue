@@ -26,12 +26,16 @@ import SLTooltip from "@components/common/SLTooltip.vue";
 import TaskIcon from "./TaskIcon.vue";
 import { errorText, fullTime, runningText, RUN_STATUS_ICONS } from "./runText";
 
+export type CardAction = "toggle" | "run" | "cancel";
+
 const props = defineProps<{
   task: AutomationTask;
   now: number;
   busy: boolean;
   toggling: boolean;
   highlighted: boolean;
+  /** 上次在这张卡片上的操作失败了：那个控件标红，悬停提示里显示原因。 */
+  error: { action: CardAction; message: string } | null;
 }>();
 
 const emit = defineEmits<{
@@ -99,6 +103,11 @@ const canQueue = computed(
     (props.task.running?.queued ?? 0) < props.task.settings.queue_limit,
 );
 
+/** 这个控件上次操作失败的原因；没有失败时为空，提示框就不显示。 */
+function errorOf(action: CardAction): string {
+  return props.error?.action === action ? props.error.message : "";
+}
+
 const runLabel = computed(() =>
   i18n.t(props.task.running && canQueue.value ? "automation.run_enqueue" : "automation.run_now"),
 );
@@ -139,9 +148,14 @@ const runLabel = computed(() =>
           <span class="auto-chip is-running">
             <Loader :size="12" class="auto-spin" />
             {{ runningText(task.running) }}
-            <button type="button" class="auto-chip-action" @click="emit('cancel')">
-              {{ i18n.t("automation.cancel_run") }}
-            </button>
+            <SLTooltip
+              :content="errorOf('cancel')"
+              :class="{ 'auto-action-error': errorOf('cancel') }"
+            >
+              <button type="button" class="auto-chip-action" @click="emit('cancel')">
+                {{ i18n.t("automation.cancel_run") }}
+              </button>
+            </SLTooltip>
           </span>
           <cmz-tooltip v-if="task.running.queued > 0" :content="i18n.t('automation.queue_open')">
             <button type="button" class="auto-chip is-clickable" @click="emit('openQueue')">
@@ -269,15 +283,27 @@ const runLabel = computed(() =>
       >
         <cmz-switch :model-value="false" disabled :aria-label="task.name" />
       </SLTooltip>
-      <cmz-switch
+      <SLTooltip
         v-else
-        :model-value="task.enabled"
-        :disabled="toggling"
-        :aria-label="task.name"
-        @update:model-value="(v: boolean) => emit('toggle', v)"
-      />
+        :content="errorOf('toggle')"
+        placement="bottom"
+        align="end"
+        :class="{ 'auto-action-error': errorOf('toggle') }"
+      >
+        <cmz-switch
+          :model-value="task.enabled"
+          :disabled="toggling"
+          :invalid="!!errorOf('toggle')"
+          :aria-label="task.name"
+          @update:model-value="(v: boolean) => emit('toggle', v)"
+        />
+      </SLTooltip>
       <div class="auto-card-actions">
-        <cmz-tooltip :content="runLabel" placement="bottom">
+        <SLTooltip
+          :content="errorOf('run') || runLabel"
+          placement="bottom"
+          :class="{ 'auto-action-error': errorOf('run') }"
+        >
           <cmz-button
             variant="ghost"
             size="sm"
@@ -289,7 +315,7 @@ const runLabel = computed(() =>
           >
             <Play :size="15" />
           </cmz-button>
-        </cmz-tooltip>
+        </SLTooltip>
         <cmz-tooltip :content="i18n.t('automation.runs_open')" placement="bottom">
           <cmz-button
             variant="ghost"

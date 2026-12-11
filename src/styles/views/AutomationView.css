@@ -878,6 +878,19 @@ button.auto-chip.is-clickable:hover {
   cursor: pointer;
 }
 
+/* 卡片上操作失败的控件标红，原因在它的悬停提示里 */
+.auto-action-error,
+.auto-action-error .cmz-button {
+  color: var(--sl-error);
+}
+
+/* 组件库的开关 invalid 只加 aria-invalid、没有样式，轨道自己标红；
+   开了材质时 cmz-fallback.css 用 !important 设轨道颜色，这里也得用 */
+.auto-card-side .auto-action-error .cmz-toggle .cmz-toggle__switch-track {
+  background: var(--sl-error) !important;
+  border-color: var(--sl-error) !important;
+}
+
 .auto-card-side {
   display: flex;
   flex-shrink: 0;
