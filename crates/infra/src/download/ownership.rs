@@ -20,6 +20,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, SystemTime};
 
+use crate::fs::StagedFile;
 use crate::observability;
 
 static OWNERS: LazyLock<Mutex<HashMap<PathBuf, u64>>> = LazyLock::new(Default::default);
@@ -40,20 +41,23 @@ fn owners() -> std::sync::MutexGuard<'static, HashMap<PathBuf, u64>> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// 一个下载任务对保存路径的登记。
+/// 一个下载任务对保存路径的登记，以及它的临时文件。
 #[derive(Debug)]
 pub(super) struct PathClaim {
     target: PathBuf,
     part: PathBuf,
     id: u64,
+    staged: StagedFile,
 }
 
 impl PathClaim {
     /// 把保存路径登记到新任务名下（之前的任务随之失去它）。
     pub fn take(target: &str) -> Self {
+        let part = PathBuf::from(format!("{target}{PART_SUFFIX}"));
         let claim = Self {
             target: PathBuf::from(target),
-            part: PathBuf::from(format!("{target}{PART_SUFFIX}")),
+            staged: StagedFile::new(target, &part),
+            part,
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
         };
         owners().insert(claim.target.clone(), claim.id);
@@ -82,57 +86,68 @@ impl PathClaim {
 
     async fn commit_with(
         self,
-        mut rename: impl FnMut(&Path, &Path) -> std::io::Result<()>,
+        rename: impl FnMut(&Path, &Path) -> std::io::Result<()>,
         is_locked: impl Fn(&std::io::Error) -> bool,
         delays: &[Duration],
     ) -> std::io::Result<()> {
+        let Self { target, part, id, staged } = self;
         let mut superseded = false;
-        // 每次尝试都持锁确认归属并改名：新任务要等这里结束才能登记、再建临时文件；
-        // 等待重试时不持锁，期间路径被新任务登记就放弃。
-        let attempt = || {
-            let mut owners = owners();
-            if owners.get(&self.target) != Some(&self.id) {
+        // 每次改名都持锁确认归属：新任务要等改名结束才能登记、再建临时文件；
+        // 路径已归新任务时放弃，临时文件留给新任务。
+        let still_ours = || {
+            let owners = owners();
+            if owners.get(&target) == Some(&id) {
+                Ok(owners)
+            } else {
                 superseded = true;
-                return Err(std::io::Error::other(
-                    "a newer download to the same path took over the file",
-                ));
+                Err(std::io::Error::other("a newer download to the same path took over the file"))
             }
-            rename(&self.part, &self.target)?;
-            owners.remove(&self.target);
-            Ok(())
         };
-        let result = crate::fs::retry_if_locked_with(attempt, is_locked, delays).await;
-        if result.is_err() && !superseded {
-            let mut owners = owners();
-            if owners.get(&self.target) == Some(&self.id) {
-                owners.remove(&self.target);
-                let _ = std::fs::remove_file(&self.part);
+        let committed = staged
+            .commit_guarded_with(still_ours, rename, is_locked, delays)
+            .await;
+        let result = match committed {
+            // 仍持有改名时的那把锁，注销登记。
+            Ok(mut owners) => {
+                owners.remove(&target);
+                Ok(())
             }
-        }
+            Err(error) => {
+                if !superseded {
+                    let mut owners = owners();
+                    if owners.get(&target) == Some(&id) {
+                        owners.remove(&target);
+                    }
+                }
+                Err(error)
+            }
+        };
         if !superseded {
-            self.forget_if_gone();
+            forget_if_gone(&part);
         }
         result
     }
 
     /// 下载失败或取消：删除临时文件；路径已被新任务登记时什么也不做。
     pub fn discard(self) {
+        let Self { target, part, id, staged } = self;
         {
             let mut owners = owners();
-            if owners.get(&self.target) != Some(&self.id) {
+            if owners.get(&target) != Some(&id) {
+                staged.release();
                 return;
             }
-            owners.remove(&self.target);
-            let _ = std::fs::remove_file(&self.part);
+            owners.remove(&target);
+            staged.discard();
         }
-        self.forget_if_gone();
+        forget_if_gone(&part);
     }
+}
 
-    /// 临时文件已不存在时从清单移除；删不掉的留在清单里，下次启动再清理。
-    fn forget_if_gone(&self) {
-        if !self.part.exists() {
-            forget_part(&self.part);
-        }
+/// 临时文件已不存在时从清单移除；删不掉的留在清单里，下次启动再清理。
+fn forget_if_gone(part: &Path) {
+    if !part.exists() {
+        forget_part(part);
     }
 }
 

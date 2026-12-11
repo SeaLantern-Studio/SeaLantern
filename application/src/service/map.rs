@@ -33,6 +33,7 @@ use sealantern_contract::{
 use sealantern_core::instance::InstanceId;
 use sealantern_feature::config::ServerPropertiesManager;
 use sealantern_feature::world_map::{REGION_PIXELS, RenderInfo, WorldMapError, render_region_png};
+use sealantern_infra::fs::StagedFile;
 use sealantern_infra::platform::get_app_data_dir;
 
 use crate::port::{InstanceService, WorldMapService};
@@ -745,18 +746,12 @@ fn render_atomically(
         })?;
     }
 
-    let rendered = match render_region_png(region_dir, x, z, tmp) {
-        Ok(rendered) => rendered,
-        Err(error) => {
-            // 渲染中途失败会留下半截文件，清掉，避免下次被当成完整缓存
-            let _ = std::fs::remove_file(tmp);
-            return Err(error);
-        }
-    };
-    if let Err(source) = std::fs::rename(tmp, out) {
-        let _ = std::fs::remove_file(tmp);
-        return Err(WorldMapError::Output { path: out.display().to_string(), source });
-    }
+    // 渲染失败时 `staged` 被释放，半截文件随之删除，不会被当成完整缓存
+    let staged = StagedFile::new(out, tmp);
+    let rendered = render_region_png(region_dir, x, z, staged.temp_path())?;
+    staged
+        .commit_blocking()
+        .map_err(|source| WorldMapError::Output { path: out.display().to_string(), source })?;
     Ok(rendered)
 }
 
@@ -785,14 +780,9 @@ fn render_error(
 
 /// 原子写入：先写 `.part`，再 `rename` 到目标路径。
 async fn write_atomically(target: &Path, tmp: &Path, bytes: Vec<u8>) -> std::io::Result<()> {
-    tokio::fs::write(tmp, bytes).await?;
-    match tokio::fs::rename(tmp, target).await {
-        Ok(()) => Ok(()),
-        Err(error) => {
-            let _ = tokio::fs::remove_file(tmp).await;
-            Err(error)
-        }
-    }
+    let staged = StagedFile::new(target, tmp);
+    tokio::fs::write(staged.temp_path(), bytes).await?;
+    staged.commit().await
 }
 
 /// 扫描 region 目录，列出所有 `r.<x>.<z>.mca`。
