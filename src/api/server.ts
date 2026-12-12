@@ -202,6 +202,51 @@ interface InstanceRaw {
   launch: LocalLaunchRaw;
 }
 
+export interface PendingInstance {
+  dir: string;
+  instance_id: string;
+  name: string;
+}
+
+export type DiscoveryProblemKind =
+  | "unreadable_dir"
+  | "missing_document"
+  | "invalid_document"
+  | "unsupported_schema_version"
+  | "duplicate_id"
+  | "duplicate_dir_alias";
+
+export interface ClassifiedProblemEntry {
+  problem: {
+    kind: DiscoveryProblemKind;
+    dir: string | null;
+    dirs: string[];
+    id: string | null;
+    schema_version: number | null;
+    alias_of: string | null;
+    message: string | null;
+  };
+  ignored: boolean;
+}
+
+export interface InstanceDiscoveryView {
+  trusted: ServerInstance[];
+  pending: PendingInstance[];
+  problems: ClassifiedProblemEntry[];
+  orphan_trusted_ids: string[];
+}
+
+export interface ImportExistingServerRequest {
+  source_directory: string;
+  name?: string;
+  port?: number;
+  max_memory_mib?: number;
+  min_memory_mib?: number;
+  java_executable?: string;
+  jvm_arguments?: string[];
+  selected_launch_profile_id?: string;
+}
+
 /** 后端启动配置，前端把部分字段平铺到 ServerInstance */
 interface LocalLaunchRaw {
   startup_mode: string;
@@ -518,6 +563,46 @@ export const serverApi = {
   async getList(): Promise<ServerInstance[]> {
     const raw = await invoke<InstanceRaw[]>("list_instances");
     return raw.map(toServerInstance);
+  },
+
+  async discoverInstances(): Promise<InstanceDiscoveryView> {
+    const raw = await invoke<Omit<InstanceDiscoveryView, "trusted"> & { trusted: InstanceRaw[] }>(
+      "discover_instances",
+    );
+    return { ...raw, trusted: raw.trusted.map(toServerInstance) };
+  },
+
+  async trustInstance(id: string): Promise<void> {
+    await invoke("trust_instance", { id });
+  },
+
+  async untrustInstance(id: string): Promise<void> {
+    await invoke("untrust_instance", { id });
+  },
+
+  async ignoreInstanceDir(path: string): Promise<void> {
+    await invoke("ignore_instance_dir", { path });
+  },
+
+  async unignoreInstanceDir(path: string): Promise<void> {
+    await invoke("unignore_instance_dir", { path });
+  },
+
+  async addExtraInstanceDir(path: string): Promise<void> {
+    await invoke("add_extra_instance_dir", { path });
+  },
+
+  async removeExtraInstanceDir(path: string): Promise<void> {
+    await invoke("remove_extra_instance_dir", { path });
+  },
+
+  async reassignInstanceId(dir: string, newId?: string): Promise<void> {
+    await invoke("reassign_instance_id", { dir, new_id: newId ?? null });
+  },
+
+  async importExistingServer(request: ImportExistingServerRequest): Promise<ServerInstance> {
+    const raw = await invoke<InstanceRaw>("import_existing_server", { request });
+    return toServerInstance(raw);
   },
 
   async getStatus(id: string): Promise<ServerStatusInfo> {

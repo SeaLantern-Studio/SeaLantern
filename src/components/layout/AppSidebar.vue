@@ -86,6 +86,14 @@ const staticNavItems: NavItem[] = [
     group: "main",
   },
   {
+    name: "instance-management",
+    path: "/instances",
+    icon: "server",
+    labelKey: "common.instance_management",
+    label: i18n.t("common.instance_management"),
+    group: "main",
+  },
+  {
     name: "console",
     path: "/console",
     icon: "terminal",
@@ -186,10 +194,10 @@ function sidebarItemToNavItem(item: import("@type/plugin").SidebarItem): NavItem
 }
 
 const navItems = computed<NavItem[]>(() => {
-  // 顺序：main(3项) → server组 → 插件注册项 → system组(插件管理、联机、设置、帮助)
+  // 顺序：main 组 → server 组 → 插件注册项 → system 组（插件管理、联机、设置、帮助）
   const result: NavItem[] = [];
 
-  // 1. main 组：首页、创建服务器、下载
+  // 1. main 组：首页、创建服务器、资源市场、下载、服务器实例管理
   for (const item of staticNavItems) {
     if (item.group === "main") result.push(item);
   }

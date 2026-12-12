@@ -161,6 +161,24 @@ pub async fn unignore_instance_dir(
     service.unignore_dir(&path).await
 }
 
+/// 添加附加扫描目录。
+#[tauri::command(rename_all = "snake_case")]
+pub async fn add_extra_instance_dir(
+    services: State<'_, AppServices>,
+    path: String,
+) -> Result<(), InstanceServiceError> {
+    instance_service(&services).add_extra_dir(&path).await
+}
+
+/// 移除附加扫描目录登记。
+#[tauri::command(rename_all = "snake_case")]
+pub async fn remove_extra_instance_dir(
+    services: State<'_, AppServices>,
+    path: String,
+) -> Result<(), InstanceServiceError> {
+    instance_service(&services).remove_extra_dir(&path).await
+}
+
 /// 为指定目录的实例重新分配 id（修复「同 id 出现在多个目录」的冲突）。
 ///
 /// **按目录定位**而非按 id：重复组被发现层整组移出实例列表，按 id 的命令

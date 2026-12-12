@@ -70,6 +70,12 @@ pub trait InstanceService: Send + Sync {
     /// 把目录移出忽略名单。幂等：不在名单内时视为成功。
     async fn unignore_dir(&self, path: &str) -> Result<(), InstanceServiceError>;
 
+    /// 将已存在的服务器目录加入附加扫描名单。幂等。
+    async fn add_extra_dir(&self, path: &str) -> Result<(), InstanceServiceError>;
+
+    /// 将目录移出附加扫描名单。幂等，允许目录已不存在。
+    async fn remove_extra_dir(&self, path: &str) -> Result<(), InstanceServiceError>;
+
     /// 为指定目录的实例重新分配 id（修复「同 id 出现在多个目录」的冲突）。
     ///
     /// **按目录定位**而非按 id：重复组里 id 是歧义的，发现层已把整组移出
@@ -204,6 +210,16 @@ mod tests {
 
         async fn unignore_dir(&self, _path: &str) -> Result<(), InstanceServiceError> {
             self.calls.lock().expect("lock").push("unignore_dir");
+            Ok(())
+        }
+
+        async fn add_extra_dir(&self, _path: &str) -> Result<(), InstanceServiceError> {
+            self.calls.lock().expect("lock").push("add_extra_dir");
+            Ok(())
+        }
+
+        async fn remove_extra_dir(&self, _path: &str) -> Result<(), InstanceServiceError> {
+            self.calls.lock().expect("lock").push("remove_extra_dir");
             Ok(())
         }
 

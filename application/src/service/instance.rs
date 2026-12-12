@@ -750,6 +750,32 @@ impl InstanceService for CoreInstanceService {
             .map_err(InstanceServiceError::from)
     }
 
+    async fn add_extra_dir(&self, path: &str) -> Result<(), InstanceServiceError> {
+        let dir = parse_dir_path(path)?;
+        if !dir.is_absolute()
+            || !tokio::fs::metadata(&dir)
+                .await
+                .is_ok_and(|metadata| metadata.is_dir())
+        {
+            return Err(InstanceError::InvalidInput.into());
+        }
+
+        let mut manager = self.settings.lock_manager().await.map_err(internal_error)?;
+        register_extra_dir(&mut manager, &dir)
+            .await
+            .map_err(internal_error)?;
+        Ok(())
+    }
+
+    async fn remove_extra_dir(&self, path: &str) -> Result<(), InstanceServiceError> {
+        let dir = parse_dir_path(path)?;
+        let mut manager = self.settings.lock_manager().await.map_err(internal_error)?;
+        unregister_extra_dir(&mut manager, &dir)
+            .await
+            .map_err(internal_error)?;
+        Ok(())
+    }
+
     async fn reassign_id(
         &self,
         dir: &str,
@@ -927,7 +953,7 @@ fn internal_error(error: impl std::fmt::Display) -> InstanceError {
     InstanceError::Internal(error.to_string())
 }
 
-/// 解析忽略名单 / 重分配操作传入的目录字符串。
+/// 解析实例注册表操作传入的目录字符串。
 ///
 /// 只做非空校验，不要求目录存在——被忽略的目录可能早已被删除，用户仍需要
 /// 能把它移出名单。路径的规范化（消 `.`/`..`、统一分隔符）由 feature 层的

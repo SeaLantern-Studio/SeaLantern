@@ -20,6 +20,13 @@ export type ProxySettings =
   | { mode: "manual"; proxy_url: string }
   | { mode: "disabled" };
 
+export interface InstanceRegistrySettings {
+  main_resource_dir: string | null;
+  extra_server_dirs: string[];
+  trusted_instances: string[];
+  ignored_dirs: string[];
+}
+
 export interface AppSettings {
   close_servers_on_exit: boolean;
   close_servers_on_update: boolean;
@@ -68,6 +75,7 @@ export interface AppSettings {
   tunnel_host_link_lifetime: string;
   /** 联机页：房主允许的最大玩家数，null 表示不限制 */
   tunnel_host_max_players: number | null;
+  registry?: InstanceRegistrySettings;
 }
 
 export interface PartialSettings {

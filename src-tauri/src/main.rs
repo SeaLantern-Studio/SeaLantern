@@ -24,9 +24,10 @@ use adapter::tauri::commands::cron::{
 };
 use adapter::tauri::commands::download::{download_cancel, download_create, download_query};
 use adapter::tauri::commands::instance::{
-    create_instance, delete_instance, discover_instances, get_instance, ignore_instance_dir,
-    import_existing_server, import_modpack, list_instances, reassign_instance_id, rename_instance,
-    trust_instance, unignore_instance_dir, untrust_instance, update_instance_path,
+    add_extra_instance_dir, create_instance, delete_instance, discover_instances, get_instance,
+    ignore_instance_dir, import_existing_server, import_modpack, list_instances,
+    reassign_instance_id, remove_extra_instance_dir, rename_instance, trust_instance,
+    unignore_instance_dir, untrust_instance, update_instance_path,
 };
 use adapter::tauri::commands::java::{java_detect, java_validate};
 use adapter::tauri::commands::logging::share_logs;
@@ -280,6 +281,7 @@ fn main() {
             //日志分享能力（上传到 mclo.gs）
             share_logs,
             //实例与服务器进程服务
+            add_extra_instance_dir,
             create_instance,
             delete_instance,
             discover_instances,
@@ -289,6 +291,7 @@ fn main() {
             import_modpack,
             list_instances,
             reassign_instance_id,
+            remove_extra_instance_dir,
             rename_instance,
             trust_instance,
             unignore_instance_dir,
@@ -465,12 +468,14 @@ mod tests {
         "get_default_run_path",
         "get_server_resource_usage",
         "get_system_snapshot",
+        "add_extra_instance_dir",
         "create_instance",
         "delete_instance",
         "get_instance",
         "ignore_instance_dir",
         "list_instances",
         "reassign_instance_id",
+        "remove_extra_instance_dir",
         "rename_instance",
         "trust_instance",
         "unignore_instance_dir",

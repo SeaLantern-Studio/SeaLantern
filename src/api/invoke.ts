@@ -20,7 +20,7 @@ interface AxumRoute {
   method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
   /** 从 args 构造路径，不含 /api 前缀 */
   path: (args: Record<string, unknown>) => string;
-  /** 从 args 提取请求体，GET/DELETE 不需要 */
+  /** 按接口契约从 args 提取请求体 */
   body?: (args: Record<string, unknown>) => unknown;
 }
 
@@ -28,8 +28,14 @@ interface AxumRoute {
 // 仅含后端已实现的接口，缺失方法浏览器模式抛 NotImplemented
 const axumRouteMap: Record<string, AxumRoute> = {
   list_instances: { method: "GET", path: () => "/instances" },
+  discover_instances: { method: "GET", path: () => "/instances/discovery" },
   get_instance: { method: "GET", path: (a) => `/instances/${encodeURIComponent(String(a.id))}` },
   create_instance: { method: "POST", path: () => "/instances", body: (a) => a.spec },
+  import_existing_server: {
+    method: "POST",
+    path: () => "/instances/import-existing",
+    body: (a) => a.request,
+  },
   delete_instance: {
     method: "DELETE",
     path: (a) => `/instances/${encodeURIComponent(String(a.id))}`,
@@ -42,6 +48,39 @@ const axumRouteMap: Record<string, AxumRoute> = {
   update_instance_path: {
     method: "PUT",
     path: (a) => `/instances/${encodeURIComponent(String(a.id))}/path`,
+    body: (a) => ({ path: a.path }),
+  },
+  trust_instance: {
+    method: "POST",
+    path: (a) => `/instances/${encodeURIComponent(String(a.id))}/trust`,
+  },
+  untrust_instance: {
+    method: "POST",
+    path: (a) => `/instances/${encodeURIComponent(String(a.id))}/untrust`,
+  },
+  ignore_instance_dir: {
+    method: "POST",
+    path: () => "/instance-registry/ignored-dirs",
+    body: (a) => ({ path: a.path }),
+  },
+  unignore_instance_dir: {
+    method: "DELETE",
+    path: () => "/instance-registry/ignored-dirs",
+    body: (a) => ({ path: a.path }),
+  },
+  reassign_instance_id: {
+    method: "POST",
+    path: () => "/instance-registry/reassign-id",
+    body: (a) => ({ dir: a.dir, new_id: a.new_id }),
+  },
+  add_extra_instance_dir: {
+    method: "POST",
+    path: () => "/instance-registry/extra-dirs",
+    body: (a) => ({ path: a.path }),
+  },
+  remove_extra_instance_dir: {
+    method: "DELETE",
+    path: () => "/instance-registry/extra-dirs",
     body: (a) => ({ path: a.path }),
   },
   server_status: {
@@ -99,6 +138,7 @@ const axumRouteMap: Record<string, AxumRoute> = {
     path: (a) => `/cron-tasks/${encodeURIComponent(String(a.id))}/run`,
   },
   settings_overview: { method: "GET", path: () => "/settings" },
+  get_settings: { method: "GET", path: () => "/settings/all" },
   check_update: { method: "GET", path: () => "/update" },
   download_create: {
     method: "POST",
