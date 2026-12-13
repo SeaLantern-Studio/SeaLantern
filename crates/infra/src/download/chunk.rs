@@ -26,6 +26,7 @@ use crate::download::response::{Accepted, Validator, check_response};
 use crate::download::segments::{SegmentId, SegmentPlan};
 use crate::download::status::DownloadStatus;
 use crate::net::client::NetClient;
+use crate::net::error::NetError;
 use crate::observability;
 
 /// 累计多少字节后再更新一次共享进度，减少原子操作。
@@ -75,9 +76,13 @@ impl Default for SegmentConfig {
     }
 }
 
+/// 取当前客户端的函数，每次发请求前调用（跟随代理设置的变化）。
+pub(crate) type Clients = Arc<dyn Fn() -> Result<NetClient, NetError> + Send + Sync>;
+
 /// 一轮分段下载内所有连接共享的上下文。
 pub(crate) struct DownloadContext {
-    pub client: NetClient,
+    /// 每次发请求前从这里取当前的客户端。
+    pub clients: Clients,
     pub url: String,
     /// 这一轮独占的临时文件。
     pub path: PathBuf,
@@ -103,7 +108,7 @@ pub(crate) struct DownloadContext {
 impl DownloadContext {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
-        client: NetClient,
+        clients: Clients,
         url: &str,
         path: PathBuf,
         total_size: u64,
@@ -115,7 +120,7 @@ impl DownloadContext {
         let plan = Arc::new(Mutex::new(SegmentPlan::new(total_size)));
         status.attach_plan(Arc::clone(&plan));
         Self {
-            client,
+            clients,
             url: url.to_string(),
             path,
             total_size,
@@ -130,12 +135,28 @@ impl DownloadContext {
         }
     }
 
+    /// 取当前的客户端；取不到时按网络错误处理（会重试）。
+    fn client(&self) -> Result<NetClient, Failure> {
+        (self.clients)().map_err(|err| Failure::Network(format!("no network client: {err}")))
+    }
+
+    /// 世代为 `revision` 的客户端是不是已经被换掉了（如改了代理）。
+    pub fn is_outdated(&self, revision: u64) -> bool {
+        is_outdated(&self.clients, revision)
+    }
+
     pub(super) fn plan(&self) -> std::sync::MutexGuard<'_, SegmentPlan> {
         // 持锁期间只做纯计算，不会 panic；即便中毒，计划状态也仍然可用。
         self.plan
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
+}
+
+/// 世代为 `revision` 的客户端是不是已经被换掉了：当前客户端的世代不同就是。
+/// 取不到当前客户端时按没换处理。
+pub(super) fn is_outdated(clients: &Clients, revision: u64) -> bool {
+    clients().is_ok_and(|current| current.revision() != revision)
 }
 
 /// 连接向调度器报告的事件。
@@ -153,6 +174,8 @@ pub(super) enum WorkerEvent {
         connected: bool,
         /// 失败前是否写入过数据。
         progressed: bool,
+        /// 失败的请求用的客户端已经被换掉了（如改了代理）。
+        outdated_client: bool,
     },
 }
 
@@ -263,6 +286,8 @@ impl std::fmt::Display for Failure {
 pub(super) struct OpenResponse {
     pub response: reqwest::Response,
     pub accepted: Accepted,
+    /// 发这个请求的客户端的世代。
+    pub client_revision: u64,
 }
 
 /// 运行一条连接，结束后向调度器报告结果。
@@ -281,8 +306,19 @@ pub(super) async fn run_segment(
     ctx.peak_connections.fetch_max(live, Ordering::SeqCst);
     let mut connected = false;
     let mut progressed = false;
+    let mut client_revision = initial.as_ref().map(|open| open.client_revision);
     // transfer 返回时响应已被丢弃，连接随之断开。
-    let result = transfer(&ctx, id, start, initial, &events, &mut connected, &mut progressed).await;
+    let result = transfer(
+        &ctx,
+        id,
+        start,
+        initial,
+        &events,
+        &mut connected,
+        &mut progressed,
+        &mut client_revision,
+    )
+    .await;
     ctx.live_connections.fetch_sub(1, Ordering::SeqCst);
     drop(permit);
     let event = match result {
@@ -290,7 +326,17 @@ pub(super) async fn run_segment(
             observability::chunk_completed(&ctx.url, start, ctx.total_size - 1);
             WorkerEvent::Finished
         }
-        Err(failure) => WorkerEvent::Failed { id, failure, connected, progressed },
+        Err(failure) => {
+            let outdated_client = !matches!(failure, Failure::Stopped)
+                && client_revision.is_some_and(|revision| ctx.is_outdated(revision));
+            WorkerEvent::Failed {
+                id,
+                failure,
+                connected,
+                progressed,
+                outdated_client,
+            }
+        }
     };
     // 调度器已退出（任务结束或取消）时发送失败，忽略即可。
     let _ = events.send(event);
@@ -321,6 +367,9 @@ enum Streamed {
     EndOfPart,
 }
 
+/// `client_revision` 记下最近一次请求用的客户端世代，失败时据此判断是不是
+/// 用了已经被换掉的客户端；还没发出请求就失败时为 `None`。
+#[allow(clippy::too_many_arguments)]
 async fn transfer(
     ctx: &DownloadContext,
     id: SegmentId,
@@ -329,6 +378,7 @@ async fn transfer(
     events: &UnboundedSender<WorkerEvent>,
     connected: &mut bool,
     progressed: &mut bool,
+    client_revision: &mut Option<u64>,
 ) -> Result<(), Failure> {
     observability::chunk_started(&ctx.url, start, ctx.total_size - 1);
     let stall = ctx.config.stall_timeout;
@@ -341,8 +391,10 @@ async fn transfer(
             let (mut response, accepted) = match initial.take() {
                 Some(open) => (open.response, open.accepted),
                 None => {
-                    let request = ctx
-                        .client
+                    // 每次发请求前取当前的客户端：改了代理之后，续传走新代理。
+                    let client = ctx.client()?;
+                    *client_revision = Some(client.revision());
+                    let request = client
                         .get_reqwest_client()
                         .get(&ctx.url)
                         .header(RANGE, format!("bytes={}-{}", written, ctx.total_size - 1))

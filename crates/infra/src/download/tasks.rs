@@ -7,7 +7,8 @@
 //! 3. 新连接被拒绝（限流、并发限制等）不算失败：区间并回原连接，并发上限
 //!    降到当前连接数，冷却一段时间后再试探；
 //! 4. 已建立的连接中途断开时，从断点续传；同一区间连续失败且没有进展超过
-//!    `max_attempts` 次，或遇到无法恢复的错误，才判定任务失败；
+//!    `max_attempts` 次，或遇到无法恢复的错误，才判定任务失败。失败的请求用的
+//!    是已经被换掉的客户端（改了代理）时，这次不计数、马上用当前的客户端重试；
 //! 5. 新连接还没开始传输就发现服务器上的文件和这一轮不是同一份（412、
 //!    ETag 或大小对不上，比如落到了版本不同的镜像节点）：区间并回前一段，
 //!    由读着这一轮原有响应的那条连接接着读完，不再加连接（同 Chrome）。没有
@@ -287,7 +288,14 @@ impl Scheduler {
     }
 
     fn handle(&mut self, event: WorkerEvent) -> Result<(), DownloadError> {
-        let WorkerEvent::Failed { id, failure, connected, progressed } = event else {
+        let WorkerEvent::Failed {
+            id,
+            failure,
+            connected,
+            progressed,
+            outdated_client,
+        } = event
+        else {
             // Connected / Finished：回到主循环重新分配即可。
             return Ok(());
         };
@@ -308,7 +316,8 @@ impl Scheduler {
         // 新连接还没开始传输就发现版本不同：前一段的连接读的是这一轮原有的
         // 响应，能接手就让它接着读完，不再加连接；没人能接手才整轮作废。
         if matches!(failure, Failure::Changed(_)) && !connected {
-            match plan.release(id, false, now) {
+            let failures = plan.segments[id].failures + 1;
+            match plan.release(id, failures, now) {
                 // 前一条连接接着读（或已经把这一段收回去了），不再加连接。
                 Release::Merged { .. } | Release::Finished => {
                     self.growth_ok = false;
@@ -349,8 +358,13 @@ impl Scheduler {
                 .fetch_sub(discarded, Ordering::Relaxed);
         }
 
+        // 用的是已经被换掉的客户端（改了代理）、而且是平常会重试的失败：多半是
+        // 旧代理造成的，下面不计数、马上用当前的客户端重试。404 这类照旧处理。
+        let outdated_client = outdated_client && !failure.is_permanent();
+
         // 其他连接都正常、只有这条新连接没连上：服务器在限制并发，不算真正的失败。
-        let rejected = !connected && others_connected > 0;
+        // 失败是旧代理造成的时，不当成服务器在限制。
+        let rejected = !outdated_client && !connected && others_connected > 0;
         if rejected {
             self.rejected_connections += 1;
             self.ceiling = others_connected.max(1);
@@ -369,15 +383,30 @@ impl Scheduler {
 
         // 不能续传时每次都从头开始，写入过数据也不算进展。
         let fresh_start = rejected || (progressed && self.resumable);
-        let failures = if fresh_start {
-            1
+        let previous = if fresh_start {
+            0
         } else {
-            plan.segments[id].failures + 1
+            plan.segments[id].failures
         };
-        let delay = failure
-            .retry_after()
-            .unwrap_or_else(|| backoff(config.retry_base_delay, config.retry_max_delay, failures));
-        let release = plan.release(id, fresh_start, now + delay);
+        let (failures, delay) = if outdated_client {
+            // 用的是改代理之前的客户端：这次失败不计数，马上用当前的客户端
+            // 重试；服务器要求的等待照旧。
+            tracing::debug!(
+                target: observability::DOWNLOAD_TARGET,
+                url = %self.ctx.url,
+                start = pos,
+                reason = %failure,
+                "request used an outdated network client; retrying with the current one"
+            );
+            (previous, failure.retry_after().unwrap_or(Duration::ZERO))
+        } else {
+            let failures = previous + 1;
+            let delay = failure.retry_after().unwrap_or_else(|| {
+                backoff(config.retry_base_delay, config.retry_max_delay, failures)
+            });
+            (failures, delay)
+        };
+        let release = plan.release(id, failures, now + delay);
 
         // 服务器对非零起点返回了完整文件，又没有连接能接手（前一段已结束）：
         // 只靠重试会一直收到完整文件。改为接受完整响应、跳过起点之前的字节；
@@ -430,7 +459,7 @@ mod tests {
         let client = NetClient::from_config(&Default::default()).unwrap();
         let status = Arc::new(DownloadStatus::for_test(total_size));
         let ctx = Arc::new(DownloadContext::new(
-            client,
+            Arc::new(move || Ok(client.clone())),
             "http://localhost/file",
             "/nonexistent/file".into(),
             total_size,
@@ -459,7 +488,7 @@ mod tests {
         plan.mark_connected(second);
         let remaining = plan.segments[0].remaining();
         assert!(plan.claim(0, remaining).finished);
-        assert!(matches!(plan.release(second, false, Instant::now()), Release::Requeued { .. }));
+        assert!(matches!(plan.release(second, 1, Instant::now()), Release::Requeued { .. }));
         plan.start(second);
         second
     }
@@ -479,6 +508,7 @@ mod tests {
             failure,
             connected: true,
             progressed: true,
+            outdated_client: false,
         };
         let Err(DownloadError::Failed { failure, .. }) = scheduler.handle(event) else {
             panic!("write failure must fail the task");
@@ -496,6 +526,7 @@ mod tests {
             failure,
             connected: false,
             progressed: false,
+            outdated_client: false,
         };
         assert!(scheduler.handle(event).is_ok(), "前一条连接能接手时不作废这一轮");
         assert_eq!(scheduler.ctx.plan().segments[0].end, 10 * MB - 1, "区间并回前一段");
@@ -512,6 +543,7 @@ mod tests {
             failure,
             connected: false,
             progressed: false,
+            outdated_client: false,
         };
         let Err(err) = scheduler.handle(event) else {
             panic!("no one can take over, the round must stop");
@@ -530,8 +562,55 @@ mod tests {
             failure,
             connected: true,
             progressed: false,
+            outdated_client: false,
         };
         assert!(scheduler.handle(event).is_err());
+    }
+
+    /// 唯一的一段连上后断线（没有别的连接，也没写入数据）。
+    fn lone_failure(
+        failure: Failure,
+        outdated_client: bool,
+    ) -> (Scheduler, Result<(), DownloadError>) {
+        let mut scheduler = scheduler(10 * MB);
+        {
+            let mut plan = scheduler.ctx.plan();
+            plan.start(0);
+            plan.mark_connected(0);
+        }
+        let event = WorkerEvent::Failed {
+            id: 0,
+            failure,
+            connected: true,
+            progressed: false,
+            outdated_client,
+        };
+        let result = scheduler.handle(event);
+        (scheduler, result)
+    }
+
+    #[test]
+    fn failure_on_an_outdated_client_is_retried_at_once_without_counting() {
+        let (scheduler, result) = lone_failure(Failure::Network("connection reset".into()), true);
+        assert!(result.is_ok());
+        let plan = scheduler.ctx.plan();
+        assert_eq!(plan.segments[0].failures, 0, "这次失败不计数");
+        assert_eq!(plan.ready_idle(Instant::now()), Some(0), "不等退避，马上可以重试");
+
+        drop(plan);
+        let (scheduler, _) = lone_failure(Failure::Network("connection reset".into()), false);
+        let plan = scheduler.ctx.plan();
+        assert_eq!(plan.segments[0].failures, 1, "没改代理时照常计数");
+        assert_eq!(plan.ready_idle(Instant::now()), None, "没改代理时照常退避");
+    }
+
+    #[test]
+    fn permanent_failure_on_an_outdated_client_still_fails() {
+        let (_, result) = lone_failure(Failure::Http(404), true);
+        let Err(err) = result else {
+            panic!("404 换代理也不会变，应直接失败");
+        };
+        assert_eq!(err.failure().http_status, Some(404));
     }
 
     #[test]
@@ -545,6 +624,7 @@ mod tests {
             failure,
             connected: false,
             progressed: false,
+            outdated_client: false,
         };
         assert!(scheduler.handle(event).is_ok());
         assert!(scheduler.ctx.accept_full_response.load(Ordering::Relaxed));
@@ -562,6 +642,7 @@ mod tests {
             failure,
             connected: false,
             progressed: false,
+            outdated_client: false,
         };
         assert!(scheduler.handle(event).is_ok());
         assert_eq!(scheduler.ctx.plan().segments[0].end, 10 * MB - 1);

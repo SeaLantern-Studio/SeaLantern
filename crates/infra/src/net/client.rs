@@ -104,10 +104,12 @@ impl Default for ClientConfig {
 ///
 /// - `inner`: 内部 `reqwest::Client`，实际执行 HTTP 请求
 /// - `retry_policy`: 请求失败的重试策略
+/// - `revision`: 全局网络运行时给的客户端世代（见 [`Self::revision`]）
 #[derive(Debug, Clone)]
 pub struct NetClient {
     inner: reqwest::Client,
     retry_policy: RetryPolicy,
+    revision: u64,
 }
 
 impl NetClient {
@@ -150,7 +152,23 @@ impl NetClient {
             NetError::Config("无法创建 HTTP 客户端".into())
         })?;
 
-        Ok(Self { inner, retry_policy: config.retry_policy })
+        Ok(Self {
+            inner,
+            retry_policy: config.retry_policy,
+            revision: 0,
+        })
+    }
+
+    /// 客户端世代：全局网络运行时每换一次客户端（如改了代理）就加一，
+    /// 用来判断一个客户端是不是已经被换掉了。不是从全局运行时取得的客户端为 0。
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// 标上客户端世代。
+    pub(crate) fn with_revision(mut self, revision: u64) -> Self {
+        self.revision = revision;
+        self
     }
 
     /// 使用默认配置创建客户端。

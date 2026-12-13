@@ -23,7 +23,8 @@ use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
 
 use crate::download::chunk::{
-    DownloadContext, Failure, OpenResponse, SegmentConfig, StreamContext, send, stream_whole,
+    Clients, DownloadContext, Failure, OpenResponse, SegmentConfig, StreamContext, is_outdated,
+    send, stream_whole,
 };
 use crate::download::failure::{DownloadFailure, DownloadFailureKind};
 use crate::download::limits::{ConnectionLimiter, ConnectionPermit};
@@ -40,7 +41,8 @@ const MAX_RESTARTS: u32 = 2;
 
 /// 下载器：持有客户端获取器、调度参数和连接数限制器。
 pub(crate) struct Downloader {
-    client_provider: ClientProvider,
+    /// 每次发请求前取当前的客户端（跟随代理设置的变化）。
+    clients: Clients,
     pub(super) config: SegmentConfig,
     pub(super) limiter: Arc<ConnectionLimiter>,
 }
@@ -76,22 +78,30 @@ impl Downloader {
         config: SegmentConfig,
         limiter: Arc<ConnectionLimiter>,
     ) -> Self {
-        Self { client_provider, config, limiter }
+        Self {
+            clients: Arc::from(client_provider),
+            config,
+            limiter,
+        }
     }
 
     /// 下载、校验并改名成目标文件。
     pub(super) async fn run(&self, job: &TaskJob) -> Result<(), DownloadError> {
-        let client = (self.client_provider)()?;
-        let part = self.download(&client, job).await?;
+        let part = self.download(job).await?;
         settle(part, job.sha256, &job.status).await
     }
 
+    /// 取当前的客户端，发请求前调用。
+    fn client(&self) -> Result<NetClient, DownloadError> {
+        Ok((self.clients)()?)
+    }
+
     /// 下载到临时文件，返回下完的临时文件。
-    async fn download(&self, client: &NetClient, job: &TaskJob) -> Result<PartFile, DownloadError> {
+    async fn download(&self, job: &TaskJob) -> Result<PartFile, DownloadError> {
         let cancel = job.status.cancel_token.clone();
         let mut restarts = 0;
         loop {
-            let (first, permit) = self.first_request(client, job, &cancel).await?;
+            let (first, permit) = self.first_request(job, &cancel).await?;
             let info = RemoteInfo::from_response(&first.response);
             job.status.mark_started(info.total_size);
             let part = PartFile::create(&job.target, info.total_size)
@@ -104,13 +114,10 @@ impl Downloader {
                 Some(0) => Ok(()),
                 None => {
                     observability::download_started(&job.url, 0, 1);
-                    self.stream(client, job, part.path().to_path_buf(), first, permit, &cancel)
+                    self.stream(job, part.path().to_path_buf(), first, permit, &cancel)
                         .await
                 }
-                Some(total) => {
-                    self.segmented(client, job, &part, total, info, first, permit)
-                        .await
-                }
+                Some(total) => self.segmented(job, &part, total, info, first, permit).await,
             };
             let changed = matches!(
                 &result,
@@ -140,10 +147,11 @@ impl Downloader {
     /// 发出第一条请求（不带范围的普通请求），直到拿到可用的响应。
     ///
     /// 重试规则和下载中的连接相同：限流按 `Retry-After` 等，网络错误退避
-    /// 重试，404、403 这类立即失败。等待连接数名额时任务停在“等待中”。
+    /// 重试，404、403 这类立即失败；用的客户端已经被换掉（改了代理）时，
+    /// 这次失败不计数，马上用当前的客户端重试。等待连接数名额时任务停在
+    /// “等待中”；拿到名额后才取客户端，排队期间改了代理也用新的。
     async fn first_request(
         &self,
-        client: &NetClient,
         job: &TaskJob,
         cancel: &CancellationToken,
     ) -> Result<(OpenResponse, ConnectionPermit), DownloadError> {
@@ -156,11 +164,18 @@ impl Downloader {
                 .acquire_first(&job.server, task_max, cancel)
                 .await
                 .ok_or_else(cancelled)?;
+            let client = self.client()?;
             let request = client.get_reqwest_client().get(&job.url);
             let failure = match send(cancel, config.stall_timeout, request).await {
                 Ok(response) => {
                     match check_response(&response, 0, 0, false, &Validator::default()) {
-                        Ok(accepted) => return Ok((OpenResponse { response, accepted }, permit)),
+                        Ok(accepted) => {
+                            let client_revision = client.revision();
+                            return Ok((
+                                OpenResponse { response, accepted, client_revision },
+                                permit,
+                            ));
+                        }
                         Err(failure) => failure,
                     }
                 }
@@ -168,16 +183,43 @@ impl Downloader {
                 Err(failure) => failure,
             };
             drop(permit);
-            failures += 1;
-            retry_or_fail(&job.url, &failure, failures, config, cancel).await?;
+            self.retry_after_failure(job, &failure, client.revision(), &mut failures, cancel)
+                .await?;
         }
+    }
+
+    /// 一次请求失败后：用的客户端已经被换掉、而且是平常会重试的失败时，不计数、
+    /// 马上重试（服务器要求的等待照旧）；否则按平常的规则计数、退避或判定失败。
+    async fn retry_after_failure(
+        &self,
+        job: &TaskJob,
+        failure: &Failure,
+        client_revision: u64,
+        failures: &mut u32,
+        cancel: &CancellationToken,
+    ) -> Result<(), DownloadError> {
+        if !failure.is_permanent() && is_outdated(&self.clients, client_revision) {
+            tracing::debug!(
+                target: observability::DOWNLOAD_TARGET,
+                url = %job.url,
+                reason = %failure,
+                "request used an outdated network client; retrying with the current one"
+            );
+            let delay = failure.retry_after().unwrap_or(Duration::ZERO);
+            return tokio::select! {
+                biased;
+                _ = cancel.cancelled() => Err(cancelled()),
+                _ = tokio::time::sleep(delay) => Ok(()),
+            };
+        }
+        *failures += 1;
+        retry_or_fail(&job.url, failure, *failures, &self.config, cancel).await
     }
 
     /// 大小已知：交给调度器分段下载。
     #[allow(clippy::too_many_arguments)]
     async fn segmented(
         &self,
-        client: &NetClient,
         job: &TaskJob,
         part: &PartFile,
         total: u64,
@@ -196,7 +238,7 @@ impl Downloader {
             connections.unwrap_or_else(|| self.limiter.limits().per_task),
         );
         let ctx = Arc::new(DownloadContext::new(
-            client.clone(),
+            Arc::clone(&self.clients),
             &job.url,
             part.path().to_path_buf(),
             total,
@@ -236,7 +278,6 @@ impl Downloader {
     /// 进展），超过 `max_attempts` 次或遇到无法恢复的错误才判定失败。
     async fn stream(
         &self,
-        client: &NetClient,
         job: &TaskJob,
         path: PathBuf,
         first: OpenResponse,
@@ -250,10 +291,10 @@ impl Downloader {
             stop: cancel.clone(),
         };
         let config = &self.config;
-        let mut next = Some((first.response, permit));
+        let mut next = Some((first.response, permit, first.client_revision));
         let mut failures = 0u32;
         loop {
-            let (response, permit) = match next.take() {
+            let (response, permit, client_revision) = match next.take() {
                 Some(open) => open,
                 None => {
                     let task_max = job.max_connections(&self.limiter);
@@ -262,6 +303,7 @@ impl Downloader {
                         .acquire_first(&job.server, task_max, cancel)
                         .await
                         .ok_or_else(cancelled)?;
+                    let client = self.client()?;
                     let request = client.get_reqwest_client().get(&job.url);
                     let checked = match send(cancel, config.stall_timeout, request).await {
                         Ok(response) => {
@@ -271,12 +313,18 @@ impl Downloader {
                         Err(failure) => Err(failure),
                     };
                     match checked {
-                        Ok(response) => (response, permit),
+                        Ok(response) => (response, permit, client.revision()),
                         Err(Failure::Stopped) => return Err(cancelled()),
                         Err(failure) => {
                             drop(permit);
-                            failures += 1;
-                            retry_or_fail(&job.url, &failure, failures, config, cancel).await?;
+                            self.retry_after_failure(
+                                job,
+                                &failure,
+                                client.revision(),
+                                &mut failures,
+                                cancel,
+                            )
+                            .await?;
                             continue;
                         }
                     }
@@ -296,8 +344,8 @@ impl Downloader {
                     .downloaded
                     .store(0, std::sync::atomic::Ordering::Relaxed);
             }
-            failures += 1;
-            retry_or_fail(&job.url, &failure, failures, config, cancel).await?;
+            self.retry_after_failure(job, &failure, client_revision, &mut failures, cancel)
+                .await?;
         }
     }
 }

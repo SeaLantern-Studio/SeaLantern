@@ -484,8 +484,9 @@ static GLOBAL_DOWNLOAD_MANAGER: OnceLock<DownloadManager> = OnceLock::new();
 impl DownloadManager {
     /// 获取全局下载管理器（懒加载），整个软件共用这一个。
     ///
-    /// 每次任务开始时重新获取当前全局客户端，与代理设置同步；连接数上限
-    /// 使用 [`crate::download::apply_connection_limits`] 下发的设置。
+    /// 每次发请求前取当前的全局客户端，与代理设置同步（改了代理之后，正在
+    /// 传的连接照旧传完，之后的请求和重试走新代理）；连接数上限使用
+    /// [`crate::download::apply_connection_limits`] 下发的设置。
     pub fn instance() -> &'static Self {
         GLOBAL_DOWNLOAD_MANAGER.get_or_init(|| {
             DownloadManager::with_parts(

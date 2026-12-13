@@ -932,3 +932,138 @@ async fn per_server_limit_is_shared_across_tasks() {
     assert!(peak <= 3, "同一服务器同时最多 3 条连接，实际 {peak}");
     assert_eq!(manager.limiter().in_use(), 0);
 }
+
+/// 可以随时换掉的客户端（模拟改代理）：每换一次，世代加一。
+struct SwitchableClient {
+    current: std::sync::Mutex<NetClient>,
+    revision: std::sync::atomic::AtomicU64,
+}
+
+impl SwitchableClient {
+    fn new(client_config: &ClientConfig) -> Arc<Self> {
+        Arc::new(Self {
+            current: std::sync::Mutex::new(
+                NetClient::from_config(client_config)
+                    .unwrap()
+                    .with_revision(1),
+            ),
+            revision: std::sync::atomic::AtomicU64::new(1),
+        })
+    }
+
+    /// 换成按 `client_config` 建的新客户端。
+    fn switch(&self, client_config: &ClientConfig) {
+        let revision = self.revision.fetch_add(1, Ordering::SeqCst) + 1;
+        *self.current.lock().unwrap() = NetClient::from_config(client_config)
+            .unwrap()
+            .with_revision(revision);
+    }
+
+    fn manager(self: &Arc<Self>, config: SegmentConfig) -> DownloadManager {
+        let clients = Arc::clone(self);
+        DownloadManager::with_config(
+            Box::new(move || Ok(clients.current.lock().unwrap().clone())),
+            config,
+        )
+    }
+}
+
+/// 走一个连不上的代理的客户端（本机 1 号端口没有服务）。
+fn dead_proxy() -> ClientConfig {
+    ClientConfig {
+        proxy: Some("http://127.0.0.1:1".into()),
+        ..ClientConfig::default()
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "起本地 HTTP 服务器；手动运行：cargo test -p sealantern-infra download::scenarios -- --ignored"]
+async fn queued_task_uses_the_client_current_when_it_starts() {
+    // 第一个任务占着唯一的连接名额；第二个任务排队期间代理先改成连不上的、
+    // 又改回能用的。第二个任务开始时用的是当时的客户端，能下完。
+    let server = TestServer::start(
+        payload(MIB),
+        ServerConfig {
+            chunk_delay: Duration::from_millis(2),
+            ..Default::default()
+        },
+    )
+    .await;
+    let clients = SwitchableClient::new(&ClientConfig::default());
+    let manager = clients.manager(test_config());
+    manager
+        .limiter()
+        .set_limits(DownloadConnectionLimits { total: 1, per_task: 1, per_server: 1 });
+    let first_file = TempFile::new();
+    let first = manager.create(spec(&server, 1, &first_file)).await.unwrap();
+    clients.switch(&dead_proxy());
+    let second_file = TempFile::new();
+    let second = manager
+        .create(spec(&server, 1, &second_file))
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(!second.status.snapshot().await.started, "第二个任务应还在排队");
+    clients.switch(&ClientConfig::default());
+    assert_downloaded(&first.status, &first_file, 1, &server.data).await;
+    assert_downloaded(&second.status, &second_file, 1, &server.data).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "起本地 HTTP 服务器；手动运行：cargo test -p sealantern-infra download::scenarios -- --ignored"]
+async fn failure_on_an_outdated_client_gets_one_free_retry() {
+    // 不允许重试（max_attempts = 0）。第一个响应传到一半断开：
+    // - 断开前改了代理：这次失败用的是旧客户端，不计数，马上用新客户端重试，能下完；
+    // - 没改代理：按平常的规则，失败一次就判定失败。
+    let config = SegmentConfig { max_attempts: 0, ..test_config() };
+    for proxy_changed in [true, false] {
+        let server = TestServer::start(
+            payload(MIB),
+            ServerConfig {
+                disconnect_first: 1,
+                chunk_delay: Duration::from_millis(2),
+                ..Default::default()
+            },
+        )
+        .await;
+        let clients = SwitchableClient::new(&ClientConfig::default());
+        let manager = clients.manager(config.clone());
+        let file = TempFile::new();
+        let task = manager.create(spec(&server, 1, &file)).await.unwrap();
+        if proxy_changed {
+            clients.switch(&ClientConfig::default());
+        }
+        let snap = wait_finished(&task.status, Duration::from_secs(30)).await;
+        if proxy_changed {
+            assert_eq!(snap.error, None, "旧客户端上的失败应换新客户端再试一次");
+            assert_eq!(std::fs::read(file.path()).unwrap(), server.data.as_slice());
+        } else {
+            assert!(snap.error.is_some(), "没改代理时失败一次就应判定失败");
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "起本地 HTTP 服务器；手动运行：cargo test -p sealantern-infra download::scenarios -- --ignored"]
+async fn retries_after_a_proxy_change_use_the_new_client() {
+    // 下载中途改成一个连不上的代理，然后第一个响应断开：续传用的是新的
+    // （连不上的）客户端，所以任务最终失败。若续传还用旧客户端，会下完。
+    let server = TestServer::start(
+        payload(MIB),
+        ServerConfig {
+            disconnect_first: 1,
+            chunk_delay: Duration::from_millis(2),
+            ..Default::default()
+        },
+    )
+    .await;
+    let clients = SwitchableClient::new(&ClientConfig::default());
+    let manager = clients.manager(SegmentConfig { max_attempts: 1, ..test_config() });
+    let file = TempFile::new();
+    let task = manager.create(spec(&server, 1, &file)).await.unwrap();
+    clients.switch(&dead_proxy());
+    let snap = wait_finished(&task.status, Duration::from_secs(30)).await;
+    let failure = snap.failure.expect("续传走连不上的新代理，应失败");
+    assert_eq!(failure.kind, DownloadFailureKind::Network);
+    assert_eq!(server.requests(), 1, "之后的请求都发给了新代理，没到服务器");
+}

@@ -114,9 +114,10 @@ fn new() -> Self {
 use sealantern_infra::download::{DownloadManager, DownloadSpec};
 use sealantern_contract::download::DownloadConflictPolicy;
 
-// production: the one process-wide manager. Every task fetches the current global
-// client when it starts (follows proxy changes), and all tasks share the connection
-// limits from the settings (`apply_connection_limits`).
+// production: the one process-wide manager. It fetches the current global client
+// before every request, so retries and new connections follow proxy changes (a failure
+// on the old client gets one immediate, uncounted retry); all tasks share the
+// connection limits from the settings (`apply_connection_limits`).
 let manager = DownloadManager::instance();
 
 // tests only: a separate manager with its own connection limiter (default limits)

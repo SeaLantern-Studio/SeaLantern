@@ -106,8 +106,9 @@ fn new() -> Self {
 use sealantern_infra::download::{DownloadManager, DownloadSpec};
 use sealantern_contract::download::DownloadConflictPolicy;
 
-// 生产：整个进程只用这一个管理器。每个任务开始时获取当前的全局客户端（跟随
-// 代理设置），所有任务共用设置里的连接数上限（`apply_connection_limits`）。
+// 生产：整个进程只用这一个管理器。每次发请求前获取当前的全局客户端，改了代理
+// 之后重试和新连接走新代理（旧客户端上的失败马上重试一次、不计数）；所有任务
+// 共用设置里的连接数上限（`apply_connection_limits`）。
 let manager = DownloadManager::instance();
 
 // 只给测试用：独立的管理器，自带一份连接数限制（默认上限）

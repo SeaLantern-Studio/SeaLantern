@@ -218,9 +218,9 @@ impl SegmentPlan {
     /// 连接因失败退出时释放它的段。
     ///
     /// 剩余区间优先并入紧邻的前一段（那条连接请求的是开放区间，可以直接
-    /// 写下去）；否则回到等待队列，在 `not_before` 之后重新分配。
-    /// `progressed` 表示这条连接写入过数据，此时失败计数从 1 重新开始。
-    pub fn release(&mut self, id: SegmentId, progressed: bool, not_before: Instant) -> Release {
+    /// 写下去）；否则回到等待队列，在 `not_before` 之后重新分配，失败计数
+    /// 记为 `failures`（由调度器算好：写入过数据时从 1 重新开始，等等）。
+    pub fn release(&mut self, id: SegmentId, failures: u32, not_before: Instant) -> Release {
         if self.segments[id].remaining() == 0 {
             self.segments[id].state = SegmentState::Done;
             return Release::Finished;
@@ -240,7 +240,7 @@ impl SegmentPlan {
         }
 
         let seg = &mut self.segments[id];
-        seg.failures = if progressed { 1 } else { seg.failures + 1 };
+        seg.failures = failures;
         seg.state = SegmentState::Idle;
         seg.not_before = Some(not_before);
         Release::Requeued { failures: seg.failures }
@@ -394,7 +394,7 @@ mod tests {
         let mut plan = connected_plan(100);
         plan.claim(0, 10);
         let (id, _) = plan.split_largest(10).unwrap();
-        let release = plan.release(id, false, Instant::now());
+        let release = plan.release(id, 1, Instant::now());
         assert_eq!(release, Release::Merged { into: 0 });
         assert_eq!(plan.segments[0].end, 99);
         assert_eq!(plan.segments[id].state, SegmentState::Done);
@@ -411,7 +411,7 @@ mod tests {
         // 段 0 先写完自己的前半段（新段已经连上，不收回）
         assert!(plan.claim(0, 50).finished);
         assert_eq!(plan.segments[0].end, 49);
-        let release = plan.release(id, false, Instant::now());
+        let release = plan.release(id, 1, Instant::now());
         assert_eq!(release, Release::Requeued { failures: 1 });
         assert_eq!(plan.ready_idle(Instant::now()), Some(id));
     }
@@ -452,16 +452,16 @@ mod tests {
     }
 
     #[test]
-    fn failures_reset_after_progress() {
+    fn requeued_segment_keeps_the_given_failure_count() {
         let mut plan = connected_plan(100);
         let now = Instant::now();
-        assert_eq!(plan.release(0, false, now), Release::Requeued { failures: 1 });
+        assert_eq!(plan.release(0, 1, now), Release::Requeued { failures: 1 });
         plan.start(0);
-        assert_eq!(plan.release(0, false, now), Release::Requeued { failures: 2 });
+        assert_eq!(plan.release(0, 2, now), Release::Requeued { failures: 2 });
         plan.start(0);
         plan.mark_connected(0);
         plan.claim(0, 5);
-        assert_eq!(plan.release(0, true, now), Release::Requeued { failures: 1 });
+        assert_eq!(plan.release(0, 1, now), Release::Requeued { failures: 1 });
         assert_eq!(plan.segments[0].pos, 5, "从断点续传");
     }
 
@@ -469,7 +469,7 @@ mod tests {
     fn idle_segments_wait_for_backoff() {
         let mut plan = connected_plan(100);
         let later = Instant::now() + std::time::Duration::from_secs(60);
-        plan.release(0, false, later);
+        plan.release(0, 1, later);
         assert_eq!(plan.ready_idle(Instant::now()), None);
         assert_eq!(plan.next_idle_time(), Some(later));
         assert_eq!(plan.ready_idle(later), Some(0));
@@ -531,7 +531,7 @@ mod tests {
     fn progress_of_a_waiting_segment_is_inactive() {
         let mut plan = connected_plan(100);
         plan.claim(0, 30);
-        plan.release(0, true, Instant::now());
+        plan.release(0, 1, Instant::now());
         assert_eq!(plan.progress(), vec![seg(0, 30, false, false)]);
         plan.rewind(0);
         assert_eq!(plan.progress(), vec![]);
@@ -542,7 +542,7 @@ mod tests {
         let mut plan = connected_plan(100);
         plan.claim(0, 10);
         let (id, _) = plan.split_largest(10).unwrap();
-        plan.release(id, false, Instant::now());
+        plan.release(id, 1, Instant::now());
         assert_eq!(plan.progress(), vec![seg(0, 10, false, true)]);
         plan.claim(0, 1000);
         assert_eq!(plan.progress(), vec![seg(0, 100, true, false)]);
