@@ -66,6 +66,19 @@ struct State {
     peak: usize,
 }
 
+impl State {
+    /// 这个服务器已经没有连接、也没有任务在等时，从表里删掉。
+    fn remove_host_if_unused(&mut self, host: &Arc<str>) {
+        if self
+            .hosts
+            .get(host)
+            .is_some_and(|count| count.used == 0 && count.waiting == 0)
+        {
+            self.hosts.remove(host);
+        }
+    }
+}
+
 /// 连接数限制器。
 #[derive(Debug)]
 pub(crate) struct ConnectionLimiter {
@@ -139,9 +152,7 @@ impl ConnectionLimiter {
         let count = state.hosts.entry(Arc::clone(host)).or_default();
         let reserve_host = if priority { 0 } else { count.waiting };
         if !exempt && count.used + 1 + reserve_host > limits.per_server {
-            if count.used == 0 && count.waiting == 0 {
-                state.hosts.remove(host);
-            }
+            state.remove_host_if_unused(host);
             return None;
         }
         count.used += 1;
@@ -201,10 +212,8 @@ impl ConnectionLimiter {
             state.used -= 1;
             if let Some(count) = state.hosts.get_mut(host) {
                 count.used -= 1;
-                if count.used == 0 && count.waiting == 0 {
-                    state.hosts.remove(host);
-                }
             }
+            state.remove_host_if_unused(host);
         }
         self.bump();
     }
@@ -216,10 +225,8 @@ impl ConnectionLimiter {
             state.waiting -= 1;
             if let Some(count) = state.hosts.get_mut(host) {
                 count.waiting -= 1;
-                if count.used == 0 && count.waiting == 0 {
-                    state.hosts.remove(host);
-                }
             }
+            state.remove_host_if_unused(host);
         }
         self.bump();
     }

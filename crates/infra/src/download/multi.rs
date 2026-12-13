@@ -20,7 +20,6 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Instant;
 
-use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
@@ -421,7 +420,7 @@ async fn settle(
         // 改名前刷盘：断电后不会得到一个空的目标文件。
         file.sync_all()?;
         match sha256 {
-            Some(_) => hash_reader(file, &cancel).map(Some),
+            Some(_) => crate::fs::sha256_reader(file, || cancel.is_cancelled()).map(Some),
             None => Ok(None),
         }
     })
@@ -469,35 +468,4 @@ async fn settle(
             message: format!("failed to move the downloaded file into place: {err}"),
         }),
     }
-}
-
-/// 计算 sha256（阻塞读取）；`cancel` 触发时中途放弃，返回 `Interrupted`。
-pub(super) fn hash_reader(
-    mut reader: impl std::io::Read,
-    cancel: &CancellationToken,
-) -> std::io::Result<[u8; 32]> {
-    let mut digest = Sha256::new();
-    let mut buffer = vec![0u8; 256 * 1024];
-    loop {
-        if cancel.is_cancelled() {
-            return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "download cancelled"));
-        }
-        let read = reader.read(&mut buffer)?;
-        if read == 0 {
-            break;
-        }
-        digest.update(&buffer[..read]);
-    }
-    Ok(digest.finalize().into())
-}
-
-/// 磁盘上已有的文件和 `expected` 是否一致；读不了当作不一致。
-pub(super) async fn file_matches(path: PathBuf, expected: [u8; 32]) -> bool {
-    tokio::task::spawn_blocking(move || {
-        std::fs::File::open(&path)
-            .and_then(|file| hash_reader(file, &CancellationToken::new()))
-            .is_ok_and(|actual| actual == expected)
-    })
-    .await
-    .unwrap_or(false)
 }

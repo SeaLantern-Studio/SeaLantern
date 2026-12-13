@@ -86,8 +86,9 @@ impl Phase {
 /// 任务的阶段只有一份（见 [`Phase`]）；已下载字节数等进度用原子计数器，
 /// 多个连接可并发累加。取消时同时触发 `cancel_token`，让各连接停下。
 ///
-/// 字段在 `download` 模块内可见（由分段层和传输层直接访问），
-/// 外部代码通过 `snapshot()` 等公共方法交互。
+/// 进度计数器（`total_size`、`downloaded`）和取消信号（`cancel_token`）在
+/// `download` 模块内可见，由调度器和连接直接访问；其余字段私有。外部代码
+/// 通过 `snapshot()` 等公共方法交互。
 pub struct DownloadStatus {
     /// 实际保存路径。
     save_path: PathBuf,

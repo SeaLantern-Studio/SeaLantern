@@ -5,7 +5,7 @@ use std::time::{Duration, SystemTime};
 
 use reqwest::StatusCode;
 use reqwest::header::{
-    ACCEPT_RANGES, CONTENT_RANGE, DATE, ETAG, HeaderMap, IF_MATCH, IF_UNMODIFIED_SINCE,
+    ACCEPT_RANGES, CONTENT_RANGE, DATE, ETAG, HeaderMap, HeaderName, IF_MATCH, IF_UNMODIFIED_SINCE,
     LAST_MODIFIED, RETRY_AFTER,
 };
 
@@ -44,12 +44,7 @@ pub(crate) struct Validator {
 
 impl Validator {
     pub fn from_headers(headers: &HeaderMap) -> Self {
-        let text = |name| {
-            headers
-                .get(name)
-                .and_then(|v| v.to_str().ok())
-                .map(str::trim)
-        };
+        let text = |name| header_str(headers, name);
         let etag = text(ETAG)
             .filter(|tag| !tag.is_empty() && !tag.starts_with("W/"))
             .map(str::to_string);
@@ -81,12 +76,7 @@ impl Validator {
 
     /// 自己比对成功响应里的 ETag 和 Last-Modified：服务器可能不理会条件。
     fn check(&self, headers: &HeaderMap) -> Result<(), Failure> {
-        let text = |name| {
-            headers
-                .get(name)
-                .and_then(|v| v.to_str().ok())
-                .map(str::trim)
-        };
+        let text = |name| header_str(headers, name);
         if let (Some(expected), Some(actual)) = (&self.etag, text(ETAG))
             && actual != expected
         {
@@ -131,10 +121,7 @@ impl RemoteInfo {
         } else {
             response.content_length()
         };
-        let accept = headers
-            .get(ACCEPT_RANGES)
-            .and_then(|v| v.to_str().ok())
-            .map(|v| v.trim().to_ascii_lowercase());
+        let accept = header_str(headers, ACCEPT_RANGES).map(str::to_ascii_lowercase);
         let range = match accept.as_deref() {
             _ if partial => RangeSupport::Supported,
             Some("bytes") => RangeSupport::Supported,
@@ -173,10 +160,7 @@ pub(super) fn check_response(
     let status = response.status();
     if status.is_success() {
         validator.check(response.headers())?;
-        let content_range = response
-            .headers()
-            .get(CONTENT_RANGE)
-            .and_then(|value| value.to_str().ok());
+        let content_range = header_str(response.headers(), CONTENT_RANGE);
         return check_body(
             status.as_u16(),
             content_range,
@@ -247,7 +231,7 @@ pub(crate) struct ContentRange {
 }
 
 fn content_range(headers: &HeaderMap) -> Option<ContentRange> {
-    parse_content_range(headers.get(CONTENT_RANGE)?.to_str().ok()?)
+    parse_content_range(header_str(headers, CONTENT_RANGE)?)
 }
 
 pub(crate) fn parse_content_range(value: &str) -> Option<ContentRange> {
@@ -267,8 +251,15 @@ pub(crate) fn parse_content_range(value: &str) -> Option<ContentRange> {
 }
 
 pub(crate) fn retry_after(headers: &HeaderMap) -> Option<Duration> {
-    let value = headers.get(RETRY_AFTER)?.to_str().ok()?;
-    parse_retry_after(value, SystemTime::now())
+    parse_retry_after(header_str(headers, RETRY_AFTER)?, SystemTime::now())
+}
+
+/// 响应头的文字值，去掉首尾空白；没有这个头或不是可见 ASCII 时为 `None`。
+fn header_str(headers: &HeaderMap, name: HeaderName) -> Option<&str> {
+    headers
+        .get(name)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
 }
 
 /// 解析 `Retry-After`：秒数或 HTTP 日期，日期已过按 0 处理；最多等 `MAX_RETRY_AFTER`。

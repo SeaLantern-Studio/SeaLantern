@@ -307,7 +307,7 @@ impl Scheduler {
                     );
                     return Ok(());
                 }
-                Release::Requeued { .. } => return Err(self.fail(pos, end, &failure, None)),
+                Release::Requeued => return Err(self.fail(pos, end, &failure, None)),
             }
         }
 
@@ -341,13 +341,13 @@ impl Scheduler {
         // 服务器对非零起点返回了完整文件，又没有连接能接手（前一段已结束）：
         // 只靠重试会一直收到完整文件。改为接受完整响应、跳过起点之前的字节；
         // Range 已不可靠，也不再切分新连接。
-        if failure.is_full_response() && matches!(release, Release::Requeued { .. }) {
+        if failure.is_full_response() && matches!(release, Release::Requeued) {
             ctx.accept_full_response.store(true, Ordering::Relaxed);
             self.growth_ok = false;
         }
 
         match release {
-            Release::Requeued { failures } if failures > ctx.config.max_attempts => {
+            Release::Requeued if failures > ctx.config.max_attempts => {
                 Err(self.fail(pos, end, &failure, Some(failures - 1)))
             }
             _ => {
@@ -461,7 +461,7 @@ mod tests {
         plan.mark_connected(second);
         let remaining = plan.segments[0].remaining();
         assert!(plan.claim(0, remaining).finished);
-        assert!(matches!(plan.release(second, 1, Instant::now()), Release::Requeued { .. }));
+        assert!(matches!(plan.release(second, 1, Instant::now()), Release::Requeued));
         plan.start(second);
         second
     }

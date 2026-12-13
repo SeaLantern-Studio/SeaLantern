@@ -7,7 +7,7 @@
 //! 留在表里，直到调用 `clear()` 清除或软件重启。
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
@@ -19,8 +19,8 @@ use uuid::Uuid;
 
 use crate::download::config::SegmentConfig;
 use crate::download::limits::{ConnectionLimiter, global_limiter, server_key};
-use crate::download::multi::{Downloader, TaskJob, file_matches, run_task};
-use crate::download::paths::{self, Paths, Reservation, path_key};
+use crate::download::multi::{Downloader, TaskJob, run_task};
+use crate::download::paths::{self, ClaimError, Claimed};
 use crate::download::status::{DownloadSnapshot, DownloadStatus};
 use crate::net::client::NetClient;
 use crate::net::{ClientProvider, global_client_provider};
@@ -70,6 +70,15 @@ impl std::fmt::Display for CreateError {
 }
 
 impl std::error::Error for CreateError {}
+
+impl From<ClaimError> for CreateError {
+    fn from(err: ClaimError) -> Self {
+        match err {
+            ClaimError::Conflict(conflict) => CreateError::Conflict(conflict),
+            ClaimError::NoFreeName => CreateError::InvalidInput("no free file name is available"),
+        }
+    }
+}
 
 /// 新建的任务。
 #[derive(Debug, Clone)]
@@ -190,12 +199,9 @@ impl DownloadManager {
     pub async fn create(&self, spec: DownloadSpec) -> Result<CreatedTask, CreateError> {
         let spec = self.check(spec)?;
         let id = Uuid::new_v4();
-        let claimed = claim_path(&spec, id).await?;
-        let status = match &claimed {
-            Claimed::Reserved { status, .. } | Claimed::AlreadyDone { status } => {
-                Arc::clone(status)
-            }
-        };
+        let claimed =
+            paths::claim(spec.save_path, spec.on_conflict, spec.sha256, &spec.origin, id).await?;
+        let status = Arc::clone(claimed.status());
         self.insert(id, &status).await;
         observability::task_created(&id, &spec.url);
 
@@ -245,7 +251,9 @@ impl DownloadManager {
         }
         let sha256 = match spec.sha256.as_deref().map(str::trim) {
             None => None,
-            Some(hex) => Some(parse_sha256(hex).ok_or(invalid("sha256 is not 64 hex digits"))?),
+            Some(hex) => Some(
+                crate::fs::parse_sha256_hex(hex).ok_or(invalid("sha256 is not 64 hex digits"))?,
+            ),
         };
         Ok(Checked {
             url: url.to_string(),
@@ -335,125 +343,6 @@ impl DownloadManager {
     }
 }
 
-/// 处理路径冲突的结果。
-enum Claimed {
-    /// 路径已登记给新任务（可能要等前一个任务收尾）。
-    Reserved {
-        status: Arc<DownloadStatus>,
-        reservation: Reservation,
-    },
-    /// 磁盘上已有和 sha256 一致的文件，任务直接完成。
-    AlreadyDone { status: Arc<DownloadStatus> },
-}
-
-/// 一次加锁检查的结论。
-enum Step {
-    /// 换一个路径再来（改名）。
-    Retry(PathBuf),
-    /// 已登记；`compare` 表示还要比对磁盘上已有文件的哈希。
-    Reserved {
-        status: Arc<DownloadStatus>,
-        reservation: Reservation,
-        compare: bool,
-    },
-}
-
-/// 按冲突参数为新任务登记目标路径。
-///
-/// 判断顺序：
-/// 1. 路径被进行中的任务占着：按冲突参数处理，不比哈希；
-/// 2. 没被占着、磁盘上没有同名文件：直接登记；
-/// 3. 磁盘上有同名文件且任务带了哈希：比对，一致就直接完成，不再看冲突参数；
-///    不一致或没带哈希：按冲突参数处理。
-async fn claim_path(spec: &Checked, id: Uuid) -> Result<Claimed, CreateError> {
-    let policy = spec.on_conflict;
-    let mut path = spec.save_path.clone();
-    loop {
-        let step = {
-            let mut paths = Paths::lock();
-            let key = path_key(&path);
-            if paths.in_use(&key) {
-                match policy {
-                    DownloadConflictPolicy::Ask | DownloadConflictPolicy::Overwrite => {
-                        return Err(CreateError::Conflict(DownloadConflict::InUse));
-                    }
-                    DownloadConflictPolicy::Rename => Step::Retry(free_name(&paths, &path)?),
-                    // 取消占着路径的任务，等它收尾。
-                    DownloadConflictPolicy::Replace => {
-                        reserve(&mut paths, key, &path, spec, id, false)
-                    }
-                }
-            } else {
-                let exists = paths::exists(&path);
-                if exists && spec.sha256.is_none() {
-                    match policy {
-                        DownloadConflictPolicy::Ask => {
-                            return Err(CreateError::Conflict(DownloadConflict::FileExists));
-                        }
-                        DownloadConflictPolicy::Rename => Step::Retry(free_name(&paths, &path)?),
-                        DownloadConflictPolicy::Overwrite | DownloadConflictPolicy::Replace => {
-                            reserve(&mut paths, key, &path, spec, id, false)
-                        }
-                    }
-                } else {
-                    reserve(&mut paths, key, &path, spec, id, exists)
-                }
-            }
-        };
-        let (status, reservation) = match step {
-            Step::Retry(next) => {
-                path = next;
-                continue;
-            }
-            Step::Reserved { status, reservation, compare: false } => {
-                return Ok(Claimed::Reserved { status, reservation });
-            }
-            Step::Reserved { status, reservation, compare: true } => (status, reservation),
-        };
-
-        // 比对磁盘上已有的文件（在锁外进行，路径已经登记给这个任务）。
-        let expected = spec.sha256.expect("compare only with a hash");
-        if file_matches(path.clone(), expected).await {
-            paths::release(&reservation.key, id);
-            let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-            status.complete_existing(size);
-            return Ok(Claimed::AlreadyDone { status });
-        }
-        match policy {
-            DownloadConflictPolicy::Ask => {
-                paths::release(&reservation.key, id);
-                return Err(CreateError::Conflict(DownloadConflict::FileExists));
-            }
-            DownloadConflictPolicy::Rename => {
-                paths::release(&reservation.key, id);
-                path = free_name(&Paths::lock(), &path)?;
-            }
-            DownloadConflictPolicy::Overwrite | DownloadConflictPolicy::Replace => {
-                return Ok(Claimed::Reserved { status, reservation });
-            }
-        }
-    }
-}
-
-fn reserve(
-    paths: &mut Paths,
-    key: String,
-    path: &Path,
-    spec: &Checked,
-    id: Uuid,
-    compare: bool,
-) -> Step {
-    let status = Arc::new(DownloadStatus::new(path.to_path_buf(), spec.origin.clone()));
-    let reservation = paths.reserve(key, id, Arc::clone(&status));
-    Step::Reserved { status, reservation, compare }
-}
-
-fn free_name(paths: &Paths, path: &Path) -> Result<PathBuf, CreateError> {
-    paths
-        .free_name(path)
-        .ok_or(CreateError::InvalidInput("no free file name is available"))
-}
-
 /// 发起方标识：非空，最长 64 个字符，只含小写字母、数字和 `_`、`.`、`-`。
 fn is_valid_origin(origin: &str) -> bool {
     !origin.is_empty()
@@ -463,21 +352,11 @@ fn is_valid_origin(origin: &str) -> bool {
         })
 }
 
-fn parse_sha256(hex: &str) -> Option<[u8; 32]> {
-    if !crate::fs::is_sha256_hex(hex) {
-        return None;
-    }
-    let mut digest = [0u8; 32];
-    for (byte, pair) in digest.iter_mut().zip(hex.as_bytes().chunks(2)) {
-        *byte = u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()?;
-    }
-    Some(digest)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::download::failure::DownloadFailureKind;
+    use crate::download::paths::{Paths, path_key};
 
     fn manager() -> DownloadManager {
         // 获取客户端时就失败：这些测试不应真的发出请求。
@@ -667,14 +546,6 @@ mod tests {
         assert!(!is_valid_origin("DownloadView"));
         assert!(!is_valid_origin("download view"));
         assert!(!is_valid_origin(&"a".repeat(MAX_ORIGIN_LEN + 1)));
-    }
-
-    #[test]
-    fn sha256_is_parsed_from_hex() {
-        let hex = "42c4a0221eefa8fab57886ed71cafcf98b7a3156b2945bb5471469326cb6183f";
-        assert_eq!(crate::fs::digest_to_hex(&parse_sha256(hex).unwrap()), hex);
-        assert_eq!(parse_sha256(&hex.to_uppercase()).map(|d| d[0]), Some(0x42));
-        assert!(parse_sha256(&hex[1..]).is_none());
     }
 
     #[tokio::test]

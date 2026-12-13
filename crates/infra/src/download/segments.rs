@@ -71,8 +71,8 @@ pub(super) enum Release {
     Finished,
     /// 剩余区间并入了紧邻的前一段，由那条连接继续写。
     Merged { into: SegmentId },
-    /// 剩余区间回到等待队列，`failures` 为更新后的连续失败次数。
-    Requeued { failures: u32 },
+    /// 剩余区间回到等待队列（连续失败次数记为调用方给的数）。
+    Requeued,
 }
 
 /// 整个文件的分段计划。
@@ -170,21 +170,24 @@ impl SegmentPlan {
             .max_by_key(|(_, r)| *r)
     }
 
-    /// 现在能不能切出一条新连接（见 [`Self::split_largest`]）。
-    pub fn can_split(&self, min_segment_size: u64) -> bool {
+    /// 能切出一条新连接的那一段：剩余最多的已连接段，切开后两半都不小于
+    /// `min_segment_size`。返回它的编号和剩余字节数。
+    fn splittable(&self, min_segment_size: u64) -> Option<(SegmentId, u64)> {
         let min = min_segment_size.max(1);
         self.largest_connected()
-            .is_some_and(|(_, remaining)| remaining >= min.saturating_mul(2))
+            .filter(|(_, remaining)| *remaining >= min.saturating_mul(2))
+    }
+
+    /// 现在能不能切出一条新连接（见 [`Self::split_largest`]）。
+    pub fn can_split(&self, min_segment_size: u64) -> bool {
+        self.splittable(min_segment_size).is_some()
     }
 
     /// 从剩余最多的已连接段中切出后半段，交给一条新连接。
     ///
     /// 只有两半都不小于 `min_segment_size` 时才切。返回新段编号和起点。
     pub fn split_largest(&mut self, min_segment_size: u64) -> Option<(SegmentId, u64)> {
-        if !self.can_split(min_segment_size) {
-            return None;
-        }
-        let (donor, remaining) = self.largest_connected()?;
+        let (donor, remaining) = self.splittable(min_segment_size)?;
 
         let donor_seg = &mut self.segments[donor];
         let mid = donor_seg.pos + remaining / 2;
@@ -231,7 +234,7 @@ impl SegmentPlan {
         seg.failures = failures;
         seg.state = SegmentState::Idle;
         seg.not_before = Some(not_before);
-        Release::Requeued { failures: seg.failures }
+        Release::Requeued
     }
 
     /// 不支持 Range 的服务器只能从头重下：把段退回起点，返回丢弃的字节数。
@@ -412,7 +415,7 @@ mod tests {
         assert!(plan.claim(0, 50).finished);
         assert_eq!(plan.segments[0].end, 49);
         let release = plan.release(id, 1, Instant::now());
-        assert_eq!(release, Release::Requeued { failures: 1 });
+        assert_eq!(release, Release::Requeued);
         assert_eq!(plan.ready_idle(Instant::now()), Some(id));
     }
 
@@ -455,13 +458,16 @@ mod tests {
     fn requeued_segment_keeps_the_given_failure_count() {
         let mut plan = connected_plan(100);
         let now = Instant::now();
-        assert_eq!(plan.release(0, 1, now), Release::Requeued { failures: 1 });
+        assert_eq!(plan.release(0, 1, now), Release::Requeued);
+        assert_eq!(plan.segments[0].failures, 1);
         plan.start(0);
-        assert_eq!(plan.release(0, 2, now), Release::Requeued { failures: 2 });
+        assert_eq!(plan.release(0, 2, now), Release::Requeued);
+        assert_eq!(plan.segments[0].failures, 2);
         plan.start(0);
         plan.mark_connected(0);
         plan.claim(0, 5);
-        assert_eq!(plan.release(0, 1, now), Release::Requeued { failures: 1 });
+        assert_eq!(plan.release(0, 1, now), Release::Requeued);
+        assert_eq!(plan.segments[0].failures, 1);
         assert_eq!(plan.segments[0].pos, 5, "从断点续传");
     }
 

@@ -7,7 +7,9 @@
 //! | 函数 | 用途 |
 //! |------|------|
 //! | [`sha256_file`] | 异步流式计算文件的 SHA-256 摘要，内存占用恒定 |
+//! | [`sha256_reader`] | 同步计算任意读取源的 SHA-256 摘要，可以中途停下 |
 //! | [`sha256_hex`] | 计算内存数据的小写十六进制 SHA-256 |
+//! | [`digest_to_hex`] / [`parse_sha256_hex`] | 摘要字节和十六进制字符串互相转换 |
 //! | [`is_sha256_hex`] | 检查字符串是否为有效的 64 位十六进制哈希值 |
 //! | [`find_sha256_in_line`] | 在文本行中查找 SHA-256 哈希值 |
 //! | [`parse_sha256_from_checksum_content`] | 从校验和文件内容中解析目标文件的哈希值 |
@@ -49,6 +51,28 @@ pub async fn sha256_file(path: impl AsRef<Path>) -> Result<[u8; 32], FsError> {
     result
 }
 
+/// 同步计算读取源的 SHA-256 摘要（在阻塞线程里用）。
+///
+/// 每读一块之前调用 `should_stop`，返回 `true` 时放弃，返回 `Interrupted` 错误。
+pub fn sha256_reader(
+    mut reader: impl std::io::Read,
+    should_stop: impl Fn() -> bool,
+) -> std::io::Result<[u8; 32]> {
+    let mut digest = Sha256::new();
+    let mut buffer = vec![0u8; 256 * 1024];
+    loop {
+        if should_stop() {
+            return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "hashing stopped"));
+        }
+        let read = reader.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        digest.update(&buffer[..read]);
+    }
+    Ok(digest.finalize().into())
+}
+
 /// 计算内存数据的小写十六进制 SHA-256 摘要。
 pub fn sha256_hex(data: impl AsRef<[u8]>) -> String {
     let digest = Sha256::digest(data.as_ref());
@@ -69,6 +93,19 @@ pub fn digest_to_hex(digest: &[u8; 32]) -> String {
         output.push(HEX[(byte & 0x0f) as usize] as char);
     }
     output
+}
+
+/// 把十六进制写法的 SHA-256（64 位，大小写都接受）转换成摘要字节，是
+/// [`digest_to_hex`] 的反方向；不是这种写法时返回 `None`。
+pub fn parse_sha256_hex(hex: &str) -> Option<[u8; 32]> {
+    if !is_sha256_hex(hex) {
+        return None;
+    }
+    let mut digest = [0u8; 32];
+    for (byte, pair) in digest.iter_mut().zip(hex.as_bytes().chunks(2)) {
+        *byte = u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()?;
+    }
+    Some(digest)
 }
 
 /// 检查字符串是否为有效的 SHA256 十六进制值（64 位，大小写都接受）。
@@ -283,5 +320,21 @@ a7ffc6f8bf1ed76651c14756a061d662f580ff4de43b49fa82d80a4b80f8434a  target.zip
     fn parse_sha256_returns_none_for_empty_content() {
         let result = parse_sha256_from_checksum_content("", "file.zip");
         assert!(result.is_none());
+    }
+
+    #[test]
+    fn sha256_is_parsed_from_hex() {
+        let hex = "42c4a0221eefa8fab57886ed71cafcf98b7a3156b2945bb5471469326cb6183f";
+        assert_eq!(digest_to_hex(&parse_sha256_hex(hex).unwrap()), hex);
+        assert_eq!(parse_sha256_hex(&hex.to_uppercase()).map(|d| d[0]), Some(0x42));
+        assert!(parse_sha256_hex(&hex[1..]).is_none());
+    }
+
+    #[test]
+    fn reader_hash_matches_and_can_stop() {
+        let data = b"hello world";
+        assert_eq!(digest_to_hex(&sha256_reader(&data[..], || false).unwrap()), sha256_hex(data));
+        let stopped = sha256_reader(&data[..], || true).unwrap_err();
+        assert_eq!(stopped.kind(), std::io::ErrorKind::Interrupted);
     }
 }
