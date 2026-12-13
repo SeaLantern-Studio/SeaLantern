@@ -10,7 +10,6 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
-use std::time::Instant;
 
 use sealantern_contract::download::{
     DownloadConflict, DownloadConflictPolicy, MAX_TASK_CONNECTIONS,
@@ -20,10 +19,9 @@ use uuid::Uuid;
 
 use crate::download::config::SegmentConfig;
 use crate::download::limits::{ConnectionLimiter, global_limiter, server_key};
-use crate::download::multi::{Downloader, TaskJob, file_matches};
+use crate::download::multi::{Downloader, TaskJob, file_matches, run_task};
 use crate::download::paths::{self, Paths, Reservation, path_key};
 use crate::download::status::{DownloadSnapshot, DownloadStatus};
-use crate::download::tasks::finish;
 use crate::net::client::NetClient;
 use crate::net::{ClientProvider, global_client_provider};
 use crate::observability;
@@ -175,47 +173,27 @@ impl DownloadManager {
     pub async fn create(&self, spec: DownloadSpec) -> Result<CreatedTask, CreateError> {
         let spec = self.check(spec)?;
         let id = Uuid::new_v4();
-        let (status, reservation) = match claim_path(&spec, id).await? {
-            Claimed::Reserved { status, reservation } => (status, reservation),
-            Claimed::AlreadyDone { status } => {
-                self.insert(id, &status).await;
-                observability::task_created(&id, &spec.url);
-                return Ok(CreatedTask { id, status });
+        let claimed = claim_path(&spec, id).await?;
+        let status = match &claimed {
+            Claimed::Reserved { status, .. } | Claimed::AlreadyDone { status } => {
+                Arc::clone(status)
             }
         };
         self.insert(id, &status).await;
         observability::task_created(&id, &spec.url);
 
-        let job = TaskJob {
-            url: spec.url,
-            server: spec.server,
-            target: status.save_path().to_path_buf(),
-            status: Arc::clone(&status),
-            connections: spec.connections,
-            sha256: spec.sha256,
-        };
-        let downloader = Arc::clone(&self.downloader);
-        tokio::spawn(async move {
-            let Reservation { key, start } = reservation;
-            // 前一个任务还在收尾：等它结束再开始；等待中被取消就直接撤掉。
-            if let Some(start) = start {
-                let cancel = job.status.cancel_token.clone();
-                let go = tokio::select! {
-                    biased;
-                    _ = cancel.cancelled() => false,
-                    signal = start => signal.is_ok(),
-                };
-                if !go {
-                    paths::release(&key, id);
-                    return;
-                }
-            }
-            let started = Instant::now();
-            let result = downloader.run(&job).await;
-            finish(&job.status, &job.url, started, result).await;
-            // 收尾完才注销：等在这个路径上的任务这时才开始。
-            paths::release(&key, id);
-        });
+        // 磁盘上已有一致的文件时任务已经完成，不用下载。
+        if let Claimed::Reserved { reservation, .. } = claimed {
+            let job = TaskJob {
+                url: spec.url,
+                server: spec.server,
+                target: status.save_path().to_path_buf(),
+                status: Arc::clone(&status),
+                connections: spec.connections,
+                sha256: spec.sha256,
+            };
+            tokio::spawn(run_task(Arc::clone(&self.downloader), job, reservation, id));
+        }
         Ok(CreatedTask { id, status })
     }
 

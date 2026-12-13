@@ -186,24 +186,7 @@ pub(super) fn check_response(
             accept_full_response,
         );
     }
-    check_error_status(status.as_u16(), retry_after(response.headers()))
-}
-
-/// 错误状态码对应的失败原因（总是返回 `Err`）。
-pub(super) fn check_error_status(
-    status: u16,
-    retry_after: Option<Duration>,
-) -> Result<Accepted, Failure> {
-    Err(match status {
-        429 | 503 => Failure::Throttled { status, retry_after },
-        // 带条件的范围请求：服务器上的文件已经不是这一轮开始时那份。
-        412 => Failure::Changed("server reports the file has changed (HTTP 412)".to_string()),
-        // 请求的范围超出了服务器上文件的大小：文件变了（变小了）。
-        416 => {
-            Failure::Changed("requested range is beyond the file on server (HTTP 416)".to_string())
-        }
-        status => Failure::Http(status),
-    })
+    Err(Failure::from_http_status(status.as_u16(), retry_after(response.headers())))
 }
 
 /// 检查成功响应的内容是否可用，参数见 `check_response`。
@@ -366,17 +349,6 @@ mod tests {
         assert_eq!(check_body(200, None, Some(100), 10, 100, true).unwrap(), ok(10, None));
         // 大小未知时不核对。
         assert_eq!(check_body(200, None, None, 0, 0, false).unwrap(), ok(0, None));
-    }
-
-    #[test]
-    fn precondition_failures_mean_the_file_changed() {
-        assert!(matches!(check_error_status(412, None), Err(Failure::Changed(_))));
-        assert!(matches!(check_error_status(416, None), Err(Failure::Changed(_))));
-        assert!(matches!(check_error_status(404, None), Err(Failure::Http(404))));
-        assert!(matches!(
-            check_error_status(503, Some(Duration::from_secs(1))),
-            Err(Failure::Throttled { status: 503, retry_after: Some(_) })
-        ));
     }
 
     #[test]

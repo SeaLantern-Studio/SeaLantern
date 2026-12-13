@@ -23,7 +23,7 @@
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
@@ -35,35 +35,7 @@ use crate::download::config::backoff;
 use crate::download::failure::{DownloadError, Failure};
 use crate::download::limits::{ConnectionLimiter, ConnectionPermit, FirstConnectionWait};
 use crate::download::segments::{Release, SegmentId, SegmentState};
-use crate::download::status::DownloadStatus;
 use crate::observability;
-
-/// 把下载结果写入状态。取消状态由 `DownloadStatus::snapshot` 统一呈现。
-pub(super) async fn finish(
-    status: &DownloadStatus,
-    url: &str,
-    started: Instant,
-    result: Result<(), DownloadError>,
-) {
-    match result {
-        // 改名成功时任务已经标为完成（见 `multi::settle`）。
-        Ok(()) => {
-            let elapsed = started.elapsed().as_millis() as u64;
-            let total = status
-                .total_size
-                .load(Ordering::Relaxed)
-                .max(status.downloaded.load(Ordering::Relaxed));
-            observability::download_completed(url, total, elapsed);
-        }
-        Err(DownloadError::Cancelled(_)) => {}
-        Err(err) => {
-            if !status.cancelled() {
-                observability::download_failed(url, &err);
-                status.fail(err.failure(), err.to_string());
-            }
-        }
-    }
-}
 
 pub(super) struct Scheduler {
     ctx: Arc<DownloadContext>,
@@ -96,6 +68,8 @@ pub(super) struct Scheduler {
 }
 
 impl Scheduler {
+    /// `connections` 是任务自己给的连接数上限（`None` 时用设置里的单任务连接数）；
+    /// 不能续传（`resumable` 为假）时只用一条连接，这里统一换成 1。
     pub(super) fn new(
         ctx: Arc<DownloadContext>,
         connections: Option<usize>,
@@ -130,9 +104,7 @@ impl Scheduler {
 
     /// 当前的连接数上限（设置改了之后对新连接立刻生效）。
     fn max_connections(&self) -> usize {
-        self.connections
-            .unwrap_or_else(|| self.limiter.limits().per_task)
-            .max(1)
+        self.limiter.task_max(self.connections)
     }
 
     /// 拿一个连接数名额；没有任何连接时优先，拿不到就登记在等。
@@ -157,6 +129,7 @@ impl Scheduler {
     }
 
     pub(super) async fn run(mut self) -> Result<(), DownloadError> {
+        observability::download_started(&self.ctx.url, self.ctx.total_size, self.max_connections());
         let cancel = self.ctx.status.cancel_token.clone();
         let result = loop {
             self.dispatch();
@@ -169,7 +142,7 @@ impl Scheduler {
             tokio::select! {
                 biased;
                 _ = cancel.cancelled() => {
-                    break Err(DownloadError::Cancelled("download cancelled".to_string()));
+                    break Err(DownloadError::cancelled());
                 }
                 Some(event) = self.events_rx.recv() => {
                     if let Err(err) = self.handle(event) {
@@ -222,16 +195,16 @@ impl Scheduler {
             let Some(id) = plan.ready_idle(now) else {
                 break;
             };
-            if let Some((open, permit)) = self.initial.take() {
-                let start = plan.start(id);
-                self.spawn(id, start, Some(open), permit);
-                continue;
-            }
-            let Some(permit) = self.permit() else {
-                break;
+            // 第一条连接用第一条请求的响应和名额；其余的自己拿名额，拿不到就等。
+            let (initial, permit) = match self.initial.take() {
+                Some((open, permit)) => (Some(open), permit),
+                None => match self.permit() {
+                    Some(permit) => (None, permit),
+                    None => break,
+                },
             };
             let start = plan.start(id);
-            self.spawn(id, start, None, permit);
+            self.spawn(id, start, initial, permit);
         }
 
         let growth_enabled = self.resumable && self.growth_ok && max > 1;
@@ -305,12 +278,13 @@ impl Scheduler {
         };
 
         if matches!(failure, Failure::Stopped) {
-            return Err(DownloadError::Cancelled("download cancelled".to_string()));
+            return Err(DownloadError::cancelled());
         }
 
-        let config = &self.ctx.config;
+        // 先复制一份上下文的引用再加锁：加锁期间要调用改调度器自身的方法。
+        let ctx = Arc::clone(&self.ctx);
         let now = Instant::now();
-        let mut plan = self.ctx.plan();
+        let mut plan = ctx.plan();
         let (pos, end) = (plan.segments[id].pos, plan.segments[id].end);
         // 不能用 `connected` 来扣：认领到最后几个字节后写文件失败时，这一段
         // 已经标记为 Done，不在 `plan.connected()` 里。
@@ -327,60 +301,32 @@ impl Scheduler {
                     self.growth_ok = false;
                     tracing::debug!(
                         target: observability::DOWNLOAD_TARGET,
-                        url = %self.ctx.url,
+                        url = %ctx.url,
                         start = pos,
                         "new connection saw a different version; the previous connection takes over"
                     );
                     return Ok(());
                 }
-                Release::Requeued { .. } => {
-                    observability::chunk_failed(&self.ctx.url, pos, end, &failure);
-                    return Err(DownloadError::Failed {
-                        failure: failure.to_failure(),
-                        message: failure.to_string(),
-                    });
-                }
+                Release::Requeued { .. } => return Err(self.fail(pos, end, &failure, None)),
             }
         }
 
         if matches!(failure, Failure::Io(_) | Failure::Changed(_))
             || (failure.is_permanent() && others_connected == 0)
         {
-            observability::chunk_failed(&self.ctx.url, pos, end, &failure);
-            return Err(DownloadError::Failed {
-                failure: failure.to_failure(),
-                message: failure.to_string(),
-            });
+            return Err(self.fail(pos, end, &failure, None));
         }
 
         // 不能续传时只能从头重下，已计入的进度要扣掉。
         if !self.resumable && progressed {
             let discarded = plan.rewind(id);
-            self.ctx
-                .status
+            ctx.status
                 .downloaded
                 .fetch_sub(discarded, Ordering::Relaxed);
         }
 
-        // 其他连接都正常、只有这条新连接没连上：服务器在限制并发，不算真正的失败。
-        // 失败是旧代理造成的（`retry_uncounted`，连接已经判断好）时，不当成服务器
-        // 在限制。
-        let rejected = !retry_uncounted && !connected && others_connected > 0;
-        if rejected {
-            self.rejected_connections += 1;
-            self.ceiling = others_connected.max(1);
-            if matches!(failure, Failure::RangeIgnored { .. }) {
-                self.growth_ok = false;
-            }
-            let cooldown = failure.retry_after().unwrap_or_else(|| {
-                backoff(
-                    config.growth_cooldown,
-                    config.max_growth_cooldown,
-                    self.rejected_connections,
-                )
-            });
-            self.growth_paused_until = Some(now + cooldown);
-        }
+        let rejected =
+            self.note_rejected(&failure, connected, retry_uncounted, others_connected, now);
 
         // 不能续传时每次都从头开始，写入过数据也不算进展。
         let fresh_start = rejected || (progressed && self.resumable);
@@ -389,40 +335,78 @@ impl Scheduler {
         } else {
             plan.segments[id].failures
         };
-        let (failures, delay) = if retry_uncounted {
-            // 用的是改代理之前的客户端、而且是平常会重试的失败：这次不计数，马上
-            // 用当前的客户端重试；服务器要求的等待照旧。
-            (previous, uncounted_retry_delay(&self.ctx.url, Some(pos), &failure))
-        } else {
-            let failures = previous + 1;
-            let delay = failure.retry_after().unwrap_or_else(|| {
-                backoff(config.retry_base_delay, config.retry_max_delay, failures)
-            });
-            (failures, delay)
-        };
+        let (failures, delay) = self.retry_schedule(&failure, previous, retry_uncounted, pos);
         let release = plan.release(id, failures, now + delay);
 
         // 服务器对非零起点返回了完整文件，又没有连接能接手（前一段已结束）：
         // 只靠重试会一直收到完整文件。改为接受完整响应、跳过起点之前的字节；
         // Range 已不可靠，也不再切分新连接。
         if failure.is_full_response() && matches!(release, Release::Requeued { .. }) {
-            self.ctx.accept_full_response.store(true, Ordering::Relaxed);
+            ctx.accept_full_response.store(true, Ordering::Relaxed);
             self.growth_ok = false;
         }
 
         match release {
-            Release::Requeued { failures } if failures > config.max_attempts => {
-                observability::chunk_failed(&self.ctx.url, pos, end, &failure);
-                Err(DownloadError::Failed {
-                    failure: failure.to_failure(),
-                    message: format!("{failure}; still failing after {} retries", failures - 1),
-                })
+            Release::Requeued { failures } if failures > ctx.config.max_attempts => {
+                Err(self.fail(pos, end, &failure, Some(failures - 1)))
             }
             _ => {
-                observability::chunk_retry(&self.ctx.url, pos, end, &failure, failures);
+                observability::chunk_retry(&ctx.url, pos, end, &failure, failures);
                 Ok(())
             }
         }
+    }
+
+    /// 其他连接都正常、只有这条新连接没连上：服务器在限制并发，不算真正的失败。
+    /// 是的话把连接数上限降到现有的连接数，冷却一段时间再试着加，返回 `true`。
+    /// 失败是旧代理造成的（`retry_uncounted`，连接已经判断好）时，不当成服务器
+    /// 在限制。
+    fn note_rejected(
+        &mut self,
+        failure: &Failure,
+        connected: bool,
+        retry_uncounted: bool,
+        others_connected: usize,
+        now: Instant,
+    ) -> bool {
+        if retry_uncounted || connected || others_connected == 0 {
+            return false;
+        }
+        self.rejected_connections += 1;
+        self.ceiling = others_connected.max(1);
+        if matches!(failure, Failure::RangeIgnored { .. }) {
+            self.growth_ok = false;
+        }
+        let config = &self.ctx.config;
+        let cooldown = failure.retry_after().unwrap_or_else(|| {
+            backoff(config.growth_cooldown, config.max_growth_cooldown, self.rejected_connections)
+        });
+        self.growth_paused_until = Some(now + cooldown);
+        true
+    }
+
+    /// 这次失败之后的连续失败次数和重试前的等待时间；`previous` 是之前连续
+    /// 失败的次数（重新开始时为 0）。
+    fn retry_schedule(
+        &self,
+        failure: &Failure,
+        previous: u32,
+        retry_uncounted: bool,
+        pos: u64,
+    ) -> (u32, Duration) {
+        if retry_uncounted {
+            // 用的是改代理之前的客户端、而且是平常会重试的失败：这次不计数，马上
+            // 用当前的客户端重试；服务器要求的等待照旧。
+            return (previous, uncounted_retry_delay(&self.ctx.url, Some(pos), failure));
+        }
+        let failures = previous + 1;
+        (failures, self.ctx.config.retry_delay(failure, failures))
+    }
+
+    /// 放弃这次下载：记一条日志，返回任务错误（`retries` 见 [`Failure::to_error`]）。
+    fn fail(&self, pos: u64, end: u64, failure: &Failure, retries: Option<u32>) -> DownloadError {
+        observability::chunk_failed(&self.ctx.url, pos, end, failure);
+        failure.to_error(retries)
     }
 }
 
@@ -438,6 +422,7 @@ mod tests {
     use crate::download::DownloadFailureKind;
     use crate::download::config::SegmentConfig;
     use crate::download::response::Validator;
+    use crate::download::status::DownloadStatus;
     use crate::net::NetClient;
     use sealantern_contract::download::DownloadConnectionLimits;
 

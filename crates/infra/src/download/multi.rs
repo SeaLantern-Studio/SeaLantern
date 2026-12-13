@@ -17,19 +17,22 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::sync::atomic::Ordering;
+use std::time::Instant;
 
 use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
 
 use crate::download::chunk::{
     Clients, DownloadContext, OpenResponse, StreamContext, retry_uncounted, send, stream_whole,
     uncounted_retry_delay,
 };
-use crate::download::config::{SegmentConfig, backoff};
+use crate::download::config::SegmentConfig;
 use crate::download::failure::{DownloadError, DownloadFailure, DownloadFailureKind, Failure};
 use crate::download::limits::{ConnectionLimiter, ConnectionPermit};
 use crate::download::parts::PartFile;
+use crate::download::paths::{self, Reservation};
 use crate::download::response::{RangeSupport, RemoteInfo, Validator, check_response};
 use crate::download::status::DownloadStatus;
 use crate::download::tasks::Scheduler;
@@ -60,15 +63,6 @@ pub(super) struct TaskJob {
     pub sha256: Option<[u8; 32]>,
 }
 
-impl TaskJob {
-    /// 当前的单任务连接数上限。
-    pub fn max_connections(&self, limiter: &ConnectionLimiter) -> usize {
-        self.connections
-            .unwrap_or_else(|| limiter.limits().per_task)
-            .max(1)
-    }
-}
-
 /// 发一次普通请求的结果（见 [`Downloader::request_once`]）。
 enum RequestOutcome {
     /// 服务器按预期响应，连同占着的连接数名额。
@@ -81,8 +75,55 @@ enum RequestOutcome {
     },
 }
 
-fn cancelled() -> DownloadError {
-    DownloadError::Cancelled("download cancelled".to_string())
+/// 一个任务建好以后的全过程：等占着这个路径的前一个任务收尾 → 下载、校验、
+/// 改名 → 把结果写入状态 → 注销路径（等在这个路径上的下一个任务这时才开始）。
+pub(super) async fn run_task(
+    downloader: Arc<Downloader>,
+    job: TaskJob,
+    reservation: Reservation,
+    id: Uuid,
+) {
+    let Reservation { key, start } = reservation;
+    // 前一个任务还在收尾：等它结束再开始；等待中被取消就直接撤掉。
+    if let Some(start) = start {
+        let cancel = job.status.cancel_token.clone();
+        let go = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => false,
+            signal = start => signal.is_ok(),
+        };
+        if !go {
+            paths::release(&key, id);
+            return;
+        }
+    }
+    let started = Instant::now();
+    let result = downloader.run(&job).await;
+    finish(&job.status, &job.url, started, result);
+    // 收尾完才注销：等在这个路径上的任务这时才开始。
+    paths::release(&key, id);
+}
+
+/// 把下载结果写入状态。取消状态由 `DownloadStatus::snapshot` 统一呈现。
+fn finish(status: &DownloadStatus, url: &str, started: Instant, result: Result<(), DownloadError>) {
+    match result {
+        // 改名成功时任务已经标为完成（见 `settle`）。
+        Ok(()) => {
+            let elapsed = started.elapsed().as_millis() as u64;
+            let total = status
+                .total_size
+                .load(Ordering::Relaxed)
+                .max(status.downloaded.load(Ordering::Relaxed));
+            observability::download_completed(url, total, elapsed);
+        }
+        Err(DownloadError::Cancelled(_)) => {}
+        Err(err) => {
+            if !status.cancelled() {
+                observability::download_failed(url, &err);
+                status.fail(err.failure(), err.to_string());
+            }
+        }
+    }
 }
 
 impl Downloader {
@@ -125,11 +166,7 @@ impl Downloader {
                 })?;
             let result = match info.total_size {
                 Some(0) => Ok(()),
-                None => {
-                    observability::download_started(&job.url, 0, 1);
-                    self.stream(job, part.path().to_path_buf(), first, permit, &cancel)
-                        .await
-                }
+                None => self.stream(job, &part, first, permit, &cancel).await,
                 Some(total) => self.segmented(job, &part, total, info, first, permit).await,
             };
             let changed = matches!(
@@ -190,12 +227,12 @@ impl Downloader {
         job: &TaskJob,
         cancel: &CancellationToken,
     ) -> Result<RequestOutcome, DownloadError> {
-        let task_max = job.max_connections(&self.limiter);
+        let task_max = self.limiter.task_max(job.connections);
         let permit = self
             .limiter
             .acquire_first(&job.server, task_max, cancel)
             .await
-            .ok_or_else(cancelled)?;
+            .ok_or_else(DownloadError::cancelled)?;
         let client = self.client()?;
         let client_revision = client.revision();
         let request = client.get_reqwest_client().get(&job.url);
@@ -207,7 +244,7 @@ impl Downloader {
                 }
                 Err(failure) => failure,
             },
-            Err(Failure::Stopped) => return Err(cancelled()),
+            Err(Failure::Stopped) => return Err(DownloadError::cancelled()),
             Err(failure) => failure,
         };
         drop(permit);
@@ -228,7 +265,7 @@ impl Downloader {
             let delay = uncounted_retry_delay(&job.url, None, failure);
             return tokio::select! {
                 biased;
-                _ = cancel.cancelled() => Err(cancelled()),
+                _ = cancel.cancelled() => Err(DownloadError::cancelled()),
                 _ = tokio::time::sleep(delay) => Ok(()),
             };
         }
@@ -237,7 +274,6 @@ impl Downloader {
     }
 
     /// 大小已知：交给调度器分段下载。
-    #[allow(clippy::too_many_arguments)]
     async fn segmented(
         &self,
         job: &TaskJob,
@@ -251,12 +287,6 @@ impl Downloader {
         // 一条连接，断线从头重下。
         let resumable = info.range != RangeSupport::Unsupported
             && (info.validator.is_some() || job.sha256.is_some());
-        let connections = if !resumable { Some(1) } else { job.connections };
-        observability::download_started(
-            &job.url,
-            total,
-            connections.unwrap_or_else(|| self.limiter.limits().per_task),
-        );
         let ctx = Arc::new(DownloadContext::new(
             Arc::clone(&self.clients),
             &job.url,
@@ -273,7 +303,7 @@ impl Downloader {
         }
         let result = Scheduler::new(
             Arc::clone(&ctx),
-            connections,
+            job.connections,
             resumable,
             Arc::clone(&self.limiter),
             Arc::clone(&job.server),
@@ -299,13 +329,14 @@ impl Downloader {
     async fn stream(
         &self,
         job: &TaskJob,
-        path: PathBuf,
+        part: &PartFile,
         first: OpenResponse,
         permit: ConnectionPermit,
         cancel: &CancellationToken,
     ) -> Result<(), DownloadError> {
+        observability::download_started(&job.url, 0, 1);
         let ctx = StreamContext {
-            path,
+            path: part.path().to_path_buf(),
             status: Arc::clone(&job.status),
             config: self.config.clone(),
             stop: cancel.clone(),
@@ -337,7 +368,7 @@ impl Downloader {
             drop(permit);
             let failure = match result {
                 Ok(()) => return Ok(()),
-                Err(Failure::Stopped) => return Err(cancelled()),
+                Err(Failure::Stopped) => return Err(DownloadError::cancelled()),
                 Err(failure) => failure,
             };
             // 每次都从头开始，已计入的进度清零。
@@ -361,20 +392,13 @@ async fn retry_or_fail(
     cancel: &CancellationToken,
 ) -> Result<(), DownloadError> {
     if failure.is_permanent() || failures > config.max_attempts {
-        let message = if failures > 1 {
-            format!("{failure}; still failing after {} retries", failures - 1)
-        } else {
-            failure.to_string()
-        };
-        return Err(DownloadError::Failed { failure: failure.to_failure(), message });
+        return Err(failure.to_error((failures > 1).then(|| failures - 1)));
     }
     observability::request_retry(url, failures, failure);
-    let delay: Duration = failure
-        .retry_after()
-        .unwrap_or_else(|| backoff(config.retry_base_delay, config.retry_max_delay, failures));
+    let delay = config.retry_delay(failure, failures);
     tokio::select! {
         biased;
-        _ = cancel.cancelled() => Err(cancelled()),
+        _ = cancel.cancelled() => Err(DownloadError::cancelled()),
         _ = tokio::time::sleep(delay) => Ok(()),
     }
 }
@@ -404,7 +428,7 @@ async fn settle(
     .await;
     if status.cancel_token.is_cancelled() {
         part.discard();
-        return Err(cancelled());
+        return Err(DownloadError::cancelled());
     }
     let actual = match checked {
         Ok(Ok(actual)) => actual,
@@ -439,7 +463,7 @@ async fn settle(
             attempt.succeeded();
             Ok(())
         }
-        Err(_) if status.cancelled() => Err(cancelled()),
+        Err(_) if status.cancelled() => Err(DownloadError::cancelled()),
         Err(err) => Err(DownloadError::Failed {
             failure: DownloadFailure::new(DownloadFailureKind::FileWrite),
             message: format!("failed to move the downloaded file into place: {err}"),

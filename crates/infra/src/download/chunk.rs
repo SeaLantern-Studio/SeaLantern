@@ -33,13 +33,16 @@ use crate::observability;
 /// 累计多少字节后再更新一次共享进度，减少原子操作。
 const PROGRESS_FLUSH_BYTES: u64 = 256 * 1024;
 
+/// 写临时文件的缓冲大小。
+const WRITE_BUFFER_BYTES: usize = 128 * 1024;
+
 /// 下载请求的整体超时，覆盖客户端默认的 120 秒。
 ///
 /// 客户端的整体超时从发出请求一直算到响应体读完，大文件或慢速镜像一条
 /// 连接往往要读几分钟，会被中途切断（不支持 Range 时只能从头重下，永远
 /// 下不完）。卡住由 `stall_timeout` 和客户端的读超时判断，这里只防止
 /// 请求无限期挂着。
-pub(crate) const DOWNLOAD_REQUEST_TIMEOUT: Duration = Duration::from_secs(24 * 60 * 60);
+const DOWNLOAD_REQUEST_TIMEOUT: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// 取当前客户端的函数，每次发请求前调用（跟随代理设置的变化）。
 pub(crate) type Clients = Arc<dyn Fn() -> Result<NetClient, NetError> + Send + Sync>;
@@ -179,21 +182,12 @@ pub(super) async fn run_segment(
 ) {
     let live = ctx.live_connections.fetch_add(1, Ordering::SeqCst) + 1;
     ctx.peak_connections.fetch_max(live, Ordering::SeqCst);
-    let mut connected = false;
-    let mut progressed = false;
-    let mut client_revision = initial.as_ref().map(|open| open.client_revision);
+    let mut state = ConnectionState {
+        client_revision: initial.as_ref().map(|open| open.client_revision),
+        ..ConnectionState::default()
+    };
     // transfer 返回时响应已被丢弃，连接随之断开。
-    let result = transfer(
-        &ctx,
-        id,
-        start,
-        initial,
-        &events,
-        &mut connected,
-        &mut progressed,
-        &mut client_revision,
-    )
-    .await;
+    let result = transfer(&ctx, id, start, initial, &events, &mut state).await;
     ctx.live_connections.fetch_sub(1, Ordering::SeqCst);
     drop(permit);
     let event = match result {
@@ -202,13 +196,14 @@ pub(super) async fn run_segment(
             WorkerEvent::Finished
         }
         Err(failure) => {
-            let uncounted = client_revision
+            let uncounted = state
+                .client_revision
                 .is_some_and(|revision| retry_uncounted(&ctx.clients, &failure, revision));
             WorkerEvent::Failed {
                 id,
                 failure,
-                connected,
-                progressed,
+                connected: state.connected,
+                progressed: state.progressed,
                 retry_uncounted: uncounted,
             }
         }
@@ -217,31 +212,59 @@ pub(super) async fn run_segment(
     let _ = events.send(event);
 }
 
-/// 一次响应读到哪里结束。
-enum Streamed {
-    /// 段已写完（或被切短）。
-    Finished,
-    /// 服务器声明的这一部分读满了，段还有剩余，要接着请求。
-    EndOfPart,
+/// 一条连接传输过程中记下的情况，连接失败时报给调度器。
+#[derive(Default)]
+struct ConnectionState {
+    /// 是否已经开始传输。
+    connected: bool,
+    /// 是否写入过数据。
+    progressed: bool,
+    /// 最近一次请求用的客户端世代，失败时据此判断是不是用了已经被换掉的
+    /// 客户端；还没发出请求就失败时为 `None`。
+    client_revision: Option<u64>,
 }
 
-/// `client_revision` 记下最近一次请求用的客户端世代，失败时据此判断是不是
-/// 用了已经被换掉的客户端；还没发出请求就失败时为 `None`。
-#[allow(clippy::too_many_arguments)]
+/// 进度先在本地累计，到 `PROGRESS_FLUSH_BYTES` 再加到共享进度里，减少原子操作。
+struct ProgressBatch<'a> {
+    status: &'a DownloadStatus,
+    pending: u64,
+}
+
+impl<'a> ProgressBatch<'a> {
+    fn new(status: &'a DownloadStatus) -> Self {
+        Self { status, pending: 0 }
+    }
+
+    fn add(&mut self, bytes: u64) {
+        self.pending += bytes;
+        if self.pending >= PROGRESS_FLUSH_BYTES {
+            self.flush();
+        }
+    }
+
+    /// 把还没加上的进度加到共享进度里。
+    fn flush(&mut self) {
+        if self.pending > 0 {
+            self.status
+                .downloaded
+                .fetch_add(self.pending, Ordering::Relaxed);
+            self.pending = 0;
+        }
+    }
+}
+
 async fn transfer(
     ctx: &DownloadContext,
     id: SegmentId,
     start: u64,
     mut initial: Option<OpenResponse>,
     events: &UnboundedSender<WorkerEvent>,
-    connected: &mut bool,
-    progressed: &mut bool,
-    client_revision: &mut Option<u64>,
+    state: &mut ConnectionState,
 ) -> Result<(), Failure> {
     observability::chunk_started(&ctx.url, start, ctx.total_size - 1);
     let stall = ctx.config.stall_timeout;
     let mut writer: Option<BufWriter<tokio::fs::File>> = None;
-    let mut unreported = 0u64;
+    let mut progress = ProgressBatch::new(&ctx.status);
     let mut written = start;
 
     let streamed = async {
@@ -251,14 +274,12 @@ async fn transfer(
                 None => {
                     // 每次发请求前取当前的客户端：改了代理之后，续传走新代理。
                     let client = ctx.client()?;
-                    *client_revision = Some(client.revision());
+                    state.client_revision = Some(client.revision());
                     let request = client
                         .get_reqwest_client()
                         .get(&ctx.url)
-                        .header(RANGE, format!("bytes={}-{}", written, ctx.total_size - 1))
-                        .timeout(DOWNLOAD_REQUEST_TIMEOUT);
-                    let response =
-                        network(&ctx.stop, stall, ctx.validator.apply(request).send()).await?;
+                        .header(RANGE, format!("bytes={}-{}", written, ctx.total_size - 1));
+                    let response = send(&ctx.stop, stall, ctx.validator.apply(request)).await?;
                     let accepted = check_response(
                         &response,
                         written,
@@ -277,9 +298,9 @@ async fn transfer(
                 Vec::new()
             };
             let mut reader = None;
-            if !*connected {
+            if !state.connected {
                 ctx.plan().mark_connected(id);
-                *connected = true;
+                state.connected = true;
                 let _ = events.send(WorkerEvent::Connected);
             }
             let writer = match &mut writer {
@@ -290,7 +311,7 @@ async fn transfer(
                         .open(&ctx.path)
                         .await
                         .map_err(Failure::Io)?;
-                    writer.insert(BufWriter::with_capacity(128 * 1024, file))
+                    writer.insert(BufWriter::with_capacity(WRITE_BUFFER_BYTES, file))
                 }
             };
             writer
@@ -299,12 +320,12 @@ async fn transfer(
                 .map_err(Failure::Io)?;
             let request_start = written;
 
-            let outcome = loop {
+            loop {
                 let Some(chunk) = network(&ctx.stop, stall, response.chunk()).await? else {
-                    // 读满了服务器声明的部分：正常结束，接着请求剩下的。
+                    // 读满了服务器声明的部分：正常结束，回到外层接着请求剩下的。
                     if accepted.end.is_some_and(|end| written == end + 1) && written > request_start
                     {
-                        break Streamed::EndOfPart;
+                        break;
                     }
                     return Err(Failure::EarlyEof);
                 };
@@ -334,22 +355,14 @@ async fn transfer(
                         .write_all(&data[..claim.allowed as usize])
                         .await
                         .map_err(Failure::Io)?;
-                    *progressed = true;
+                    state.progressed = true;
                     written += claim.allowed;
-                    unreported += claim.allowed;
-                    if unreported >= PROGRESS_FLUSH_BYTES {
-                        add_progress(&ctx.status, unreported);
-                        unreported = 0;
-                    }
+                    progress.add(claim.allowed);
                 }
                 if claim.finished {
                     // 段已写完（或被切短）：主动断开，剩余数据交给其他连接。
-                    break Streamed::Finished;
+                    return Ok(());
                 }
-            };
-            match outcome {
-                Streamed::Finished => return Ok(()),
-                Streamed::EndOfPart => continue,
             }
         }
     }
@@ -360,7 +373,7 @@ async fn transfer(
         Some(writer) => writer.flush().await,
         None => Ok(()),
     };
-    add_progress(&ctx.status, unreported);
+    progress.flush();
     match (streamed, flushed) {
         (_, Err(err)) => Err(Failure::Io(err)),
         (result, Ok(())) => {
@@ -430,9 +443,9 @@ pub(super) async fn stream_whole(
         .open(&ctx.path)
         .await
         .map_err(Failure::Io)?;
-    let mut writer = BufWriter::with_capacity(128 * 1024, file);
+    let mut writer = BufWriter::with_capacity(WRITE_BUFFER_BYTES, file);
 
-    let mut unreported = 0u64;
+    let mut progress = ProgressBatch::new(&ctx.status);
     let streamed = async {
         loop {
             let Some(chunk) = network(&ctx.stop, stall, response.chunk()).await? else {
@@ -440,26 +453,16 @@ pub(super) async fn stream_whole(
             };
             writer.write_all(&chunk).await.map_err(Failure::Io)?;
             *progressed = true;
-            unreported += chunk.len() as u64;
-            if unreported >= PROGRESS_FLUSH_BYTES {
-                add_progress(&ctx.status, unreported);
-                unreported = 0;
-            }
+            progress.add(chunk.len() as u64);
         }
     }
     .await;
 
     let flushed = writer.flush().await;
-    add_progress(&ctx.status, unreported);
+    progress.flush();
     match (streamed, flushed) {
         (_, Err(err)) => Err(Failure::Io(err)),
         (result, Ok(())) => result,
-    }
-}
-
-fn add_progress(status: &DownloadStatus, bytes: u64) {
-    if bytes > 0 {
-        status.downloaded.fetch_add(bytes, Ordering::Relaxed);
     }
 }
 

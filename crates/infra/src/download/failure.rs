@@ -1,7 +1,13 @@
-//! 下载失败的结构化原因。
+//! 下载的错误类型，共三层：
+//!
+//! - [`Failure`]：一次请求或一条连接失败的原因（限流、连不上、文件变了……）；
+//! - 调度器（或第一条请求的重试）据此决定重试还是放弃，放弃时变成整个任务的
+//!   错误 [`DownloadError`]（[`Failure::to_error`]）；
+//! - 对外只给失败类别 [`DownloadFailure`]（[`DownloadError::failure`]），宿主
+//!   据此和 HTTP 状态码生成面向用户的文案。
 //!
 //! infra 不决定用户语言：`DownloadSnapshot.error` 是英文诊断文本，只用于
-//! 日志与排查；宿主应根据这里的类别和 HTTP 状态码生成面向用户的文案。
+//! 日志与排查。
 
 use std::time::Duration;
 
@@ -87,6 +93,30 @@ pub(super) enum Failure {
 }
 
 impl Failure {
+    /// 错误状态码对应的失败原因（对外类别见 [`DownloadFailure::from_http_status`]）。
+    pub fn from_http_status(status: u16, retry_after: Option<Duration>) -> Self {
+        match status {
+            429 | 503 => Failure::Throttled { status, retry_after },
+            // 带条件的范围请求：服务器上的文件已经不是这一轮开始时那份。
+            412 => Failure::Changed("server reports the file has changed (HTTP 412)".to_string()),
+            // 请求的范围超出了服务器上文件的大小：文件变了（变小了）。
+            416 => Failure::Changed(
+                "requested range is beyond the file on server (HTTP 416)".to_string(),
+            ),
+            status => Failure::Http(status),
+        }
+    }
+
+    /// 放弃重试时变成任务错误。给了 `retries`（已经重试过的次数）时，说明里
+    /// 加上“still failing after N retries”。
+    pub fn to_error(&self, retries: Option<u32>) -> DownloadError {
+        let message = match retries {
+            Some(retries) => format!("{self}; still failing after {retries} retries"),
+            None => self.to_string(),
+        };
+        DownloadError::Failed { failure: self.to_failure(), message }
+    }
+
     /// 服务器要求的等待时间。
     pub fn retry_after(&self) -> Option<Duration> {
         match self {
@@ -185,6 +215,11 @@ pub enum DownloadError {
 }
 
 impl DownloadError {
+    /// 任务被取消。
+    pub fn cancelled() -> Self {
+        DownloadError::Cancelled("download cancelled".to_string())
+    }
+
     /// 失败的结构化原因，供宿主生成面向用户的文案。
     pub fn failure(&self) -> DownloadFailure {
         match self {
@@ -256,5 +291,26 @@ mod tests {
         assert_eq!(kind(403), DownloadFailureKind::AccessDenied);
         assert_eq!(kind(500), DownloadFailureKind::ServerError);
         assert_eq!(DownloadFailure::from_http_status(418).http_status, Some(418));
+    }
+
+    #[test]
+    fn precondition_failures_mean_the_file_changed() {
+        assert!(matches!(Failure::from_http_status(412, None), Failure::Changed(_)));
+        assert!(matches!(Failure::from_http_status(416, None), Failure::Changed(_)));
+        assert!(matches!(Failure::from_http_status(404, None), Failure::Http(404)));
+        assert!(matches!(
+            Failure::from_http_status(503, Some(Duration::from_secs(1))),
+            Failure::Throttled { status: 503, retry_after: Some(_) }
+        ));
+    }
+
+    #[test]
+    fn giving_up_adds_the_retry_count_only_when_given() {
+        let failure = Failure::Http(500);
+        assert_eq!(failure.to_error(None).to_string(), "server returned an error (HTTP 500)");
+        assert_eq!(
+            failure.to_error(Some(3)).to_string(),
+            "server returned an error (HTTP 500); still failing after 3 retries"
+        );
     }
 }

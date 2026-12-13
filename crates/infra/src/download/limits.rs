@@ -97,6 +97,12 @@ impl ConnectionLimiter {
         self.changed.send_modify(|n| *n = n.wrapping_add(1));
     }
 
+    /// 一个任务的连接数上限：任务自己给了就用它，否则用设置里的单任务连接数；
+    /// 至少 1。
+    pub(crate) fn task_max(&self, own: Option<usize>) -> usize {
+        own.unwrap_or_else(|| self.limits().per_task).max(1)
+    }
+
     pub(crate) fn limits(&self) -> DownloadConnectionLimits {
         self.state().limits
     }

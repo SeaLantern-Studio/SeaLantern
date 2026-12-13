@@ -1,7 +1,6 @@
-//! 下载状态和错误类型。
+//! 下载状态。
 //!
-//! 提供下载任务的共享状态 `DownloadStatus`、进度快照 `DownloadSnapshot`
-//! 和统一的错误类型 `DownloadError`。
+//! 提供下载任务的共享状态 `DownloadStatus` 和进度快照 `DownloadSnapshot`。
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};

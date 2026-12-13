@@ -1,6 +1,8 @@
-//! 下载引擎的参数。
+//! 下载引擎的参数，以及按参数算等待时间的规则。
 
 use std::time::Duration;
+
+use crate::download::failure::Failure;
 
 /// 分段下载的调度参数。
 #[derive(Debug, Clone)]
@@ -35,6 +37,16 @@ impl Default for SegmentConfig {
             max_growth_probes: 3,
             stall_timeout: Duration::from_secs(30),
         }
+    }
+}
+
+impl SegmentConfig {
+    /// 第 `failures` 次失败后重试前要等多久：服务器给了 `Retry-After` 就照它，
+    /// 否则按次数指数退避。
+    pub(super) fn retry_delay(&self, failure: &Failure, failures: u32) -> Duration {
+        failure
+            .retry_after()
+            .unwrap_or_else(|| backoff(self.retry_base_delay, self.retry_max_delay, failures))
     }
 }
 
