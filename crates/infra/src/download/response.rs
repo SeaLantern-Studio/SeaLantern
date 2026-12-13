@@ -32,7 +32,8 @@ pub(crate) enum RangeSupport {
 /// 判断文件版本用的强校验信息，来自这一轮的第一条响应。
 ///
 /// 之后的范围请求带上 `If-Match` / `If-Unmodified-Since`，服务器上的文件
-/// 变了就会回 412；也自己比对响应里的 ETag，防止服务器忽略条件。
+/// 变了就会回 412；也自己比对响应里的 ETag 和 Last-Modified（同 Chromium
+/// 续传时的检查），防止服务器忽略条件。响应里没带的那一项不比对。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Validator {
     /// 强 ETag（不以 `W/` 开头），原样保留引号。
@@ -78,21 +79,37 @@ impl Validator {
         request
     }
 
-    /// 自己比对成功响应里的 ETag：服务器可能不理会条件。
+    /// 自己比对成功响应里的 ETag 和 Last-Modified：服务器可能不理会条件。
     fn check(&self, headers: &HeaderMap) -> Result<(), Failure> {
-        let Some(expected) = &self.etag else {
-            return Ok(());
+        let text = |name| {
+            headers
+                .get(name)
+                .and_then(|v| v.to_str().ok())
+                .map(str::trim)
         };
-        match headers
-            .get(ETAG)
-            .and_then(|v| v.to_str().ok())
-            .map(str::trim)
+        if let (Some(expected), Some(actual)) = (&self.etag, text(ETAG))
+            && actual != expected
         {
-            Some(actual) if actual != expected => Err(Failure::Changed(format!(
+            return Err(Failure::Changed(format!(
                 "server now reports ETag {actual}, expected {expected}"
-            ))),
-            _ => Ok(()),
+            )));
         }
+        if let (Some(expected), Some(actual)) = (&self.last_modified, text(LAST_MODIFIED))
+            && !same_http_date(expected, actual)
+        {
+            return Err(Failure::Changed(format!(
+                "server now reports Last-Modified {actual}, expected {expected}"
+            )));
+        }
+        Ok(())
+    }
+}
+
+/// 两个 HTTP 日期是不是同一时刻；有一个解析不了就按原文比。
+fn same_http_date(a: &str, b: &str) -> bool {
+    match (httpdate::parse_http_date(a), httpdate::parse_http_date(b)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => a == b,
     }
 }
 
@@ -395,6 +412,42 @@ mod tests {
         assert!(validator.check(&HeaderMap::new()).is_ok(), "没给 ETag 时靠 If-Match");
         assert!(matches!(
             validator.check(&headers(&[(ETAG, "\"v2\"")])),
+            Err(Failure::Changed(_))
+        ));
+    }
+
+    #[test]
+    fn a_different_last_modified_means_the_file_changed() {
+        let validator = Validator {
+            etag: None,
+            last_modified: Some("Wed, 21 Oct 2015 07:00:00 GMT".into()),
+        };
+        assert!(
+            validator
+                .check(&headers(&[(LAST_MODIFIED, "Wed, 21 Oct 2015 07:00:00 GMT")]))
+                .is_ok()
+        );
+        // 同一时刻的另一种写法（旧的 RFC 850 格式）不算变了。
+        assert!(
+            validator
+                .check(&headers(&[(LAST_MODIFIED, "Wednesday, 21-Oct-15 07:00:00 GMT")]))
+                .is_ok()
+        );
+        assert!(validator.check(&HeaderMap::new()).is_ok(), "没给 Last-Modified 时靠条件");
+        assert!(matches!(
+            validator.check(&headers(&[(LAST_MODIFIED, "Thu, 22 Oct 2015 07:00:00 GMT")])),
+            Err(Failure::Changed(_))
+        ));
+        // ETag 一致、Last-Modified 变了，也算变了。
+        let both = Validator {
+            etag: Some("\"v1\"".into()),
+            last_modified: Some("Wed, 21 Oct 2015 07:00:00 GMT".into()),
+        };
+        assert!(matches!(
+            both.check(&headers(&[
+                (ETAG, "\"v1\""),
+                (LAST_MODIFIED, "Thu, 22 Oct 2015 07:00:00 GMT")
+            ])),
             Err(Failure::Changed(_))
         ));
     }

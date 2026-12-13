@@ -18,7 +18,7 @@ use crate::download::chunk::{DownloadContext, SegmentConfig};
 use crate::download::failure::{DownloadFailure, DownloadFailureKind};
 use crate::download::manager::{DownloadManager, DownloadSpec};
 use crate::download::status::{DownloadSnapshot, DownloadStatus};
-use crate::download::test_server::{ServerConfig, TestServer};
+use crate::download::test_server::{self, ServerConfig, TestServer};
 use crate::net::{ClientConfig, NetClient, TimeoutPolicy};
 
 const KIB: usize = 1024;
@@ -704,6 +704,33 @@ async fn changed_file_restarts_when_no_connection_can_take_over() {
     let peak = download_ok_with(&server, 8, test_config(), &replacement).await;
     assert!(server.stats.precondition_failed.load(Ordering::SeqCst) > 0, "应收到过 412");
     assert!(peak > 1, "重下时按正常规则可以多连接，峰值 {peak}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "起本地 HTTP 服务器；手动运行：cargo test -p sealantern-infra download::scenarios -- --ignored"]
+async fn changed_last_modified_restarts_even_if_the_server_ignores_conditions() {
+    // 服务器只给 Last-Modified、不给 ETag，也不理会 If-Unmodified-Since；第一条
+    // 连接中途断开，续传时已经换成另一份同样大小的文件。靠比对响应里的
+    // Last-Modified 发现文件变了，从头重下，不能把两个版本拼在一起。
+    let replacement = Arc::new(payload_seeded(2 * MIB, 99));
+    let original = payload(2 * MIB);
+    assert_ne!(
+        test_server::last_modified_of(&original),
+        test_server::last_modified_of(&replacement)
+    );
+    let server = TestServer::start(
+        original,
+        ServerConfig {
+            validators: false,
+            last_modified: true,
+            switch_to: Some((0, Arc::clone(&replacement))),
+            disconnect_first: 1,
+            chunk_delay: Duration::from_millis(1),
+            ..Default::default()
+        },
+    )
+    .await;
+    download_ok_with(&server, 8, test_config(), &replacement).await;
 }
 
 #[tokio::test]

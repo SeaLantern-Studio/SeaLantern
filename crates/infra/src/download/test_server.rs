@@ -26,6 +26,9 @@ pub struct ServerConfig {
     pub max_range_len: Option<usize>,
     /// 是否给出 ETag（并按 `If-Match` 返回 412）。
     pub validators: bool,
+    /// 是否给出 Last-Modified（按内容不同而不同，够老、算强校验信息）和 Date；
+    /// 不理会 `If-Unmodified-Since`，模拟不按条件回 412 的服务器。
+    pub last_modified: bool,
     /// 同时处理的请求超过该数量时返回 429。
     pub max_concurrent: Option<usize>,
     /// 返回 429 时附带的 `Retry-After`（秒）。
@@ -67,6 +70,7 @@ impl Default for ServerConfig {
             ignore_range_offsets: false,
             max_range_len: None,
             validators: true,
+            last_modified: false,
             max_concurrent: None,
             retry_after: None,
             throttle_first: 0,
@@ -149,6 +153,17 @@ impl TestServer {
 }
 
 /// 一份内容的强 ETag。
+/// `last_modified` 打开时响应里的 Date，比任何 Last-Modified 都晚一天以上。
+const SERVER_DATE: &str = "Sat, 01 Jan 2000 00:00:00 GMT";
+
+/// 按内容算出的 Last-Modified：内容不同，时间（大概率）不同，都在 1999 年内。
+pub fn last_modified_of(data: &[u8]) -> String {
+    let digest = crate::fs::sha256_hex(data);
+    let seconds = u64::from_str_radix(&digest[..8], 16).unwrap_or(0) % (360 * 24 * 3600);
+    let at = std::time::UNIX_EPOCH + Duration::from_secs(915_148_800 + seconds);
+    httpdate::fmt_http_date(at)
+}
+
 pub fn etag_of(data: &[u8]) -> String {
     format!("\"{}\"", &crate::fs::sha256_hex(data)[..16])
 }
@@ -246,6 +261,12 @@ async fn serve(
     let mut extra = String::new();
     if config.validators {
         extra.push_str(&format!("ETag: {etag}\r\n"));
+    }
+    if config.last_modified {
+        extra.push_str(&format!(
+            "Last-Modified: {}\r\nDate: {SERVER_DATE}\r\n",
+            last_modified_of(data)
+        ));
     }
     if config.advertise_ranges && !config.chunked {
         let value = if config.supports_range {
