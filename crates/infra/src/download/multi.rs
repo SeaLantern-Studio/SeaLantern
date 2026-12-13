@@ -1,230 +1,406 @@
-//! 多线程文件下载器实现。
+//! 下载任务的执行：发出第一条请求、按响应决定怎么下、校验并改名。
 //!
-//! `Downloader` 不对外公开，多线程下载请通过 `DownloadManager` 使用。
+//! 没有单独的探测请求：第一条请求就是普通的下载请求（不带范围），从它的
+//! 响应头得到文件大小、是否支持分段和版本校验信息，响应体直接作为第一段
+//! 继续读。之后的流程：
+//!
+//! - 大小已知：建好预分配的临时文件，交给调度器逐步加连接（见 `tasks.rs`）；
+//!   能不能多连接、断线能不能续传，取决于服务器是否支持分段，以及有没有
+//!   办法确认各次请求拿到的是同一份文件（强校验信息或任务带的 sha256）。
+//! - 大小未知：一条连接整份下载，失败后从头重来。
+//! - 大小为 0：直接得到空文件。
+//!
+//! 下载期间发现服务器上的文件变了、又没有连接能接着把它读完（见
+//! `tasks.rs`），就换一个新的临时文件从头重下，最多 `MAX_RESTARTS` 次；重下
+//! 时按第一次的规则重新判断能用几条连接（同 Chrome）。下完后先刷盘、校验
+//! sha256（如有），再改名成目标文件。
 
+use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
-use crate::download::chunk::{SegmentConfig, StreamContext};
-use crate::download::failure::DownloadFailure;
-use crate::download::ownership::PathClaim;
+use sha2::{Digest, Sha256};
+use tokio_util::sync::CancellationToken;
+
+use crate::download::chunk::{
+    DownloadContext, Failure, OpenResponse, SegmentConfig, StreamContext, send, stream_whole,
+};
+use crate::download::failure::{DownloadFailure, DownloadFailureKind};
+use crate::download::limits::{ConnectionLimiter, ConnectionPermit};
+use crate::download::parts::PartFile;
+use crate::download::response::{RangeSupport, RemoteInfo, Validator, check_response};
 use crate::download::status::{DownloadError, DownloadStatus};
-use crate::download::tasks::{SegmentedJob, spawn_segmented_download, spawn_stream_download};
-use crate::net::client::{NetClient, RemoteFileInfo};
-use crate::net::{ClientProvider, NetError};
+use crate::download::tasks::{Scheduler, backoff};
+use crate::net::ClientProvider;
+use crate::net::client::NetClient;
 use crate::observability;
 
-/// 探测请求遇到限流（429）时最多重试几次。
-///
-/// 5xx 与连接错误已由 `RequestBuilder` 重试；429 不在其中，这里单独处理。
-const PROBE_THROTTLE_RETRIES: u32 = 3;
+/// 服务器上的文件中途变化时，最多从头重下几次。
+const MAX_RESTARTS: u32 = 2;
 
-/// 多线程下载器。
-///
-/// 持有一个客户端获取器（provider），在每次下载开始时获取当前
-/// 全局客户端，避免缓存固定客户端导致代理更新不生效。
+/// 下载器：持有客户端获取器、调度参数和连接数限制器。
 pub(crate) struct Downloader {
     client_provider: ClientProvider,
-    config: SegmentConfig,
+    pub(super) config: SegmentConfig,
+    pub(super) limiter: Arc<ConnectionLimiter>,
+}
+
+/// 一个任务的下载输入。
+pub(super) struct TaskJob {
+    pub url: String,
+    /// 下载地址的主机名和端口，用于单服务器连接数。
+    pub server: Arc<str>,
+    pub target: PathBuf,
+    pub status: Arc<DownloadStatus>,
+    /// 任务自己的连接数上限；为 `None` 时用设置里的单任务连接数。
+    pub connections: Option<usize>,
+    pub sha256: Option<[u8; 32]>,
+}
+
+impl TaskJob {
+    /// 当前的单任务连接数上限。
+    pub fn max_connections(&self, limiter: &ConnectionLimiter) -> usize {
+        self.connections
+            .unwrap_or_else(|| limiter.limits().per_task)
+            .max(1)
+    }
+}
+
+fn cancelled() -> DownloadError {
+    DownloadError::Cancelled("download cancelled".to_string())
 }
 
 impl Downloader {
-    /// 创建一个下载器。
-    ///
-    /// # Parameters
-    ///
-    /// - `client_provider`: 每次下载开始时调用的客户端获取器
-    pub(crate) fn new(client_provider: ClientProvider) -> Self {
-        Self {
-            client_provider,
-            config: SegmentConfig::default(),
-        }
+    pub(crate) fn new(
+        client_provider: ClientProvider,
+        config: SegmentConfig,
+        limiter: Arc<ConnectionLimiter>,
+    ) -> Self {
+        Self { client_provider, config, limiter }
     }
 
-    /// 使用自定义调度参数创建下载器（场景测试用较短的超时与退避）。
-    #[cfg(test)]
-    pub(crate) fn with_config(client_provider: ClientProvider, config: SegmentConfig) -> Self {
-        Self { client_provider, config }
-    }
-
-    /// 下载文件并返回一个可查询进度的状态句柄。
-    ///
-    /// 流程：
-    /// 1. 获取当前全局客户端并探测远端文件信息（是否支持 Range、文件大小）
-    /// 2. 创建并预分配本地文件
-    /// 3. 启动后台调度：从一条连接开始，按需逐步切分出更多连接
-    ///    （不支持 Range 时始终只用一条连接）
-    ///
-    /// 服务器没有给出文件大小时跳过 2，在后台用一条连接整份下载。
-    ///
-    /// 启动阶段的失败（探测被拒、创建文件失败等）不作为 `Err` 返回，而是
-    /// 返回一个已失败的状态，与下载中途的失败一样携带结构化原因，宿主只需
-    /// 处理一条路径。只有参数无效或无法获取客户端时才返回 `Err`。
-    ///
-    /// # Parameters
-    ///
-    /// - `url`: 下载地址
-    /// - `output_path`: 本地保存路径
-    /// - `thread_count`: 同时使用的连接数上限
-    ///
-    /// # Returns
-    ///
-    /// 返回 `Arc<DownloadStatus>`，可通过 `snapshot()` 查询实时进度。
-    pub async fn download(
-        &self,
-        url: &str,
-        output_path: &str,
-        thread_count: usize,
-    ) -> Result<Arc<DownloadStatus>, DownloadError> {
-        if thread_count == 0 {
-            return Err(DownloadError::Message("Thread count must be positive".to_string()));
-        }
-
+    /// 下载、校验并改名成目标文件。
+    pub(super) async fn run(&self, job: &TaskJob) -> Result<(), DownloadError> {
         let client = (self.client_provider)()?;
-        match self.start(client, url, output_path, thread_count).await {
-            Ok(status) => Ok(status),
-            Err(err) => {
-                observability::download_failed(url, &err);
-                let status = Arc::new(DownloadStatus::new(0));
-                status.fail(err.failure(), err.to_string()).await;
-                Ok(status)
-            }
-        }
+        let part = self.download(&client, job).await?;
+        settle(part, job.sha256).await
     }
 
-    async fn start(
-        &self,
-        client: NetClient,
-        url: &str,
-        output_path: &str,
-        thread_count: usize,
-    ) -> Result<Arc<DownloadStatus>, DownloadError> {
-        // 建文件前登记路径，之前用这个路径的任务收尾时就不会动新任务的文件。
-        // 下载期间只写临时文件，完成后才改名成目标文件。
-        let claim = PathClaim::take(output_path);
-        let part_path = claim.part_path();
-        let remote = match prepare(&client, url, &part_path, &self.config).await {
-            Ok(remote) => remote,
-            Err(err) => {
-                claim.discard();
-                return Err(err);
-            }
-        };
-
-        // 服务器未提供 Content-Length（如 chunked 响应）：无法预分配和分段，
-        // 改为单连接整份下载，同样在后台进行，失败后从头重试。
-        if remote.total_size == 0 {
-            let status = Arc::new(DownloadStatus::new(0));
-            observability::download_started(url, 0, 1);
-            spawn_stream_download(
-                StreamContext {
-                    client,
-                    url: url.to_string(),
-                    path: part_path,
-                    status: Arc::clone(&status),
-                    config: self.config.clone(),
-                },
-                claim,
+    /// 下载到临时文件，返回下完的临时文件。
+    async fn download(&self, client: &NetClient, job: &TaskJob) -> Result<PartFile, DownloadError> {
+        let cancel = job.status.cancel_token.clone();
+        let mut restarts = 0;
+        loop {
+            let (first, permit) = self.first_request(client, job, &cancel).await?;
+            let info = RemoteInfo::from_response(&first.response);
+            job.status.mark_started(info.total_size);
+            let part = PartFile::create(&job.target, info.total_size)
+                .await
+                .map_err(|err| DownloadError::Failed {
+                    failure: DownloadFailure::new(DownloadFailureKind::FileWrite),
+                    message: format!("failed to create the temporary file: {err}"),
+                })?;
+            let result = match info.total_size {
+                Some(0) => Ok(()),
+                None => {
+                    observability::download_started(&job.url, 0, 1);
+                    self.stream(client, job, part.path().to_path_buf(), first, permit, &cancel)
+                        .await
+                }
+                Some(total) => {
+                    self.segmented(client, job, &part, total, info, first, permit)
+                        .await
+                }
+            };
+            let changed = matches!(
+                &result,
+                Err(err) if err.failure().kind == DownloadFailureKind::FileChanged
             );
-            return Ok(status);
+            match result {
+                Ok(()) => return Ok(part),
+                Err(_) if changed && restarts < MAX_RESTARTS && !cancel.is_cancelled() => {
+                    part.discard();
+                    restarts += 1;
+                    job.status.restart();
+                    tracing::warn!(
+                        target: observability::DOWNLOAD_TARGET,
+                        url = %job.url,
+                        restarts,
+                        "file on server changed, downloading again from the start"
+                    );
+                }
+                Err(err) => {
+                    part.discard();
+                    return Err(err);
+                }
+            }
         }
+    }
 
-        let actual_thread_count = if remote.supports_range {
-            thread_count
-        } else {
-            1
-        };
+    /// 发出第一条请求（不带范围的普通请求），直到拿到可用的响应。
+    ///
+    /// 重试规则和下载中的连接相同：限流按 `Retry-After` 等，网络错误退避
+    /// 重试，404、403 这类立即失败。等待连接数名额时任务停在“等待中”。
+    async fn first_request(
+        &self,
+        client: &NetClient,
+        job: &TaskJob,
+        cancel: &CancellationToken,
+    ) -> Result<(OpenResponse, ConnectionPermit), DownloadError> {
+        let config = &self.config;
+        let mut failures = 0u32;
+        loop {
+            let task_max = job.max_connections(&self.limiter);
+            let permit = self
+                .limiter
+                .acquire_first(&job.server, task_max, cancel)
+                .await
+                .ok_or_else(cancelled)?;
+            let request = client.get_reqwest_client().get(&job.url);
+            let failure = match send(cancel, config.stall_timeout, request).await {
+                Ok(response) => {
+                    match check_response(&response, 0, 0, false, &Validator::default()) {
+                        Ok(accepted) => return Ok((OpenResponse { response, accepted }, permit)),
+                        Err(failure) => failure,
+                    }
+                }
+                Err(Failure::Stopped) => return Err(cancelled()),
+                Err(failure) => failure,
+            };
+            drop(permit);
+            failures += 1;
+            retry_or_fail(&job.url, &failure, failures, config, cancel).await?;
+        }
+    }
 
-        let status = Arc::new(DownloadStatus::new(remote.total_size));
+    /// 大小已知：交给调度器分段下载。
+    #[allow(clippy::too_many_arguments)]
+    async fn segmented(
+        &self,
+        client: &NetClient,
+        job: &TaskJob,
+        part: &PartFile,
+        total: u64,
+        info: RemoteInfo,
+        first: OpenResponse,
+        permit: ConnectionPermit,
+    ) -> Result<(), DownloadError> {
+        // 能确认各次请求拿到的是同一份文件，才能多连接、断线续传；否则只用
+        // 一条连接，断线从头重下。
+        let resumable = info.range != RangeSupport::Unsupported
+            && (info.validator.is_some() || job.sha256.is_some());
+        let connections = if !resumable { Some(1) } else { job.connections };
+        observability::download_started(
+            &job.url,
+            total,
+            connections.unwrap_or_else(|| self.limiter.limits().per_task),
+        );
+        let ctx = Arc::new(DownloadContext::new(
+            client.clone(),
+            &job.url,
+            part.path().to_path_buf(),
+            total,
+            Arc::clone(&job.status),
+            self.config.clone(),
+            info.validator,
+            job.status.cancel_token.child_token(),
+        ));
+        #[cfg(test)]
+        {
+            *job.status.last_context.lock().unwrap() = Some(Arc::clone(&ctx));
+        }
+        let result = Scheduler::new(
+            Arc::clone(&ctx),
+            connections,
+            resumable,
+            Arc::clone(&self.limiter),
+            Arc::clone(&job.server),
+            Some((first, permit)),
+        )
+        .run()
+        .await;
+        if result.is_ok() {
+            tracing::debug!(
+                target: observability::DOWNLOAD_TARGET,
+                url = %job.url,
+                peak_connections = ctx.peak_connections.load(std::sync::atomic::Ordering::Relaxed),
+                "segmented download finished"
+            );
+        }
+        result
+    }
 
-        observability::download_started(url, remote.total_size, actual_thread_count);
-
-        spawn_segmented_download(SegmentedJob {
-            client,
-            url: url.to_string(),
-            path: part_path,
-            status: Arc::clone(&status),
+    /// 大小未知：一条连接整份下载，失败后从头重来。
+    ///
+    /// 重试规则与不能续传的分段下载相同：每次失败都计数（从头重下不算
+    /// 进展），超过 `max_attempts` 次或遇到无法恢复的错误才判定失败。
+    async fn stream(
+        &self,
+        client: &NetClient,
+        job: &TaskJob,
+        path: PathBuf,
+        first: OpenResponse,
+        permit: ConnectionPermit,
+        cancel: &CancellationToken,
+    ) -> Result<(), DownloadError> {
+        let ctx = StreamContext {
+            path,
+            status: Arc::clone(&job.status),
             config: self.config.clone(),
-            remote,
-            max_connections: actual_thread_count,
-            claim,
-        });
-
-        Ok(status)
-    }
-}
-
-/// 探测远端文件；大小已知时建好本地文件并预分配到完整大小。
-///
-/// 首次下载和服务器上的文件变化后从头重下都走这里。
-pub(super) async fn prepare(
-    client: &NetClient,
-    url: &str,
-    output_path: &str,
-    config: &SegmentConfig,
-) -> Result<RemoteFileInfo, DownloadError> {
-    let remote = probe_with_retry(client, url, config).await?;
-    if remote.total_size == 0 {
-        return Ok(remote);
-    }
-
-    if let Some(parent) = std::path::Path::new(output_path).parent() {
-        tokio::fs::create_dir_all(parent).await?;
-    }
-    let file = tokio::fs::File::create(output_path).await?;
-    if let Err(err) = file.set_len(remote.total_size).await {
-        drop(file);
-        let _ = tokio::fs::remove_file(output_path).await;
-        return Err(err.into());
-    }
-    Ok(remote)
-}
-
-/// 探测远端文件；被限流时按退避重试几次。
-async fn probe_with_retry(
-    client: &NetClient,
-    url: &str,
-    config: &SegmentConfig,
-) -> Result<RemoteFileInfo, DownloadError> {
-    let mut attempt = 0;
-    loop {
-        match client.probe(url).await {
-            Err(NetError::Response(429, _)) if attempt < PROBE_THROTTLE_RETRIES => {
-                attempt += 1;
-                let delay = config
-                    .retry_base_delay
-                    .saturating_mul(1 << attempt)
-                    .min(config.retry_max_delay);
-                observability::request_retry(url, attempt, &"rate limited by server (HTTP 429)");
-                tokio::time::sleep(delay).await;
+            stop: cancel.clone(),
+        };
+        let config = &self.config;
+        let mut next = Some((first.response, permit));
+        let mut failures = 0u32;
+        loop {
+            let (response, permit) = match next.take() {
+                Some(open) => open,
+                None => {
+                    let task_max = job.max_connections(&self.limiter);
+                    let permit = self
+                        .limiter
+                        .acquire_first(&job.server, task_max, cancel)
+                        .await
+                        .ok_or_else(cancelled)?;
+                    let request = client.get_reqwest_client().get(&job.url);
+                    let checked = match send(cancel, config.stall_timeout, request).await {
+                        Ok(response) => {
+                            check_response(&response, 0, 0, false, &Validator::default())
+                                .map(|_| response)
+                        }
+                        Err(failure) => Err(failure),
+                    };
+                    match checked {
+                        Ok(response) => (response, permit),
+                        Err(Failure::Stopped) => return Err(cancelled()),
+                        Err(failure) => {
+                            drop(permit);
+                            failures += 1;
+                            retry_or_fail(&job.url, &failure, failures, config, cancel).await?;
+                            continue;
+                        }
+                    }
+                }
+            };
+            let mut progressed = false;
+            let result = stream_whole(&ctx, response, &mut progressed).await;
+            drop(permit);
+            let failure = match result {
+                Ok(()) => return Ok(()),
+                Err(Failure::Stopped) => return Err(cancelled()),
+                Err(failure) => failure,
+            };
+            // 每次都从头开始，已计入的进度清零。
+            if progressed {
+                job.status
+                    .downloaded
+                    .store(0, std::sync::atomic::Ordering::Relaxed);
             }
-            Err(NetError::Response(429, _)) => {
-                return Err(DownloadError::Failed {
-                    failure: DownloadFailure::from_http_status(429),
-                    message: format!(
-                        "rate limited by server (HTTP 429); still failing after {PROBE_THROTTLE_RETRIES} retries"
-                    ),
-                });
-            }
-            result => return Ok(result?),
+            failures += 1;
+            retry_or_fail(&job.url, &failure, failures, config, cancel).await?;
         }
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::net::NetClient;
-
-    fn test_client_provider() -> ClientProvider {
-        Box::new(|| NetClient::from_config(&Default::default()))
+/// 一次请求失败后：无法恢复或次数用完就返回错误，否则等一会儿（可被取消）。
+async fn retry_or_fail(
+    url: &str,
+    failure: &Failure,
+    failures: u32,
+    config: &SegmentConfig,
+    cancel: &CancellationToken,
+) -> Result<(), DownloadError> {
+    if failure.is_permanent() || failures > config.max_attempts {
+        let message = if failures > 1 {
+            format!("{failure}; still failing after {} retries", failures - 1)
+        } else {
+            failure.to_string()
+        };
+        return Err(DownloadError::Failed { failure: failure.to_failure(), message });
     }
-
-    #[tokio::test]
-    async fn downloader_creation() {
-        let downloader = Downloader::new(test_client_provider());
-        let result = downloader
-            .download("https://example.com/test", "/tmp/test", 0)
-            .await;
-        assert!(result.is_err());
+    observability::request_retry(url, failures, failure);
+    let delay: Duration = failure
+        .retry_after()
+        .unwrap_or_else(|| backoff(config.retry_base_delay, config.retry_max_delay, failures));
+    tokio::select! {
+        biased;
+        _ = cancel.cancelled() => Err(cancelled()),
+        _ = tokio::time::sleep(delay) => Ok(()),
     }
+}
+
+/// 下完之后：刷盘、校验 sha256（如有），再改名成目标文件。
+///
+/// 刷盘或校验失败、改名失败时删除临时文件，下载算作失败。
+async fn settle(part: PartFile, sha256: Option<[u8; 32]>) -> Result<(), DownloadError> {
+    let path = part.path().to_path_buf();
+    let checked = tokio::task::spawn_blocking(move || -> std::io::Result<Option<[u8; 32]>> {
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)?;
+        // 改名前刷盘：断电后不会得到一个空的目标文件。
+        file.sync_all()?;
+        match sha256 {
+            Some(_) => hash_reader(file).map(Some),
+            None => Ok(None),
+        }
+    })
+    .await;
+    let actual = match checked {
+        Ok(Ok(actual)) => actual,
+        Ok(Err(err)) => {
+            part.discard();
+            return Err(DownloadError::Failed {
+                failure: DownloadFailure::new(DownloadFailureKind::FileWrite),
+                message: format!("failed to flush the downloaded file: {err}"),
+            });
+        }
+        Err(err) => {
+            part.discard();
+            return Err(DownloadError::Message(format!("file check crashed: {err}")));
+        }
+    };
+    if let (Some(expected), Some(actual)) = (sha256, actual)
+        && expected != actual
+    {
+        part.discard();
+        return Err(DownloadError::Failed {
+            failure: DownloadFailure::new(DownloadFailureKind::ChecksumMismatch),
+            message: format!(
+                "downloaded file does not match the expected SHA-256 (expected {}, got {})",
+                crate::fs::digest_to_hex(&expected),
+                crate::fs::digest_to_hex(&actual)
+            ),
+        });
+    }
+    part.commit().await.map_err(|err| DownloadError::Failed {
+        failure: DownloadFailure::new(DownloadFailureKind::FileWrite),
+        message: format!("failed to move the downloaded file into place: {err}"),
+    })
+}
+
+/// 计算 sha256（阻塞读取）。
+pub(super) fn hash_reader(mut reader: impl std::io::Read) -> std::io::Result<[u8; 32]> {
+    let mut digest = Sha256::new();
+    let mut buffer = vec![0u8; 256 * 1024];
+    loop {
+        let read = reader.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        digest.update(&buffer[..read]);
+    }
+    Ok(digest.finalize().into())
+}
+
+/// 磁盘上已有的文件和 `expected` 是否一致；读不了当作不一致。
+pub(super) async fn file_matches(path: PathBuf, expected: [u8; 32]) -> bool {
+    tokio::task::spawn_blocking(move || {
+        std::fs::File::open(&path)
+            .and_then(hash_reader)
+            .is_ok_and(|actual| actual == expected)
+    })
+    .await
+    .unwrap_or(false)
 }

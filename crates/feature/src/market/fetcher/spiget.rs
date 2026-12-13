@@ -4,8 +4,6 @@
 //! 搜索和获取插件资源信息。响应格式为 JSON，部分端点返回的数据可能包裹在 `value` 字段中。
 //! 注意：Spiget API 有速率限制，生产环境中建议配合缓存使用。
 
-use std::sync::Arc;
-
 use async_trait::async_trait;
 use serde::Deserialize;
 
@@ -285,17 +283,20 @@ impl Fetcher for SpigetFetcher {
     /// # Parameters
     /// - `url`: 文件的直接下载链接。
     /// - `destination`: 保存路径。
+    /// - `on_conflict`: 目标路径冲突时的处理方式。
+    /// - `origin`: 发起方标识。
     ///
     /// # Returns
-    /// 下载任务的状态信息。
+    /// 任务编号和状态句柄。
     async fn download_resource(
         &self,
         url: &str,
         destination: &str,
-    ) -> Result<Arc<sealantern_infra::download::DownloadStatus>, MarketError> {
+        on_conflict: sealantern_contract::download::DownloadConflictPolicy,
+        origin: &str,
+    ) -> Result<sealantern_infra::download::CreatedTask, MarketError> {
         observability::market_download_started(url, "spiget");
-        let status = fetcher::download_file(url, destination).await?;
-        Ok(status)
+        fetcher::download_file(url, destination, on_conflict, origin).await
     }
 
     async fn get_random_resources(&self, count: u32) -> Result<Vec<MarketResource>, MarketError> {

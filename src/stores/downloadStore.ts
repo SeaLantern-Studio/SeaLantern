@@ -3,6 +3,7 @@ import { ref, computed } from "vue";
 import {
   describeDownloadError,
   downloadApi,
+  DownloadConflictError,
   type DownloadTaskInfo,
   type DownloadOptions,
 } from "@api/downloader";
@@ -157,6 +158,7 @@ export const useDownloadStore = defineStore("download", () => {
    * 启动下载任务，替代原来 useDownload().start
    * @param opts 下载参数
    * @param meta 展示元信息，文件名、保存路径、来源
+   * @throws DownloadConflictError 目标路径冲突时不建任务，抛给调用方处理
    */
   async function startTask(
     opts: DownloadOptions,
@@ -195,7 +197,12 @@ export const useDownloadStore = defineStore("download", () => {
       if (!currentTask.value) return;
       const id = created.id;
       Object.assign(currentTask.value, created);
-      // 启动阶段就结束的任务（如探测失败）已被后端移除，不再轮询。
+      // 冲突参数为 rename 时，后端可能换了文件名。
+      if (created.save_path) {
+        savePath.value = created.save_path;
+        filename.value = created.save_path.split(/[\\/]/).pop() || filename.value;
+      }
+      // 创建时就结束的任务（如磁盘上已有一致的文件）不再轮询。
       if (created.is_finished) {
         if (created.status === "Completed") currentTask.value.progress = 100;
         startAutoDismissTimer();
@@ -257,6 +264,11 @@ export const useDownloadStore = defineStore("download", () => {
         }
       }, POLL_INTERVAL_MS);
     } catch (err: any) {
+      if (err instanceof DownloadConflictError) {
+        // 没有建任务：撤掉占位，交给调用方决定怎么处理冲突。
+        if (session === activeSession) clearTask();
+        throw err;
+      }
       if (currentTask.value) {
         currentTask.value.status = { Error: err.toString() };
         currentTask.value.error_code = null;

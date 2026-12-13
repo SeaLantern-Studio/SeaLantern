@@ -190,6 +190,8 @@ pub enum SettingsServiceError {
     NotFound,
     /// 客户端提供的设置或导入内容不合法。
     InvalidInput,
+    /// 下载连接数设置不合法：须满足 单任务 ≤ 单服务器 ≤ 总连接数，且各项在取值范围内。
+    InvalidDownloadConnections,
     /// 底层配置加载、锁定或持久化失败。
     StorageFailed,
     /// 设置服务暂时不可用或尚未完成装配。
@@ -211,6 +213,10 @@ pub enum DownloadServiceError {
     TaskNotFound,
     /// 客户端提供的输入不合法（如空 URL）。
     InvalidInput,
+    /// 目标路径正被另一个进行中（或等待中）的下载任务占着。
+    PathInUse,
+    /// 磁盘上已有同名文件。
+    FileExists,
     /// 底层网络 / IO 操作失败。
     OperationFailed,
     /// 该能力尚未实现（占位）。
@@ -222,6 +228,7 @@ impl std::fmt::Display for SettingsServiceError {
         let message = match self {
             Self::NotFound => "settings not found",
             Self::InvalidInput => "invalid settings input",
+            Self::InvalidDownloadConnections => "invalid download connection limits",
             Self::StorageFailed => "settings storage failed",
             Self::Unavailable => "settings service unavailable",
             Self::OperationFailed => "settings operation failed",
@@ -236,6 +243,8 @@ impl std::fmt::Display for DownloadServiceError {
         let message = match self {
             Self::TaskNotFound => "download task not found",
             Self::InvalidInput => "invalid input",
+            Self::PathInUse => "another download is using this path",
+            Self::FileExists => "a file with this name already exists",
             Self::OperationFailed => "download operation failed",
             Self::Unsupported => "operation not supported",
         };

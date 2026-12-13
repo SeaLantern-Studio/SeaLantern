@@ -22,6 +22,8 @@ pub enum DownloadFailureKind {
     Network,
     /// 本地文件创建或写入失败。
     FileWrite,
+    /// 下载完的文件和预期的 sha256 不一致。
+    ChecksumMismatch,
     /// 下载被取消。
     Cancelled,
     /// 其他原因。

@@ -16,7 +16,6 @@ mod path;
 mod persist;
 mod read;
 
-pub(crate) use atomic::LOCKED_RETRY_DELAYS;
 pub use atomic::{
     StagedFile, is_locked_error, retry_if_locked, retry_if_locked_blocking, write_atomic,
     write_atomic_blocking,

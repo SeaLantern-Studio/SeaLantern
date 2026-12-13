@@ -3,6 +3,7 @@
 //! 提供下载任务的共享状态 `DownloadStatus`、进度快照 `DownloadSnapshot`
 //! 和统一的错误类型 `DownloadError`。
 
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -97,6 +98,13 @@ impl From<NetError> for DownloadError {
 
 /// 下载进度的实时快照，用于传递给前端。
 pub struct DownloadSnapshot {
+    /// 实际保存路径（冲突参数为“改名”时可能和请求的不同）。
+    pub save_path: PathBuf,
+    /// 发起方标识。
+    pub origin: String,
+    /// 是否已收到服务器的第一条响应；之前任务处于等待中（排队、等前一个任务
+    /// 收尾或正在发出第一条请求）。
+    pub started: bool,
     /// 已下载的字节数
     pub downloaded: u64,
     /// 文件总大小
@@ -134,6 +142,12 @@ pub struct DownloadSegment {
 /// 字段在 `download` 模块内可见（由分段层和传输层直接访问），
 /// 外部代码通过 `snapshot()` / `cancel()` 等公共方法交互。
 pub struct DownloadStatus {
+    /// 实际保存路径。
+    save_path: PathBuf,
+    /// 发起方标识。
+    origin: String,
+    /// 已收到服务器的第一条响应。
+    started: AtomicBool,
     /// 文件总大小；服务器上的文件中途变化、从头重下时会更新
     pub(super) total_size: AtomicU64,
     /// 已下载的字节数（原子计数器，线程安全）
@@ -153,15 +167,26 @@ pub struct DownloadStatus {
     pub(super) last_context: Mutex<Option<Arc<crate::download::chunk::DownloadContext>>>,
 }
 
+impl std::fmt::Debug for DownloadStatus {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DownloadStatus")
+            .field("save_path", &self.save_path)
+            .field("origin", &self.origin)
+            .field("downloaded", &self.downloaded.load(Ordering::Relaxed))
+            .field("total_size", &self.total_size.load(Ordering::Relaxed))
+            .field("cancelled", &self.cancelled())
+            .finish_non_exhaustive()
+    }
+}
+
 impl DownloadStatus {
-    /// 创建新的下载状态。
-    ///
-    /// # Parameters
-    ///
-    /// - `total_size`: 文件总大小
-    pub fn new(total_size: u64) -> Self {
+    /// 创建新的下载状态（大小未知，等待开始）。
+    pub(crate) fn new(save_path: PathBuf, origin: String) -> Self {
         Self {
-            total_size: AtomicU64::new(total_size),
+            save_path,
+            origin,
+            started: AtomicBool::new(false),
+            total_size: AtomicU64::new(0),
             downloaded: AtomicU64::new(0),
             completed: AtomicBool::new(false),
             error_message: RwLock::new(None),
@@ -173,14 +198,46 @@ impl DownloadStatus {
         }
     }
 
+    /// 测试用：指定文件大小、没有保存路径的状态。
+    #[cfg(test)]
+    pub(crate) fn for_test(total_size: u64) -> Self {
+        let status = Self::new(PathBuf::new(), "test".to_string());
+        status.total_size.store(total_size, Ordering::Relaxed);
+        status
+    }
+
+    /// 实际保存路径。
+    pub fn save_path(&self) -> &Path {
+        &self.save_path
+    }
+
+    /// 发起方标识。
+    pub fn origin(&self) -> &str {
+        &self.origin
+    }
+
+    /// 收到服务器的第一条响应，知道了文件大小（`None` 为未知）。
+    pub(super) fn mark_started(&self, total_size: Option<u64>) {
+        self.total_size
+            .store(total_size.unwrap_or(0), Ordering::Relaxed);
+        self.started.store(true, Ordering::Relaxed);
+    }
+
+    /// 磁盘上已有一致的文件，任务直接完成。
+    pub(super) fn complete_existing(&self, size: u64) {
+        self.mark_started(Some(size));
+        self.downloaded.store(size, Ordering::Relaxed);
+        self.mark_completed();
+    }
+
     /// 关联分段计划（替换之前的），之后的快照会带上已下载的区间。
     pub(super) fn attach_plan(&self, plan: Arc<Mutex<SegmentPlan>>) {
         *self.plan.lock().unwrap_or_else(|p| p.into_inner()) = Some(plan);
     }
 
-    /// 从头重下前清零进度，并换成新的文件大小。
-    pub(super) fn restart(&self, total_size: u64) {
-        self.total_size.store(total_size, Ordering::Relaxed);
+    /// 从头重下前清零进度和分段；新的文件大小由下一条响应给出。
+    pub(super) fn restart(&self) {
+        *self.plan.lock().unwrap_or_else(|p| p.into_inner()) = None;
         self.downloaded.store(0, Ordering::Relaxed);
     }
 
@@ -253,6 +310,9 @@ impl DownloadStatus {
         };
 
         DownloadSnapshot {
+            save_path: self.save_path.clone(),
+            origin: self.origin.clone(),
+            started: self.started.load(Ordering::Relaxed),
             downloaded,
             total_size,
             progress_percentage: if total_size > 0 {
@@ -283,7 +343,7 @@ mod tests {
 
     #[tokio::test]
     async fn snapshot_normal() {
-        let status = DownloadStatus::new(100);
+        let status = DownloadStatus::for_test(100);
         let snap = status.snapshot().await;
         assert!(!snap.is_finished);
         assert_eq!(snap.total_size, 100);
@@ -292,7 +352,7 @@ mod tests {
 
     #[tokio::test]
     async fn snapshot_completed() {
-        let status = DownloadStatus::new(100);
+        let status = DownloadStatus::for_test(100);
         status.mark_completed();
         let snap = status.snapshot().await;
         assert!(snap.is_finished);
@@ -301,7 +361,7 @@ mod tests {
 
     #[tokio::test]
     async fn snapshot_cancelled_reflects_finished() {
-        let status = DownloadStatus::new(100);
+        let status = DownloadStatus::for_test(100);
         status.cancel();
         let snap = status.snapshot().await;
         assert!(snap.is_finished);
@@ -310,7 +370,7 @@ mod tests {
 
     #[tokio::test]
     async fn snapshot_partial_download_then_cancel() {
-        let status = DownloadStatus::new(1000);
+        let status = DownloadStatus::for_test(1000);
         status.downloaded.store(300, Ordering::Relaxed);
         let snap_before = status.snapshot().await;
         assert!(!snap_before.is_finished);

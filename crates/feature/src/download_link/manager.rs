@@ -92,11 +92,13 @@ impl LinkManager {
                                 .and_then(|f| f.as_object())
                             {
                                 for (file_key_name, file_url_value) in file_mapping {
-                                    let download_entry = DownloadLink::new(
+                                    let url = file_url_value.as_str().unwrap_or_default();
+                                    let mut download_entry = DownloadLink::new(
                                         mc_version_str.clone(),
                                         file_key_name.clone(),
-                                        file_url_value.as_str().unwrap_or_default().to_string(),
+                                        url.to_string(),
                                     );
+                                    download_entry.sha256 = lfs_sha256(url);
                                     download_links_under_type.push(download_entry);
                                 }
                             }
@@ -149,5 +151,33 @@ impl LinkManager {
             .ok_or_else(|| {
                 LinkError::NotFound(format!("Version {} not found for type {}", version, type_name))
             })
+    }
+}
+
+/// 从镜像的 LFS 下载地址里取出文件的 sha256。
+///
+/// 核心镜像的地址形如 `…/-/lfs/<64 位十六进制>?name=…`，LFS 对象编号就是
+/// 文件内容的 sha256。不是这种地址时返回 `None`（下载时不校验）。
+fn lfs_sha256(url: &str) -> Option<String> {
+    let path = url.split(['?', '#']).next()?;
+    let (_, rest) = path.split_once("/-/lfs/")?;
+    let id = rest.split('/').next()?;
+    (id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit())).then(|| id.to_ascii_lowercase())
+}
+
+#[cfg(test)]
+mod lfs_tests {
+    use super::lfs_sha256;
+
+    #[test]
+    fn sha256_comes_from_the_lfs_object_id() {
+        let id = "7f717a1fe4e30ee53671540f09142808efced1ef19f5d68219afa458e048ebf5";
+        let url =
+            format!("https://cnb.cool/SeaLantern-studio/ServerCore-Mirror/-/lfs/{id}?name=a.jar");
+        assert_eq!(lfs_sha256(&url).as_deref(), Some(id));
+        let upper = format!("https://cnb.cool/x/-/lfs/{}", id.to_uppercase());
+        assert_eq!(lfs_sha256(&upper).as_deref(), Some(id), "统一成小写");
+        assert_eq!(lfs_sha256("https://example.com/server.jar"), None);
+        assert_eq!(lfs_sha256("https://cnb.cool/x/-/lfs/abc?name=a.jar"), None);
     }
 }

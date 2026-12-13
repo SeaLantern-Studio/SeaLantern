@@ -8,7 +8,7 @@ use axum::Json;
 use axum::extract::{Path, State};
 
 use sealantern_application::port::DownloadService;
-use sealantern_contract::download::{DownloadRequest, DownloadTaskInfo};
+use sealantern_contract::download::{DownloadConflictPolicy, DownloadRequest, DownloadTaskInfo};
 
 use super::super::error::HttpError;
 use super::super::state::AppState;
@@ -19,9 +19,16 @@ use super::super::state::AppState;
 pub struct CreateDownloadBody {
     url: String,
     save_path: String,
-    /// 同时使用的连接数上限；省略时由下载服务决定。
+    /// 这个任务的连接数上限；省略时用设置里的单任务连接数。
     #[serde(default)]
     thread_count: Option<usize>,
+    /// 目标路径冲突时的处理方式（必填）。
+    on_conflict: DownloadConflictPolicy,
+    /// 发起方标识（必填），如 `download_view.file`。
+    origin: String,
+    /// 文件的 sha256；省略时不校验。
+    #[serde(default)]
+    sha256: Option<String>,
 }
 
 /// `POST /api/downloads` — 创建下载任务，返回任务信息。
@@ -35,6 +42,9 @@ pub async fn create_download(
             url: body.url,
             save_path: body.save_path,
             thread_count: body.thread_count,
+            on_conflict: body.on_conflict,
+            origin: body.origin,
+            sha256: body.sha256,
         })
         .await
         .map_err(HttpError::from)?;

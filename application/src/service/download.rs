@@ -1,8 +1,9 @@
 //! 下载任务管理服务实现。
 //!
-//! 实现 [`crate::port::DownloadService`] 能力端口，显式持有
-//! `infra` 的 [`DownloadManager`]（而非被其全局单例反向绑定），管理
-//! 下载任务的创建、进度查询与取消。
+//! 实现 [`crate::port::DownloadService`] 能力端口，包着基础层的全局下载
+//! 管理器（[`DownloadManager::instance`]），管理下载任务的创建、进度查询与
+//! 取消。整个软件只有这一个下载管理器、一张任务表，其他功能（如 MC 资源
+//! 市场的下载）创建的任务也在里面。
 //!
 //! 错误分层：内部以应用层主错误 [`DownloadError`] 为源头，暴露
 //! [`DownloadService`] 时统一转为公共契约错误 [`DownloadServiceError`]。
@@ -12,48 +13,46 @@ use sealantern_contract::DownloadServiceError;
 use sealantern_contract::download::{
     DownloadFailureCode, DownloadRequest, DownloadSegment, DownloadTaskInfo, DownloadTaskStatus,
 };
-use sealantern_infra::download::{DownloadFailureKind, DownloadManager};
-use sealantern_infra::net::{ClientProvider, global_client_provider};
+use sealantern_infra::download::{DownloadFailureKind, DownloadManager, DownloadSpec};
+use sealantern_infra::net::ClientProvider;
 
 use crate::error::DownloadError;
 use crate::port::DownloadService;
 
-/// 下载线程数上限（防止资源滥用）。
-const MAX_DOWNLOAD_THREAD_COUNT: usize = 64;
-
-/// 调用方未指定线程数时使用的默认值。
-///
-/// 下载器会从一条连接开始按需增加，这里只是上限；取值偏保守，避免对限流
-/// 严格的镜像站一次发起过多连接。
-const DEFAULT_DOWNLOAD_THREAD_COUNT: usize = 8;
+/// 服务使用的下载管理器。
+enum Manager {
+    /// 全局下载管理器（软件里使用）。
+    Global,
+    /// 自己持有的管理器（测试注入）。
+    Owned(DownloadManager),
+}
 
 /// 基于 `infra` 下载能力的下载任务管理服务实现。
 pub struct CoreDownloadService {
-    /// 下载任务管理器（显式持有，非全局单例）。
-    manager: DownloadManager,
+    manager: Manager,
 }
 
 impl CoreDownloadService {
-    /// 以全局网络客户端构造下载服务。
-    ///
-    /// 下载管理器内部持有全局客户端 provider，每次创建下载任务时
-    /// 获取当前全局客户端，与代理设置保持一致。
+    /// 包着全局下载管理器构造下载服务。
     pub fn new() -> Self {
-        Self {
-            manager: DownloadManager::with_provider(global_client_provider()),
-        }
+        Self { manager: Manager::Global }
     }
 
-    /// 从客户端获取器构造下载服务（便于测试注入假 provider）。
+    /// 用自己的下载管理器（从客户端获取器构造）构造下载服务，供测试注入。
     pub fn with_provider(client_provider: ClientProvider) -> Self {
-        Self {
-            manager: DownloadManager::with_provider(client_provider),
-        }
+        Self::with_manager(DownloadManager::with_provider(client_provider))
     }
 
-    /// 从既有管理器构造下载服务（便于测试注入）。
+    /// 用传入的下载管理器构造下载服务，供测试注入。
     pub fn with_manager(manager: DownloadManager) -> Self {
-        Self { manager }
+        Self { manager: Manager::Owned(manager) }
+    }
+
+    fn manager(&self) -> &DownloadManager {
+        match &self.manager {
+            Manager::Global => DownloadManager::instance(),
+            Manager::Owned(manager) => manager,
+        }
     }
 }
 
@@ -66,28 +65,28 @@ impl Default for CoreDownloadService {
 #[async_trait]
 impl DownloadService for CoreDownloadService {
     async fn create(&self, request: DownloadRequest) -> Result<String, DownloadServiceError> {
-        if request.url.trim().is_empty() || request.save_path.trim().is_empty() {
+        if request.save_path.trim().is_empty() {
             return Err(DownloadError::InvalidInput.into());
         }
-        // 校验线程数范围，避免 0 或超大值传播到 infra 层（资源滥用/意外错误）。
-        let thread_count = request
-            .thread_count
-            .unwrap_or(DEFAULT_DOWNLOAD_THREAD_COUNT);
-        if thread_count == 0 || thread_count > MAX_DOWNLOAD_THREAD_COUNT {
-            return Err(DownloadError::InvalidInput.into());
-        }
-
-        let (id, _) = self
-            .manager
-            .create_with_handle(&request.url, &request.save_path, thread_count)
+        // 其余参数（地址、连接数、发起方标识、sha256）由下载管理器检查。
+        let task = self
+            .manager()
+            .create(DownloadSpec {
+                url: request.url,
+                save_path: request.save_path.into(),
+                connections: request.thread_count,
+                on_conflict: request.on_conflict,
+                origin: request.origin,
+                sha256: request.sha256,
+            })
             .await
             .map_err(DownloadError::from)?;
-        Ok(id.to_string())
+        Ok(task.id.to_string())
     }
 
     async fn poll(&self, id: &str) -> Result<Option<DownloadTaskInfo>, DownloadServiceError> {
         let task_id = parse_task_id(id)?;
-        let Some(snapshot) = self.manager.get_progress(task_id).await else {
+        let Some(snapshot) = self.manager().get_progress(task_id).await else {
             return Ok(None);
         };
 
@@ -98,6 +97,8 @@ impl DownloadService for CoreDownloadService {
             progress: snapshot.progress_percentage,
             status: to_frontend_status(&snapshot),
             is_finished: snapshot.is_finished,
+            save_path: snapshot.save_path.to_string_lossy().into_owned(),
+            origin: snapshot.origin.clone(),
             error_code: snapshot
                 .failure
                 .map(|failure| to_failure_code(failure.kind)),
@@ -117,7 +118,7 @@ impl DownloadService for CoreDownloadService {
 
     async fn cancel(&self, id: &str) -> Result<(), DownloadServiceError> {
         let task_id = parse_task_id(id)?;
-        self.manager.cancel(task_id).await;
+        self.manager().cancel(task_id).await;
         Ok(())
     }
 }
@@ -138,6 +139,7 @@ fn to_failure_code(kind: DownloadFailureKind) -> DownloadFailureCode {
         DownloadFailureKind::FileChanged => DownloadFailureCode::FileChanged,
         DownloadFailureKind::Network => DownloadFailureCode::Network,
         DownloadFailureKind::FileWrite => DownloadFailureCode::FileWrite,
+        DownloadFailureKind::ChecksumMismatch => DownloadFailureCode::ChecksumMismatch,
         DownloadFailureKind::Cancelled => DownloadFailureCode::Cancelled,
         DownloadFailureKind::Other => DownloadFailureCode::Other,
     }
@@ -151,7 +153,7 @@ fn to_frontend_status(
         DownloadTaskStatus::Error(error.clone())
     } else if snapshot.is_finished {
         DownloadTaskStatus::Completed
-    } else if snapshot.downloaded > 0 {
+    } else if snapshot.started {
         DownloadTaskStatus::Downloading
     } else {
         DownloadTaskStatus::Pending
@@ -160,63 +162,78 @@ fn to_frontend_status(
 
 #[cfg(test)]
 mod tests {
+    use sealantern_contract::download::DownloadConflictPolicy;
+
     use crate::port::DownloadService;
 
     use super::*;
 
-    #[tokio::test]
-    async fn provider_failure_propagates_without_network() {
-        // 假 provider：每次创建任务前被调用并返回失败，验证不会发出网络请求。
-        let service = CoreDownloadService::with_provider(Box::new(|| {
-            Err(sealantern_infra::net::NetError::Config("模拟获取客户端失败".into()))
-        }));
-        let request = DownloadRequest {
-            url: "https://example.com/file.zip".to_owned(),
-            save_path: "C:\\temp\\file.zip".to_owned(),
-            thread_count: Some(8),
-        };
+    fn request(
+        dir: &tempfile::TempDir,
+        url: String,
+        thread_count: Option<usize>,
+    ) -> DownloadRequest {
+        DownloadRequest {
+            url,
+            save_path: dir.path().join("file.zip").to_string_lossy().into_owned(),
+            thread_count,
+            on_conflict: DownloadConflictPolicy::Ask,
+            origin: "download_view.file".to_owned(),
+            sha256: None,
+        }
+    }
 
-        let error = service
-            .create(request)
-            .await
-            .expect_err("provider failure must fail");
-        assert_eq!(error, DownloadServiceError::OperationFailed);
+    async fn wait_finished(service: &CoreDownloadService, id: &str) -> DownloadTaskInfo {
+        loop {
+            let info = service.poll(id).await.unwrap().expect("task exists");
+            if info.is_finished {
+                return info;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
     }
 
     #[tokio::test]
-    async fn omitted_thread_count_uses_backend_default() {
-        // 未指定线程数应通过校验（走到获取客户端这一步才失败），而不是被当作无效输入。
+    async fn provider_failure_becomes_a_failed_task_without_network() {
+        // 假 provider：任务开始时被调用并返回失败，不会发出网络请求；创建本身
+        // 只检查参数和路径冲突，其余失败都表现为任务失败。
+        let dir = tempfile::tempdir().unwrap();
         let service = CoreDownloadService::with_provider(Box::new(|| {
             Err(sealantern_infra::net::NetError::Config("模拟获取客户端失败".into()))
         }));
-        let request = DownloadRequest {
-            url: "https://example.com/file.zip".to_owned(),
-            save_path: "C:\\temp\\file.zip".to_owned(),
-            thread_count: None,
-        };
-
-        let error = service
-            .create(request)
+        let id = service
+            .create(request(&dir, "https://example.com/file.zip".to_owned(), None))
             .await
-            .expect_err("provider failure must fail");
-        assert_eq!(error, DownloadServiceError::OperationFailed);
+            .expect("task is created");
+        let info = wait_finished(&service, &id).await;
+        assert!(matches!(info.status, DownloadTaskStatus::Error(_)), "{:?}", info.status);
+        assert_eq!(info.origin, "download_view.file");
+        assert!(info.save_path.ends_with("file.zip"), "{}", info.save_path);
     }
 
     #[tokio::test]
     async fn zero_thread_count_is_invalid() {
+        let dir = tempfile::tempdir().unwrap();
         let service =
             CoreDownloadService::with_provider(Box::new(|| panic!("无效输入不应获取客户端")));
-        let request = DownloadRequest {
-            url: "https://example.com/file.zip".to_owned(),
-            save_path: "C:\\temp\\file.zip".to_owned(),
-            thread_count: Some(0),
-        };
-
         let error = service
-            .create(request)
+            .create(request(&dir, "https://example.com/file.zip".to_owned(), Some(0)))
             .await
             .expect_err("zero threads must fail");
         assert_eq!(error, DownloadServiceError::InvalidInput);
+    }
+
+    #[tokio::test]
+    async fn existing_file_is_reported_as_a_conflict() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("file.zip"), b"old").unwrap();
+        let service = CoreDownloadService::with_provider(Box::new(|| panic!("冲突时不应开始下载")));
+        let error = service
+            .create(request(&dir, "https://example.com/file.zip".to_owned(), None))
+            .await
+            .expect_err("asking must report the conflict");
+        assert_eq!(error, DownloadServiceError::FileExists);
+        assert_eq!(serde_json::to_string(&error).unwrap(), "\"file_exists\"");
     }
 
     /// 对每个请求都返回 404 的本地 HTTP 服务器，返回其地址。
@@ -244,24 +261,11 @@ mod tests {
         let service = CoreDownloadService::with_provider(Box::new(|| {
             sealantern_infra::net::NetClient::from_settings()
         }));
-        let request = DownloadRequest {
-            url: format!("http://{addr}/missing.jar"),
-            save_path: dir
-                .path()
-                .join("missing.jar")
-                .to_string_lossy()
-                .into_owned(),
-            thread_count: None,
-        };
-
-        let id = service.create(request).await.expect("task is created");
-        let info = loop {
-            let info = service.poll(&id).await.unwrap().expect("task exists");
-            if info.is_finished {
-                break info;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        };
+        let id = service
+            .create(request(&dir, format!("http://{addr}/missing.jar"), None))
+            .await
+            .expect("task is created");
+        let info = wait_finished(&service, &id).await;
 
         assert!(matches!(info.status, DownloadTaskStatus::Error(_)), "{:?}", info.status);
         assert_eq!(info.error_code, Some(DownloadFailureCode::NotFound));
@@ -270,5 +274,9 @@ mod tests {
         assert!(json.contains(r#""error_code":"not_found""#), "{json}");
         assert!(json.contains(r#""http_status":404"#), "{json}");
         assert!(json.contains(r#""segments":[]"#), "没有开始分段下载时不应有区间: {json}");
+        assert!(
+            std::fs::read_dir(dir.path()).unwrap().next().is_none(),
+            "第一条请求就失败时不应建任何文件"
+        );
     }
 }

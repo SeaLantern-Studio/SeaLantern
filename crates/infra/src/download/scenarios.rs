@@ -1,4 +1,4 @@
-//! 分段下载的端到端场景测试：对着本地测试服务器下载，校验文件内容和最终状态。
+//! 下载的端到端场景测试：对着本地测试服务器下载，校验文件内容和最终状态。
 //!
 //! 每个测试都要起本地 HTTP 服务器并等真实的网络往返，默认跳过（不进 CI）。
 //! 改了下载代码后手动运行：
@@ -7,13 +7,16 @@
 //! cargo test -p sealantern-infra download::scenarios -- --ignored
 //! ```
 
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
+use sealantern_contract::download::{DownloadConflictPolicy, DownloadConnectionLimits};
+
 use crate::download::chunk::{DownloadContext, SegmentConfig};
 use crate::download::failure::{DownloadFailure, DownloadFailureKind};
-use crate::download::multi::Downloader;
+use crate::download::manager::{DownloadManager, DownloadSpec};
 use crate::download::status::{DownloadSnapshot, DownloadStatus};
 use crate::download::test_server::{ServerConfig, TestServer};
 use crate::net::{ClientConfig, NetClient, TimeoutPolicy};
@@ -53,27 +56,56 @@ fn payload_seeded(len: usize, seed: u32) -> Vec<u8> {
         .collect()
 }
 
-struct TempFile(std::path::PathBuf);
+/// 每个测试一个空目录，目标文件放在里面；结束时整个删掉。
+struct TempFile {
+    dir: PathBuf,
+    path: PathBuf,
+}
 
 impl TempFile {
     fn new() -> Self {
-        Self(std::env::temp_dir().join(format!("sl-download-test-{}.bin", uuid::Uuid::new_v4())))
+        let dir = std::env::temp_dir().join(format!("sl-download-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("server.jar");
+        Self { dir, path }
     }
 
-    fn path(&self) -> &str {
-        self.0.to_str().unwrap()
+    fn path(&self) -> &Path {
+        &self.path
     }
 
-    /// 下载过程中写入的临时文件。
-    fn part(&self) -> std::path::PathBuf {
-        std::path::PathBuf::from(format!("{}.part", self.path()))
+    /// 目录里剩下的下载临时文件。
+    fn parts(&self) -> Vec<PathBuf> {
+        std::fs::read_dir(&self.dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| {
+                let name = path.file_name().unwrap().to_string_lossy();
+                name.starts_with("server.jar.") && name.ends_with(".part")
+            })
+            .collect()
     }
 }
 
 impl Drop for TempFile {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
-        let _ = std::fs::remove_file(self.part());
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn manager_with(config: SegmentConfig, client_config: ClientConfig) -> DownloadManager {
+    let client = NetClient::from_config(&client_config).unwrap();
+    DownloadManager::with_config(Box::new(move || Ok(client.clone())), config)
+}
+
+fn spec(server: &TestServer, threads: usize, file: &TempFile) -> DownloadSpec {
+    DownloadSpec {
+        url: server.url.clone(),
+        save_path: file.path().to_path_buf(),
+        connections: Some(threads),
+        on_conflict: DownloadConflictPolicy::Overwrite,
+        origin: "test".into(),
+        sha256: None,
     }
 }
 
@@ -84,23 +116,15 @@ async fn start_download(
     config: SegmentConfig,
     file: &TempFile,
 ) -> Arc<DownloadStatus> {
-    start_download_with(server, threads, config, file, ClientConfig::default()).await
+    start_spec(manager_with(config, ClientConfig::default()), spec(server, threads, file)).await
 }
 
-/// 用指定的客户端配置启动下载。
-async fn start_download_with(
-    server: &TestServer,
-    threads: usize,
-    config: SegmentConfig,
-    file: &TempFile,
-    client_config: ClientConfig,
-) -> Arc<DownloadStatus> {
-    let client = NetClient::from_config(&client_config).unwrap();
-    let downloader = Downloader::with_config(Box::new(move || Ok(client.clone())), config);
-    downloader
-        .download(&server.url, file.path(), threads)
+async fn start_spec(manager: DownloadManager, spec: DownloadSpec) -> Arc<DownloadStatus> {
+    manager
+        .create(spec)
         .await
         .expect("download should start")
+        .status
 }
 
 /// 最近一轮分段下载的上下文（文件大小未知时没有）。
@@ -108,14 +132,13 @@ fn last_context(status: &DownloadStatus) -> Option<Arc<DownloadContext>> {
     status.last_context.lock().unwrap().clone()
 }
 
-/// 等到没下完的文件被删除（删除在任务结束后的收尾里进行）。
+/// 等到没下完的临时文件被删除（删除在任务结束后的收尾里进行）。
 async fn wait_removed(file: &TempFile) {
     let deadline = Instant::now() + Duration::from_secs(5);
-    while file.part().exists() {
+    while !file.parts().is_empty() {
         assert!(Instant::now() < deadline, "没下完的临时文件应被删除");
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    assert!(!file.0.exists(), "没下完时不应出现目标文件");
 }
 
 async fn wait_finished(status: &DownloadStatus, limit: Duration) -> DownloadSnapshot {
@@ -145,9 +168,30 @@ fn assert_segments_cover_file(snap: &DownloadSnapshot) {
     );
 }
 
-/// 下载完成并校验：没有错误、进度恰好等于总大小、内容一致、连接数不超过上限。
-///
-/// 返回客户端同时存活连接数的峰值。
+/// 检查一个完成的分段下载：没有错误、进度恰好等于总大小、内容一致、
+/// 没留下临时文件、连接数不超过上限。返回客户端同时存活连接数的峰值。
+async fn assert_downloaded(
+    status: &DownloadStatus,
+    file: &TempFile,
+    threads: usize,
+    expected: &[u8],
+) -> usize {
+    let snap = wait_finished(status, Duration::from_secs(30)).await;
+    assert_eq!(snap.error, None, "下载不应失败");
+    assert_eq!(snap.downloaded, snap.total_size, "进度应恰好等于总大小");
+    assert_segments_cover_file(&snap);
+    let written = std::fs::read(file.path()).unwrap();
+    assert!(written == expected, "文件内容与源不一致");
+    assert!(file.parts().is_empty(), "完成后临时文件应已改名");
+    let peak = last_context(status)
+        .expect("应走分段下载")
+        .peak_connections
+        .load(Ordering::SeqCst);
+    assert!(peak <= threads, "客户端同时连接数 {peak} 超过上限 {threads}");
+    peak
+}
+
+/// 下载完成并校验，返回客户端同时存活连接数的峰值。
 async fn download_ok(server: &TestServer, threads: usize, config: SegmentConfig) -> usize {
     download_ok_with(server, threads, config, &server.data).await
 }
@@ -161,19 +205,7 @@ async fn download_ok_with(
 ) -> usize {
     let file = TempFile::new();
     let status = start_download(server, threads, config, &file).await;
-    let snap = wait_finished(&status, Duration::from_secs(30)).await;
-    assert_eq!(snap.error, None, "下载不应失败");
-    assert_eq!(snap.downloaded, snap.total_size, "进度应恰好等于总大小");
-    assert_segments_cover_file(&snap);
-    let written = std::fs::read(&file.0).unwrap();
-    assert!(written == expected, "文件内容与源不一致");
-    assert!(!file.part().exists(), "完成后临时文件应已改名");
-    let peak = last_context(&status)
-        .expect("应走分段下载")
-        .peak_connections
-        .load(Ordering::SeqCst);
-    assert!(peak <= threads, "客户端同时连接数 {peak} 超过上限 {threads}");
-    peak
+    assert_downloaded(&status, &file, threads, expected).await
 }
 
 /// 下载失败，返回诊断文本和结构化原因。
@@ -186,6 +218,7 @@ async fn download_err(
     let status = start_download(server, threads, config, &file).await;
     let snap = wait_finished(&status, Duration::from_secs(30)).await;
     wait_removed(&file).await;
+    assert!(!file.path().exists(), "没下完时不应出现目标文件");
     (snap.error.expect("下载应失败"), snap.failure.expect("失败应带结构化原因"))
 }
 
@@ -242,11 +275,37 @@ async fn snapshot_reports_separate_segments_while_downloading() {
 
 #[tokio::test]
 #[ignore = "起本地 HTTP 服务器；手动运行：cargo test -p sealantern-infra download::scenarios -- --ignored"]
-async fn small_file_uses_a_single_connection() {
+async fn small_file_uses_a_single_request() {
     let server = TestServer::start(payload(100 * KIB), ServerConfig::default()).await;
     let peak = download_ok(&server, 8, test_config()).await;
     assert_eq!(peak, 1);
-    assert_eq!(server.requests(), 2, "探测 + 一条连接");
+    assert_eq!(server.requests(), 1, "第一条请求就是下载本身，没有单独的探测");
+}
+
+#[tokio::test]
+#[ignore = "起本地 HTTP 服务器；手动运行：cargo test -p sealantern-infra download::scenarios -- --ignored"]
+async fn task_is_waiting_until_the_first_response_arrives() {
+    let server = TestServer::start(
+        payload(256 * KIB),
+        ServerConfig {
+            throttle_first: 2,
+            retry_after: Some(1),
+            ..Default::default()
+        },
+    )
+    .await;
+    let file = TempFile::new();
+    let status = start_download(&server, 4, test_config(), &file).await;
+    let snap = status.snapshot().await;
+    assert!(!snap.started && !snap.is_finished, "创建后立刻返回，任务在等待中");
+    assert!(file.parts().is_empty(), "收到第一条响应前不建临时文件");
+    let started = Instant::now();
+    let snap = wait_finished(&status, Duration::from_secs(10)).await;
+    assert_eq!(snap.error, None);
+    assert!(
+        started.elapsed() >= Duration::from_millis(1900),
+        "第一条请求被限流也按 Retry-After 等"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -269,7 +328,7 @@ async fn concurrency_limit_rejections_are_absorbed() {
 
 #[tokio::test]
 #[ignore = "起本地 HTTP 服务器；手动运行：cargo test -p sealantern-infra download::scenarios -- --ignored"]
-async fn throttled_first_connection_is_retried() {
+async fn throttled_first_request_is_retried() {
     let server = TestServer::start(
         payload(512 * KIB),
         ServerConfig {
@@ -280,6 +339,7 @@ async fn throttled_first_connection_is_retried() {
     )
     .await;
     download_ok(&server, 8, test_config()).await;
+    assert!(server.requests() >= 4, "三次限流后第四次成功");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -304,14 +364,43 @@ async fn stalled_connections_are_abandoned_and_resumed() {
     let server = TestServer::start(
         payload(2 * MIB),
         ServerConfig {
+            stall_first: 1,
             stall_rate: 0.3,
             seed: 11,
+            chunk_delay: Duration::from_millis(1),
             ..Default::default()
         },
     )
     .await;
     download_ok(&server, 4, test_config()).await;
     assert!(server.stats.faults.load(Ordering::SeqCst) > 0, "应注入过卡住");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "起本地 HTTP 服务器；手动运行：cargo test -p sealantern-infra download::scenarios -- --ignored"]
+async fn partial_ranges_are_continued_without_waiting() {
+    // 服务器每次只返回 128 KiB：读满算正常结束，马上请求剩下的，不退避、不算失败。
+    // 第一条请求拿到完整文件；后开的连接每次只拿到一部分。
+    let server = TestServer::start(
+        payload(2 * MIB),
+        ServerConfig {
+            max_range_len: Some(128 * KIB),
+            chunk_delay: Duration::from_millis(4),
+            ..Default::default()
+        },
+    )
+    .await;
+    let mut config = test_config();
+    config.retry_base_delay = Duration::from_secs(5);
+    config.retry_max_delay = Duration::from_secs(5);
+    config.max_attempts = 1;
+    let started = Instant::now();
+    download_ok(&server, 4, config).await;
+    assert!(started.elapsed() < Duration::from_secs(4), "部分区间不应触发退避");
+    assert!(
+        server.stats.partial_responses.load(Ordering::SeqCst) > 0,
+        "应出现过只返回一部分的响应"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -329,6 +418,25 @@ async fn range_ignored_at_offsets_falls_back_to_one_connection() {
     download_ok(&server, 8, test_config()).await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "起本地 HTTP 服务器；手动运行：cargo test -p sealantern-infra download::scenarios -- --ignored"]
+async fn unstated_range_support_is_tried_then_dropped() {
+    // 服务器没写是否支持分段，其实不支持：试开第二条连接被拒后退回单连接。
+    let server = TestServer::start(
+        payload(2 * MIB),
+        ServerConfig {
+            supports_range: false,
+            advertise_ranges: false,
+            chunk_delay: Duration::from_millis(1),
+            ..Default::default()
+        },
+    )
+    .await;
+    let peak = download_ok(&server, 8, test_config()).await;
+    assert!(server.requests() >= 2, "应试过第二条连接");
+    assert!(peak <= 2);
+}
+
 #[tokio::test]
 #[ignore = "起本地 HTTP 服务器；手动运行：cargo test -p sealantern-infra download::scenarios -- --ignored"]
 async fn server_without_range_restarts_from_scratch() {
@@ -341,33 +449,59 @@ async fn server_without_range_restarts_from_scratch() {
         },
     )
     .await;
-    // download_ok 同时校验了进度没有因重下而重复累计。
-    download_ok(&server, 8, test_config()).await;
+    // assert_downloaded 同时校验了进度没有因重下而重复累计。
+    let peak = download_ok(&server, 8, test_config()).await;
+    assert_eq!(peak, 1, "写明不支持分段时只用一条连接");
+    assert_eq!(server.requests(), 3, "两次中断，每次从头重下");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "起本地 HTTP 服务器；手动运行：cargo test -p sealantern-infra download::scenarios -- --ignored"]
+async fn without_validators_or_hash_only_one_connection_is_used() {
+    // 没有 ETag、任务也没带哈希：无法确认各次请求是同一份文件，只用一条连接，
+    // 断线从头重下。
+    let server = TestServer::start(
+        payload(2 * MIB),
+        ServerConfig {
+            validators: false,
+            disconnect_first: 1,
+            chunk_delay: Duration::from_millis(1),
+            ..Default::default()
+        },
+    )
+    .await;
+    let peak = download_ok(&server, 8, test_config()).await;
+    assert_eq!(peak, 1);
+    assert_eq!(server.requests(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "起本地 HTTP 服务器；手动运行：cargo test -p sealantern-infra download::scenarios -- --ignored"]
+async fn a_hash_allows_multiple_connections_without_validators() {
+    let data = payload(4 * MIB);
+    let server = TestServer::start(
+        data.clone(),
+        ServerConfig {
+            validators: false,
+            chunk_delay: Duration::from_millis(1),
+            ..Default::default()
+        },
+    )
+    .await;
+    let file = TempFile::new();
+    let mut spec = spec(&server, 8, &file);
+    spec.sha256 = Some(crate::fs::sha256_hex(&data));
+    let status = start_spec(manager_with(test_config(), ClientConfig::default()), spec).await;
+    let peak = assert_downloaded(&status, &file, 8, &data).await;
+    assert!(peak > 1, "有哈希兜底时照常多连接");
 }
 
 #[tokio::test]
 #[ignore = "起本地 HTTP 服务器；手动运行：cargo test -p sealantern-infra download::scenarios -- --ignored"]
 async fn permanent_error_fails_without_retrying() {
+    // 第一条请求就失败时也返回任务，宿主从同一处拿到结构化原因。
     let server = TestServer::start(
         payload(512 * KIB),
-        ServerConfig {
-            status_after_probe: Some(404),
-            ..Default::default()
-        },
-    )
-    .await;
-    let (error, failure) = download_err(&server, 8, test_config()).await;
-    assert!(error.contains("404"), "错误信息应包含真实状态码: {error}");
-    assert_eq!(failure, DownloadFailure::from_http_status(404));
-    assert_eq!(server.requests(), 2, "404 不应重试");
-}
-
-#[tokio::test]
-#[ignore = "起本地 HTTP 服务器；手动运行：cargo test -p sealantern-infra download::scenarios -- --ignored"]
-async fn probe_failure_becomes_a_failed_task() {
-    // 探测阶段就失败时也返回任务，宿主从同一处拿到结构化原因。
-    let server = TestServer::start(
-        payload(KIB),
         ServerConfig {
             status_always: Some(404),
             ..Default::default()
@@ -375,9 +509,9 @@ async fn probe_failure_becomes_a_failed_task() {
     )
     .await;
     let (error, failure) = download_err(&server, 8, test_config()).await;
-    assert!(error.contains("404"), "{error}");
-    assert_eq!(failure.kind, DownloadFailureKind::NotFound);
-    assert_eq!(failure.http_status, Some(404));
+    assert!(error.contains("404"), "错误信息应包含真实状态码: {error}");
+    assert_eq!(failure, DownloadFailure::from_http_status(404));
+    assert_eq!(server.requests(), 1, "404 不应重试");
 }
 
 #[tokio::test]
@@ -403,20 +537,26 @@ async fn cancel_stops_the_download() {
     let server = TestServer::start(
         payload(4 * MIB),
         ServerConfig {
-            chunk_delay: Duration::from_millis(5),
+            chunk_delay: Duration::from_millis(20),
             ..Default::default()
         },
     )
     .await;
     let file = TempFile::new();
     let status = start_download(&server, 4, test_config(), &file).await;
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    // 等开始传输、下了一些之后再取消。
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while status.snapshot().await.downloaded == 0 {
+        assert!(Instant::now() < deadline, "下载没有开始");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
     status.cancel();
     let snap = wait_finished(&status, Duration::from_secs(5)).await;
     assert_eq!(snap.error.as_deref(), Some("download cancelled"));
     assert_eq!(snap.failure.map(|f| f.kind), Some(DownloadFailureKind::Cancelled));
     assert!(snap.downloaded < snap.total_size);
     wait_removed(&file).await;
+    assert!(!file.path().exists());
 }
 
 #[tokio::test]
@@ -453,55 +593,105 @@ async fn unknown_size_download_restarts_after_interruptions() {
     assert_eq!(snap.error, None, "下载不应失败");
     assert_eq!(snap.total_size, 0, "大小未知");
     assert_eq!(snap.downloaded, server.data.len() as u64, "重下时进度应清零重算");
-    assert!(std::fs::read(&file.0).unwrap() == *server.data, "文件内容与源不一致");
+    assert!(std::fs::read(file.path()).unwrap() == *server.data, "文件内容与源不一致");
     assert!(last_context(&status).is_none(), "不应走分段下载");
-    assert_eq!(server.requests(), 4, "探测 + 两次中断 + 一次完整下载");
+    assert_eq!(server.requests(), 3, "两次中断 + 一次完整下载");
+    assert!(file.parts().is_empty());
+}
+
+#[tokio::test]
+#[ignore = "起本地 HTTP 服务器；手动运行：cargo test -p sealantern-infra download::scenarios -- --ignored"]
+async fn empty_file_is_downloaded() {
+    let server = TestServer::start(Vec::new(), ServerConfig::default()).await;
+    let file = TempFile::new();
+    let status = start_download(&server, 8, test_config(), &file).await;
+    let snap = wait_finished(&status, Duration::from_secs(10)).await;
+    assert_eq!(snap.error, None, "长度为 0 的文件应直接完成");
+    assert_eq!(std::fs::read(file.path()).unwrap(), b"");
+    assert_eq!(server.requests(), 1);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "起本地 HTTP 服务器；手动运行：cargo test -p sealantern-infra download::scenarios -- --ignored"]
-async fn changed_file_size_restarts_with_one_connection() {
-    // 下载开始后服务器换成一份更大的文件：大小对不上，应整份重下新文件。
-    let replacement = Arc::new(payload_seeded(3 * MIB, 99));
+async fn another_version_on_a_new_connection_is_taken_over() {
+    // 第一条请求之后的请求都落到版本不同（大小相同）的节点：新连接收到 412，
+    // 区间并回第一条连接，由它把这一轮原有的版本读完，不从头重下。
+    let other = Arc::new(payload_seeded(2 * MIB, 99));
     let server = TestServer::start(
         payload(2 * MIB),
         ServerConfig {
-            switch_to: Some((2, Arc::clone(&replacement))),
+            switch_to: Some((0, other)),
+            chunk_delay: Duration::from_millis(1),
+            ..Default::default()
+        },
+    )
+    .await;
+    // 第一条连接不能因为机器忙被当成卡住而重连（重连会拿到另一个版本）。
+    let mut config = test_config();
+    config.stall_timeout = Duration::from_secs(10);
+    download_ok(&server, 8, config).await;
+    assert_eq!(
+        server.stats.precondition_failed.load(Ordering::SeqCst),
+        1,
+        "收到 412 后不再加连接"
+    );
+    assert_eq!(server.requests(), 2, "第一条请求 + 一条被拒的新连接，没有从头重下");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "起本地 HTTP 服务器；手动运行：cargo test -p sealantern-infra download::scenarios -- --ignored"]
+async fn changed_file_restarts_when_no_connection_can_take_over() {
+    // 第一条连接中途断开，续传时服务器上已经换成另一份（更大的）文件：没有
+    // 连接能接着读原来的版本，从头重下新文件；重下按正常规则用多条连接。
+    let replacement = Arc::new(payload_seeded(4 * MIB, 99));
+    let server = TestServer::start(
+        payload(2 * MIB),
+        ServerConfig {
+            switch_to: Some((0, Arc::clone(&replacement))),
+            disconnect_first: 1,
             chunk_delay: Duration::from_millis(1),
             ..Default::default()
         },
     )
     .await;
     let peak = download_ok_with(&server, 8, test_config(), &replacement).await;
-    assert_eq!(peak, 1, "重下只用一条连接");
+    assert!(server.stats.precondition_failed.load(Ordering::SeqCst) > 0, "应收到过 412");
+    assert!(peak > 1, "重下时按正常规则可以多连接，峰值 {peak}");
 }
 
 #[tokio::test]
 #[ignore = "起本地 HTTP 服务器；手动运行：cargo test -p sealantern-infra download::scenarios -- --ignored"]
 async fn changed_content_found_while_skipping_ahead_restarts() {
-    // 大小不变、内容变了：只有跳过开头时能逐字节比对出来。
-    let replacement = Arc::new(payload_seeded(MIB, 99));
+    // 服务器不给 ETag，任务带哈希；续传时服务器忽略范围返回了另一份内容，
+    // 跳过开头时逐字节比对发现不一致，从头重下。
+    let replacement = payload_seeded(MIB, 99);
     let server = TestServer::start(
         payload(MIB),
         ServerConfig {
+            validators: false,
             ignore_range_offsets: true,
             disconnect_first: 1,
-            switch_to: Some((2, Arc::clone(&replacement))),
+            switch_to: Some((0, Arc::new(replacement.clone()))),
             ..Default::default()
         },
     )
     .await;
-    download_ok_with(&server, 1, test_config(), &replacement).await;
+    let file = TempFile::new();
+    let mut spec = spec(&server, 1, &file);
+    spec.sha256 = Some(crate::fs::sha256_hex(&replacement));
+    let status = start_spec(manager_with(test_config(), ClientConfig::default()), spec).await;
+    assert_downloaded(&status, &file, 1, &replacement).await;
 }
 
 #[tokio::test]
 #[ignore = "起本地 HTTP 服务器；手动运行：cargo test -p sealantern-infra download::scenarios -- --ignored"]
 async fn file_that_keeps_changing_fails_after_the_restart_limit() {
-    // 每次探测看到的都和下载时不是同一份：首轮加重下 2 次都对不上，报告文件已变化。
+    // 每次请求落到版本不同的节点：每轮续传都收到 412，首轮加重下 2 次后报告文件已变化。
     let server = TestServer::start(
         payload(MIB),
         ServerConfig {
-            probe_sees: Some(Arc::new(payload(MIB + KIB))),
+            alternate: Some(Arc::new(payload_seeded(MIB, 99))),
+            cut_full_responses: true,
             ..Default::default()
         },
     )
@@ -509,7 +699,7 @@ async fn file_that_keeps_changing_fails_after_the_restart_limit() {
     let (error, failure) = download_err(&server, 1, test_config()).await;
     assert!(error.contains("changed"), "{error}");
     assert_eq!(failure.kind, DownloadFailureKind::FileChanged);
-    assert_eq!(server.requests(), 6, "3 轮，每轮探测 + 一次下载");
+    assert_eq!(server.requests(), 6, "3 轮，每轮第一条请求 + 一次续传");
 }
 
 #[tokio::test]
@@ -534,11 +724,12 @@ async fn slow_transfer_outlives_the_client_total_timeout() {
         ..ClientConfig::default()
     };
     let file = TempFile::new();
-    let status = start_download_with(&server, 1, test_config(), &file, client_config).await;
+    let status =
+        start_spec(manager_with(test_config(), client_config), spec(&server, 1, &file)).await;
     let snap = wait_finished(&status, Duration::from_secs(30)).await;
     assert_eq!(snap.error, None, "慢速下载不应被整体超时切断");
-    assert_eq!(server.requests(), 2, "探测 + 一次完整下载，没有被切断重来");
-    assert!(std::fs::read(&file.0).unwrap() == *server.data);
+    assert_eq!(server.requests(), 1, "一次完整下载，没有被切断重来");
+    assert!(std::fs::read(file.path()).unwrap() == *server.data);
 }
 
 #[tokio::test]
@@ -554,16 +745,116 @@ async fn failed_download_leaves_the_existing_file_alone() {
     )
     .await;
     let file = TempFile::new();
-    std::fs::write(&file.0, b"previous version").unwrap();
+    std::fs::write(file.path(), b"previous version").unwrap();
     let mut config = test_config();
     config.max_attempts = 0;
     let status = start_download(&server, 1, config, &file).await;
     let snap = wait_finished(&status, Duration::from_secs(30)).await;
     assert!(snap.error.is_some(), "第一次断开就应失败");
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while file.part().exists() {
-        assert!(Instant::now() < deadline, "临时文件应被删除");
-        tokio::time::sleep(Duration::from_millis(10)).await;
+    wait_removed(&file).await;
+    assert_eq!(std::fs::read(file.path()).unwrap(), b"previous version");
+}
+
+#[tokio::test]
+#[ignore = "起本地 HTTP 服务器；手动运行：cargo test -p sealantern-infra download::scenarios -- --ignored"]
+async fn existing_part_files_are_left_alone() {
+    // 目录里原本就有一个同名的 `.part` 文件（别人的）：不能被打开、清空或删除。
+    let server = TestServer::start(payload(512 * KIB), ServerConfig::default()).await;
+    let file = TempFile::new();
+    let foreign = PathBuf::from(format!("{}.part", file.path().display()));
+    std::fs::write(&foreign, b"not ours").unwrap();
+    let status = start_download(&server, 4, test_config(), &file).await;
+    wait_finished(&status, Duration::from_secs(10)).await;
+    assert_eq!(std::fs::read(&foreign).unwrap(), b"not ours");
+    assert!(std::fs::read(file.path()).unwrap() == *server.data);
+}
+
+#[tokio::test]
+#[ignore = "起本地 HTTP 服务器；手动运行：cargo test -p sealantern-infra download::scenarios -- --ignored"]
+async fn hash_mismatch_fails_and_keeps_nothing() {
+    let server = TestServer::start(payload(512 * KIB), ServerConfig::default()).await;
+    let file = TempFile::new();
+    let mut spec = spec(&server, 4, &file);
+    spec.sha256 = Some(crate::fs::sha256_hex(b"something else"));
+    let status = start_spec(manager_with(test_config(), ClientConfig::default()), spec).await;
+    let snap = wait_finished(&status, Duration::from_secs(10)).await;
+    assert_eq!(snap.failure.map(|f| f.kind), Some(DownloadFailureKind::ChecksumMismatch));
+    wait_removed(&file).await;
+    assert!(!file.path().exists(), "校验不过不应出现目标文件");
+}
+
+#[tokio::test]
+#[ignore = "起本地 HTTP 服务器；手动运行：cargo test -p sealantern-infra download::scenarios -- --ignored"]
+async fn matching_file_on_disk_is_not_downloaded_again() {
+    let server = TestServer::start(payload(512 * KIB), ServerConfig::default()).await;
+    let file = TempFile::new();
+    std::fs::write(file.path(), &*server.data).unwrap();
+    let mut spec = spec(&server, 4, &file);
+    spec.on_conflict = DownloadConflictPolicy::Ask;
+    spec.sha256 = Some(crate::fs::sha256_hex(&*server.data));
+    let status = start_spec(manager_with(test_config(), ClientConfig::default()), spec).await;
+    let snap = status.snapshot().await;
+    assert!(snap.is_finished && snap.error.is_none(), "哈希一致直接完成，不看冲突参数");
+    assert_eq!(server.requests(), 0, "不应发出任何请求");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "起本地 HTTP 服务器；手动运行：cargo test -p sealantern-infra download::scenarios -- --ignored"]
+async fn replacing_a_running_task_waits_for_its_cleanup() {
+    let server = TestServer::start(
+        payload(4 * MIB),
+        ServerConfig {
+            chunk_delay: Duration::from_millis(2),
+            ..Default::default()
+        },
+    )
+    .await;
+    let file = TempFile::new();
+    let manager = manager_with(test_config(), ClientConfig::default());
+    let first = manager.create(spec(&server, 4, &file)).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(150)).await;
+
+    let mut replace = spec(&server, 4, &file);
+    replace.on_conflict = DownloadConflictPolicy::Replace;
+    let second = manager.create(replace).await.unwrap();
+    assert!(first.status.cancelled(), "替换取消了前一个任务");
+    // 连续取消再创建：前一个等待中的任务被撤掉，只留最后一个。
+    let mut again = spec(&server, 4, &file);
+    again.on_conflict = DownloadConflictPolicy::Replace;
+    let third = manager.create(again).await.unwrap();
+    assert!(second.status.cancelled());
+
+    assert_downloaded(&third.status, &file, 4, &server.data).await;
+    assert_eq!(manager.limiter().in_use(), 0, "连接名额都已归还");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "起本地 HTTP 服务器；手动运行：cargo test -p sealantern-infra download::scenarios -- --ignored"]
+async fn per_server_limit_is_shared_across_tasks() {
+    let server = TestServer::start(
+        payload(4 * MIB),
+        ServerConfig {
+            chunk_delay: Duration::from_millis(1),
+            ..Default::default()
+        },
+    )
+    .await;
+    let manager = manager_with(test_config(), ClientConfig::default());
+    manager.limiter().set_limits(DownloadConnectionLimits {
+        total: 64,
+        per_task: 3,
+        per_server: 3,
+    });
+    let files = [TempFile::new(), TempFile::new()];
+    let mut tasks = Vec::new();
+    for file in &files {
+        tasks.push(manager.create(spec(&server, 3, file)).await.unwrap());
     }
-    assert_eq!(std::fs::read(&file.0).unwrap(), b"previous version");
+    for (task, file) in tasks.iter().zip(&files) {
+        assert_downloaded(&task.status, file, 3, &server.data).await;
+    }
+    // 服务器端发现连接断开有延迟，按客户端占用的名额计。
+    let peak = manager.limiter().peak();
+    assert!(peak <= 3, "同一服务器同时最多 3 条连接，实际 {peak}");
+    assert_eq!(manager.limiter().in_use(), 0);
 }

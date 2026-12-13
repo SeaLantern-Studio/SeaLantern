@@ -2,8 +2,6 @@
 //!
 //! 定义 [`Fetcher`] trait，作为不同资源平台的统一数据获取接口。
 
-use std::sync::Arc;
-
 use async_trait::async_trait;
 
 use crate::market::error::MarketError;
@@ -54,14 +52,18 @@ pub trait Fetcher: Send + Sync {
     /// # Parameters
     /// - `url` — 资源的下载链接
     /// - `destination` — 本地保存路径（包含文件名）
+    /// - `on_conflict` — 目标路径冲突时的处理方式
+    /// - `origin` — 发起方标识（小写字母、数字和 `_`、`.`、`-`）
     ///
     /// # Returns
-    /// 返回 [`DownloadStatus`] 的共享引用，可用于跟踪下载进度与结果。
+    /// 返回任务编号和状态句柄，可用于跟踪进度、取消任务。
     async fn download_resource(
         &self,
         url: &str,
         destination: &str,
-    ) -> Result<Arc<sealantern_infra::download::DownloadStatus>, MarketError>;
+        on_conflict: sealantern_contract::download::DownloadConflictPolicy,
+        origin: &str,
+    ) -> Result<sealantern_infra::download::CreatedTask, MarketError>;
 
     /// 获取随机资源列表，适用于"发现"或"推荐"场景。
     ///

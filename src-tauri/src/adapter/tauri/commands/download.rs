@@ -10,7 +10,7 @@ use sealantern_application::port::DownloadService;
 use sealantern_application::service::CoreDownloadService;
 use sealantern_application::services::AppServices;
 use sealantern_contract::DownloadServiceError;
-use sealantern_contract::download::{DownloadRequest, DownloadTaskInfo};
+use sealantern_contract::download::{DownloadConflictPolicy, DownloadRequest, DownloadTaskInfo};
 use tauri::State;
 
 /// 获取宿主注入的下载任务管理服务句柄。
@@ -28,9 +28,16 @@ pub struct CreateDownloadRequest {
     pub url: String,
     /// 本地保存路径。
     pub save_path: String,
-    /// 同时使用的连接数上限；省略时由下载服务决定。
+    /// 这个任务的连接数上限；省略时用设置里的单任务连接数。
     #[serde(default)]
     pub thread_count: Option<usize>,
+    /// 目标路径冲突时的处理方式（必填）。
+    pub on_conflict: DownloadConflictPolicy,
+    /// 发起方标识（必填），如 `download_view.file`。
+    pub origin: String,
+    /// 文件的 sha256；省略时不校验。
+    #[serde(default)]
+    pub sha256: Option<String>,
 }
 
 /// 创建下载任务，返回任务信息。
@@ -45,6 +52,9 @@ pub async fn download_create(
             url: request.url,
             save_path: request.save_path,
             thread_count: request.thread_count,
+            on_conflict: request.on_conflict,
+            origin: request.origin,
+            sha256: request.sha256,
         })
         .await?;
     service

@@ -11,8 +11,6 @@
 //! `total_hits`、`game_versions`），因此本模块中的反序列化结构体直接使用
 //! 同名 Rust 字段，无需 `#[serde(rename_all)]` 转换。
 
-use std::sync::Arc;
-
 use async_trait::async_trait;
 use serde::Deserialize;
 
@@ -314,16 +312,19 @@ impl Fetcher for ModrinthFetcher {
     /// # Parameters
     /// - `url`: 文件的直接下载链接。
     /// - `destination`: 保存路径。
+    /// - `on_conflict`: 目标路径冲突时的处理方式。
+    /// - `origin`: 发起方标识。
     ///
     /// # Returns
-    /// 下载任务的状态信息。
+    /// 任务编号和状态句柄。
     async fn download_resource(
         &self,
         url: &str,
         destination: &str,
-    ) -> Result<Arc<sealantern_infra::download::DownloadStatus>, MarketError> {
-        let status = fetcher::download_file(url, destination).await?;
-        Ok(status)
+        on_conflict: sealantern_contract::download::DownloadConflictPolicy,
+        origin: &str,
+    ) -> Result<sealantern_infra::download::CreatedTask, MarketError> {
+        fetcher::download_file(url, destination, on_conflict, origin).await
     }
 
     async fn get_random_resources(&self, count: u32) -> Result<Vec<MarketResource>, MarketError> {

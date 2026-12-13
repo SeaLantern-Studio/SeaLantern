@@ -58,6 +58,10 @@ pub struct DownloadTaskInfo {
     pub status: DownloadTaskStatus,
     /// 是否已结束（完成、出错或取消）。
     pub is_finished: bool,
+    /// 实际保存路径；创建时冲突参数为“改名”时可能和请求的路径不同。
+    pub save_path: String,
+    /// 发起方标识（创建任务时传入的固定标识）。
+    pub origin: String,
     /// 失败类别；未失败时为 `None`。宿主据此生成面向用户的文案，
     /// `DownloadTaskStatus::Error` 中的文本只用于诊断。
     pub error_code: Option<DownloadFailureCode>,
@@ -102,10 +106,38 @@ pub enum DownloadFailureCode {
     Network,
     /// 本地文件创建或写入失败。
     FileWrite,
+    /// 下载完的文件和预期的 sha256 不一致。
+    ChecksumMismatch,
     /// 下载被取消。
     Cancelled,
     /// 其他原因。
     Other,
+}
+
+/// 创建下载任务时，目标路径冲突的处理方式。
+///
+/// 冲突有两种：路径正被一个进行中的任务占着；磁盘上已有同名文件。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DownloadConflictPolicy {
+    /// 有冲突就不建任务、不动文件，把冲突种类返回给调用方。
+    Ask,
+    /// 换一个没被占用的名字（如 `server (1).jar`），实际路径随任务信息返回。
+    Rename,
+    /// 换掉磁盘上已有的文件；路径被进行中的任务占着时仍返回冲突。
+    Overwrite,
+    /// 换掉磁盘上已有的文件；路径被进行中的任务占着时取消它，等它收尾完再开始。
+    Replace,
+}
+
+/// 目标路径冲突的种类。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DownloadConflict {
+    /// 路径正被一个进行中（或等待中）的下载任务占着。
+    InUse,
+    /// 磁盘上已有同名文件。
+    FileExists,
 }
 
 /// 创建下载任务的输入。
@@ -115,8 +147,14 @@ pub struct DownloadRequest {
     pub url: String,
     /// 本地保存路径。
     pub save_path: String,
-    /// 同时使用的连接数上限；为 `None` 时由下载服务决定。
+    /// 这个任务同时使用的连接数上限；为 `None` 时用设置里的单任务连接数。
     pub thread_count: Option<usize>,
+    /// 目标路径冲突时的处理方式。
+    pub on_conflict: DownloadConflictPolicy,
+    /// 发起方标识：小写字母、数字和 `_`、`.`、`-`，如 `create_server_view`。
+    pub origin: String,
+    /// 文件的 sha256（十六进制）；给出时下载完校验，磁盘上已有一致的文件时不再下载。
+    pub sha256: Option<String>,
 }
 
 #[cfg(test)]
@@ -149,6 +187,8 @@ mod tests {
             progress: 60.0,
             status: DownloadTaskStatus::Downloading,
             is_finished: false,
+            save_path: "/tmp/a.jar".into(),
+            origin: "download_view.file".into(),
             error_code: None,
             http_status: None,
             segments: vec![DownloadSegment {
@@ -165,6 +205,8 @@ mod tests {
             json.contains(r#""segments":[{"start":0,"end":60,"done":false,"active":true}]"#),
             "segments shape: {json}"
         );
+        assert!(json.contains(r#""save_path":"/tmp/a.jar""#), "save_path: {json}");
+        assert!(json.contains(r#""origin":"download_view.file""#), "origin: {json}");
         assert!(!json.contains("totalSize"), "camelCase leaked: {json}");
         assert!(!json.contains("isFinished"), "camelCase leaked: {json}");
     }
@@ -179,5 +221,20 @@ mod tests {
             serde_json::to_string(&DownloadFailureCode::RangeUnsupported).unwrap(),
             "\"range_unsupported\""
         );
+        assert_eq!(
+            serde_json::to_string(&DownloadFailureCode::ChecksumMismatch).unwrap(),
+            "\"checksum_mismatch\""
+        );
+    }
+
+    #[test]
+    fn conflict_values_use_snake_case() {
+        assert_eq!(serde_json::to_string(&DownloadConflict::InUse).unwrap(), "\"in_use\"");
+        assert_eq!(
+            serde_json::to_string(&DownloadConflict::FileExists).unwrap(),
+            "\"file_exists\""
+        );
+        let policy: DownloadConflictPolicy = serde_json::from_str("\"replace\"").unwrap();
+        assert_eq!(policy, DownloadConflictPolicy::Replace);
     }
 }

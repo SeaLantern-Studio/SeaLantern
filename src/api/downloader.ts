@@ -14,8 +14,47 @@ export type DownloadFailureCode =
   | "file_changed"
   | "network"
   | "file_write"
+  | "checksum_mismatch"
   | "cancelled"
   | "other";
+
+/**
+ * 目标路径冲突时的处理方式，见契约 `DownloadConflictPolicy`：
+ * - ask：有冲突就不建任务，返回冲突种类
+ * - rename：后端换一个没被占用的名字
+ * - overwrite：换掉已有文件；路径被进行中的任务占着时仍返回冲突
+ * - replace：换掉已有文件；取消占着路径的任务，等它收尾后再开始
+ */
+export type DownloadConflictPolicy = "ask" | "rename" | "overwrite" | "replace";
+
+/** 冲突种类：路径正被另一个下载任务占着 / 磁盘上已有同名文件。 */
+export type DownloadConflict = "in_use" | "file_exists";
+
+/** 创建下载任务时目标路径冲突（冲突参数为 ask 或 overwrite 时）。 */
+export class DownloadConflictError extends Error {
+  constructor(public readonly conflict: DownloadConflict) {
+    super(conflict);
+    this.name = "DownloadConflictError";
+  }
+}
+
+/**
+ * 认出后端返回的冲突错误：Tauri 下是错误码，HTTP 下是错误说明。
+ */
+function conflictOf(error: unknown): DownloadConflict | null {
+  const text =
+    typeof error === "string" ? error : error instanceof Error ? error.message : String(error);
+  switch (text) {
+    case "path_in_use":
+    case "another download is using this path":
+      return "in_use";
+    case "file_exists":
+    case "a file with this name already exists":
+      return "file_exists";
+    default:
+      return null;
+  }
+}
 
 /** 一段已下载的部分 `[start, end)`；`start` 是这一段的起点，创建后不变。 */
 export interface DownloadSegment {
@@ -35,6 +74,10 @@ export interface DownloadTaskInfo {
   /** 失败时 `Error` 中是英文诊断文本，展示给用户请用 `describeDownloadError`。 */
   status: TaskStatus;
   is_finished: boolean;
+  /** 实际保存路径；冲突参数为 rename 时可能和请求的不同。 */
+  save_path?: string;
+  /** 发起方标识。 */
+  origin?: string;
   /** 失败类别；前端自己产生的错误（如连接丢失）没有类别。 */
   error_code?: DownloadFailureCode | null;
   /** 与失败相关的 HTTP 状态码。 */
@@ -52,6 +95,7 @@ const KNOWN_FAILURE_CODES: ReadonlySet<string> = new Set<DownloadFailureCode>([
   "file_changed",
   "network",
   "file_write",
+  "checksum_mismatch",
   "cancelled",
   "other",
 ]);
@@ -79,14 +123,22 @@ export function describeDownloadError(
 export interface DownloadOptions {
   url: string;
   save_path: string;
-  /** 同时使用的连接数上限；省略时由后端决定。 */
+  /** 这个任务的连接数上限；省略时用设置里的单任务连接数。 */
   thread_count?: number;
+  /** 目标路径冲突时的处理方式。 */
+  on_conflict: DownloadConflictPolicy;
+  /** 发起方标识：页面发起的对应主 vue 文件，如 `download_view.file`。 */
+  origin: string;
+  /** 文件的 sha256；给出时下载完校验，已有一致的文件时不再下载。 */
+  sha256?: string | null;
 }
 
 export interface DownloadLink {
   version: string; // 版本号
-  fileName: string; // 文件名
+  file_name: string; // 文件名
   url: string; // 下载URL
+  /** 文件的 sha256；不知道时为 null。 */
+  sha256: string | null;
 }
 
 // 类型下载链接集合
@@ -111,13 +163,22 @@ export const downloadApi = {
     // 未指定线程数时不传，由后端使用默认值；传了就原样交给后端校验。
     // 返回创建后的第一份进度：启动阶段就失败的任务此时已结束并被后端移除，
     // 之后再查询会找不到，调用方要先看这份结果。
-    return invoke<DownloadTaskInfo>("download_create", {
-      request: {
-        url: options.url,
-        save_path: options.save_path,
-        ...(options.thread_count !== undefined ? { thread_count: options.thread_count } : {}),
-      },
-    });
+    // 目标路径冲突时抛出 DownloadConflictError，调用方按冲突种类处理。
+    try {
+      return await invoke<DownloadTaskInfo>("download_create", {
+        request: {
+          url: options.url,
+          save_path: options.save_path,
+          on_conflict: options.on_conflict,
+          origin: options.origin,
+          ...(options.thread_count !== undefined ? { thread_count: options.thread_count } : {}),
+          ...(options.sha256 ? { sha256: options.sha256 } : {}),
+        },
+      });
+    } catch (error) {
+      const conflict = conflictOf(error);
+      throw conflict ? new DownloadConflictError(conflict) : error;
+    }
   },
 
   /**

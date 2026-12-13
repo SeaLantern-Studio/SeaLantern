@@ -1,127 +1,246 @@
 //! 下载任务管理器。
 //!
-//! 提供全局单例 `DownloadManager`，统一管理所有多线程下载任务。
-//! 调用方通过 `DownloadManager::instance()` 获取管理器，
-//! 使用 `create()` 或 `create_with_handle()` 启动下载，
-//! 通过 `get_progress()` / `cancel()` 查询和取消任务。
-//! 已结束的任务在查询时自动清理。
+//! 整个软件共用一个下载管理器（[`DownloadManager::instance`]）、一张任务表。
+//! 创建任务时当场处理目标路径冲突，然后立刻返回任务编号，下载在后台进行；
+//! 其余失败（连不上、404 等）都表现为任务失败。通过 `get_progress()` /
+//! `cancel()` 查询和取消任务；已结束的任务在查询时自动清理。
 
 use std::collections::HashMap;
-use std::sync::Arc;
-use std::sync::OnceLock;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
+use std::time::Instant;
 
+use sealantern_contract::download::{
+    DownloadConflict, DownloadConflictPolicy, MAX_TASK_CONNECTIONS,
+};
 use tokio::sync::RwLock;
 use uuid::Uuid;
 
-use crate::download::multi::Downloader;
-use crate::download::status::{DownloadError, DownloadSnapshot, DownloadStatus};
+use crate::download::chunk::SegmentConfig;
+use crate::download::limits::{ConnectionLimiter, global_limiter, server_key};
+use crate::download::multi::{Downloader, TaskJob, file_matches};
+use crate::download::paths::{self, Paths, Reservation, path_key};
+use crate::download::status::{DownloadSnapshot, DownloadStatus};
+use crate::download::tasks::finish;
 use crate::net::client::NetClient;
 use crate::net::{ClientProvider, global_client_provider};
 use crate::observability;
 
+/// 发起方标识的最大长度。
+const MAX_ORIGIN_LEN: usize = 64;
+
+/// 创建下载任务的参数。
+#[derive(Debug, Clone)]
+pub struct DownloadSpec {
+    /// 下载地址（http / https）。
+    pub url: String,
+    /// 保存路径。
+    pub save_path: PathBuf,
+    /// 这个任务的连接数上限；为 `None` 时用设置里的单任务连接数。
+    pub connections: Option<usize>,
+    /// 目标路径冲突时的处理方式。
+    pub on_conflict: DownloadConflictPolicy,
+    /// 发起方标识：非空，只含小写字母、数字和 `_`、`.`、`-`。
+    pub origin: String,
+    /// 文件的 sha256（十六进制）；给出时下载完校验，磁盘上已有一致的文件时不再下载。
+    pub sha256: Option<String>,
+}
+
+/// 创建任务时当场返回的错误：参数无效，或目标路径冲突。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CreateError {
+    /// 参数无效（附带英文说明）。
+    InvalidInput(&'static str),
+    /// 目标路径冲突，冲突参数要求返回给调用方。
+    Conflict(DownloadConflict),
+}
+
+impl std::fmt::Display for CreateError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidInput(reason) => write!(f, "invalid download request: {reason}"),
+            Self::Conflict(DownloadConflict::InUse) => {
+                write!(f, "another download is using this path")
+            }
+            Self::Conflict(DownloadConflict::FileExists) => {
+                write!(f, "a file with this name already exists")
+            }
+        }
+    }
+}
+
+impl std::error::Error for CreateError {}
+
+/// 新建的任务。
+#[derive(Debug, Clone)]
+pub struct CreatedTask {
+    pub id: Uuid,
+    /// 任务状态，可直接查询进度或取消；实际保存路径见 `save_path()`。
+    pub status: Arc<DownloadStatus>,
+}
+
+/// 检查过的创建参数。
+struct Checked {
+    url: String,
+    server: Arc<str>,
+    save_path: PathBuf,
+    connections: Option<usize>,
+    on_conflict: DownloadConflictPolicy,
+    origin: String,
+    sha256: Option<[u8; 32]>,
+}
+
 /// 下载任务管理器。
-///
-/// 封装多线程下载能力，提供全局单例。
-/// 所有通过此管理器创建的下载任务均可通过 UUID 查询进度或取消。
-///
-/// # Examples
-///
-/// ```ignore
-/// let manager = DownloadManager::instance();
-/// let id = manager.create("https://...", "./file.zip", 8).await;
-/// let snap = manager.get_progress(id).await;
-/// manager.cancel(id).await;
-/// ```
 pub struct DownloadManager {
-    /// 下载器实例
-    downloader: Downloader,
-    /// 任务映射：ID → 下载状态
+    downloader: Arc<Downloader>,
+    /// 任务表：编号 → 状态。
     tasks: Arc<RwLock<HashMap<Uuid, Arc<DownloadStatus>>>>,
 }
 
 impl DownloadManager {
-    /// 创建下载任务管理器（供上层显式持有与注入）。
-    ///
-    /// 也可通过 [`Self::instance`] 获取进程级全局单例；显式构造便于
-    /// application 层按服务装配方式持有，而非被全局单例反向绑定。
-    ///
-    /// 从既有客户端构造：内部包装为固定 provider，便于测试注入。
-    /// 生产代码应优先使用 [`Self::with_provider`] 获取全局客户端。
+    /// 从既有客户端构造一个独立的管理器（测试用）。
     pub fn new(client: NetClient) -> Self {
         Self::with_provider(Box::new(move || Ok(client.clone())))
     }
 
-    /// 从客户端获取器构造下载任务管理器。
+    /// 从客户端获取器构造一个独立的管理器，使用自己的连接数限制器（默认上限）。
     ///
-    /// 每次创建下载任务时都会调用 provider 获取当前全局客户端，
-    /// 避免缓存固定客户端导致代理更新不生效。
+    /// 软件里应使用 [`Self::instance`]；这个构造方式供测试注入。
     pub fn with_provider(client_provider: ClientProvider) -> Self {
+        Self::with_parts(
+            client_provider,
+            SegmentConfig::default(),
+            Arc::new(ConnectionLimiter::new(Default::default())),
+        )
+    }
+
+    fn with_parts(
+        client_provider: ClientProvider,
+        config: SegmentConfig,
+        limiter: Arc<ConnectionLimiter>,
+    ) -> Self {
         Self {
-            downloader: Downloader::new(client_provider),
+            downloader: Arc::new(Downloader::new(client_provider, config, limiter)),
             tasks: Arc::new(RwLock::new(HashMap::new())),
         }
     }
 
-    /// 创建一个下载任务。
-    ///
-    /// 启动下载后立即返回任务 UUID，下载在后台异步进行。
-    ///
-    /// # Parameters
-    ///
-    /// - `url`: 下载 URL
-    /// - `output_path`: 本地保存路径
-    /// - `thread_count`: 下载线程数
-    ///
-    /// # Returns
-    ///
-    /// 返回任务 UUID，后续可用于查询进度或取消。
-    pub async fn create(
-        &self,
-        url: &str,
-        output_path: &str,
-        thread_count: usize,
-    ) -> Result<Uuid, DownloadError> {
-        let (id, _) = self
-            .create_with_handle(url, output_path, thread_count)
-            .await?;
-        Ok(id)
+    /// 使用自定义调度参数（场景测试用较短的超时与退避）。
+    #[cfg(test)]
+    pub(crate) fn with_config(client_provider: ClientProvider, config: SegmentConfig) -> Self {
+        Self::with_parts(
+            client_provider,
+            config,
+            Arc::new(ConnectionLimiter::new(Default::default())),
+        )
     }
 
-    /// 创建下载任务并返回任务 UUID 和状态句柄。
+    #[cfg(test)]
+    pub(crate) fn limiter(&self) -> &Arc<ConnectionLimiter> {
+        &self.downloader.limiter
+    }
+
+    /// 创建下载任务。
     ///
-    /// 与 `create()` 的区别在于同时返回 `Arc<DownloadStatus>`，
-    /// 调用方可直接轮询进度或监听取消信号，无需通过管理器查询。
-    pub async fn create_with_handle(
-        &self,
-        url: &str,
-        output_path: &str,
-        thread_count: usize,
-    ) -> Result<(Uuid, Arc<DownloadStatus>), DownloadError> {
-        let status = self
-            .downloader
-            .download(url, output_path, thread_count)
-            .await?;
+    /// 当场处理目标路径冲突（见 [`DownloadConflictPolicy`]），然后立刻返回；
+    /// 下载在后台进行，任务先处于等待中。任务带了 sha256、磁盘上已有一致的
+    /// 文件时，返回一个已经完成的任务，不再下载。
+    ///
+    /// 只有参数无效和路径冲突在这里返回错误，其余失败都表现为任务失败。
+    pub async fn create(&self, spec: DownloadSpec) -> Result<CreatedTask, CreateError> {
+        let spec = self.check(spec)?;
         let id = Uuid::new_v4();
+        let (status, reservation) = match claim_path(&spec, id).await? {
+            Claimed::Reserved { status, reservation } => (status, reservation),
+            Claimed::AlreadyDone { status } => {
+                self.tasks.write().await.insert(id, Arc::clone(&status));
+                observability::task_created(&id, &spec.url);
+                return Ok(CreatedTask { id, status });
+            }
+        };
+        self.tasks.write().await.insert(id, Arc::clone(&status));
+        observability::task_created(&id, &spec.url);
 
-        let mut tasks = self.tasks.write().await;
-        tasks.insert(id, status.clone());
+        let job = TaskJob {
+            url: spec.url,
+            server: spec.server,
+            target: status.save_path().to_path_buf(),
+            status: Arc::clone(&status),
+            connections: spec.connections,
+            sha256: spec.sha256,
+        };
+        let downloader = Arc::clone(&self.downloader);
+        tokio::spawn(async move {
+            let Reservation { key, start } = reservation;
+            // 前一个任务还在收尾：等它结束再开始；等待中被取消就直接撤掉。
+            if let Some(start) = start {
+                let cancel = job.status.cancel_token.clone();
+                let go = tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => false,
+                    signal = start => signal.is_ok(),
+                };
+                if !go {
+                    paths::release(&key, id);
+                    return;
+                }
+            }
+            let started = Instant::now();
+            let result = downloader.run(&job).await;
+            finish(&job.status, &job.url, started, result).await;
+            // 收尾完才注销：等在这个路径上的任务这时才开始。
+            paths::release(&key, id);
+        });
+        Ok(CreatedTask { id, status })
+    }
 
-        observability::task_created(&id, url);
-
-        Ok((id, status))
+    fn check(&self, spec: DownloadSpec) -> Result<Checked, CreateError> {
+        let invalid = CreateError::InvalidInput;
+        let url = url::Url::parse(spec.url.trim()).map_err(|_| invalid("url is not valid"))?;
+        if !matches!(url.scheme(), "http" | "https") {
+            return Err(invalid("url must be http or https"));
+        }
+        let server = server_key(&url).ok_or(invalid("url has no host"))?;
+        if spec
+            .save_path
+            .file_name()
+            .is_none_or(|name| name.is_empty())
+        {
+            return Err(invalid("save path has no file name"));
+        }
+        if spec.save_path.is_dir() {
+            return Err(invalid("save path is a directory"));
+        }
+        if let Some(connections) = spec.connections {
+            let total = self.downloader.limiter.limits().total;
+            if connections == 0 || connections > MAX_TASK_CONNECTIONS {
+                return Err(invalid("connection count is out of range"));
+            }
+            if connections > total {
+                return Err(invalid("connection count exceeds the total connection limit"));
+            }
+        }
+        if !is_valid_origin(&spec.origin) {
+            return Err(invalid("origin must be lowercase letters, digits, '_', '.' or '-'"));
+        }
+        let sha256 = match spec.sha256.as_deref().map(str::trim) {
+            None => None,
+            Some(hex) => Some(parse_sha256(hex).ok_or(invalid("sha256 is not 64 hex digits"))?),
+        };
+        Ok(Checked {
+            url: url.to_string(),
+            server,
+            save_path: spec.save_path,
+            connections: spec.connections,
+            on_conflict: spec.on_conflict,
+            origin: spec.origin,
+            sha256,
+        })
     }
 
     /// 查询单个任务的进度。
     ///
-    /// 任务完成时自动从管理器中移除。
-    ///
-    /// # Parameters
-    ///
-    /// - `id`: 任务 UUID
-    ///
-    /// # Returns
-    ///
-    /// 如果任务存在，返回 `Some(DownloadSnapshot)`，否则返回 `None`。
+    /// 任务结束时自动从管理器中移除。
     pub async fn get_progress(&self, id: Uuid) -> Option<DownloadSnapshot> {
         let status = {
             let tasks = self.tasks.read().await;
@@ -130,9 +249,7 @@ impl DownloadManager {
 
         let snap = status.snapshot().await;
 
-        // 自动移除已完成的任务以释放管理资源。
-        // 可接受的竞态条件：两个并发调用可能同时看到任务已完成，
-        // 并且都尝试移除它。第二次移除是幂等的，不影响正确性。
+        // 自动移除已结束的任务。两个并发调用可能都尝试移除，第二次是空操作。
         if snap.is_finished {
             let mut tasks = self.tasks.write().await;
             tasks.remove(&id);
@@ -141,9 +258,7 @@ impl DownloadManager {
         Some(snap)
     }
 
-    /// 查询所有任务的进度。
-    ///
-    /// 返回所有进行中任务的进度；已完成的任务会被自动清理。
+    /// 查询所有任务的进度；已结束的任务会被自动清理。
     pub async fn get_all_progress(&self) -> Vec<(Uuid, DownloadSnapshot)> {
         let snapshot: Vec<(Uuid, Arc<DownloadStatus>)> = {
             let tasks = self.tasks.read().await;
@@ -171,13 +286,10 @@ impl DownloadManager {
         results
     }
 
-    /// 取消一个下载任务。
+    /// 取消一个下载任务，并把它从管理器中移除。
     ///
-    /// 取消后任务将从管理器中移除。
-    ///
-    /// # Parameters
-    ///
-    /// - `id`: 任务 UUID
+    /// 等待中的任务直接撤掉；进行中的任务停止各连接、删除临时文件，收尾
+    /// 完之前同一路径上的新任务会等它。
     pub async fn cancel(&self, id: Uuid) {
         let status = {
             let tasks = self.tasks.read().await;
@@ -200,16 +312,160 @@ impl DownloadManager {
     }
 }
 
+/// 处理路径冲突的结果。
+enum Claimed {
+    /// 路径已登记给新任务（可能要等前一个任务收尾）。
+    Reserved {
+        status: Arc<DownloadStatus>,
+        reservation: Reservation,
+    },
+    /// 磁盘上已有和 sha256 一致的文件，任务直接完成。
+    AlreadyDone { status: Arc<DownloadStatus> },
+}
+
+/// 一次加锁检查的结论。
+enum Step {
+    /// 换一个路径再来（改名）。
+    Retry(PathBuf),
+    /// 已登记；`compare` 表示还要比对磁盘上已有文件的哈希。
+    Reserved {
+        status: Arc<DownloadStatus>,
+        reservation: Reservation,
+        compare: bool,
+    },
+}
+
+/// 按冲突参数为新任务登记目标路径。
+///
+/// 判断顺序：
+/// 1. 路径被进行中的任务占着：按冲突参数处理，不比哈希；
+/// 2. 没被占着、磁盘上没有同名文件：直接登记；
+/// 3. 磁盘上有同名文件且任务带了哈希：比对，一致就直接完成，不再看冲突参数；
+///    不一致或没带哈希：按冲突参数处理。
+async fn claim_path(spec: &Checked, id: Uuid) -> Result<Claimed, CreateError> {
+    let policy = spec.on_conflict;
+    let mut path = spec.save_path.clone();
+    loop {
+        let step = {
+            let mut paths = Paths::lock();
+            let key = path_key(&path);
+            if paths.in_use(&key) {
+                match policy {
+                    DownloadConflictPolicy::Ask | DownloadConflictPolicy::Overwrite => {
+                        return Err(CreateError::Conflict(DownloadConflict::InUse));
+                    }
+                    DownloadConflictPolicy::Rename => Step::Retry(free_name(&paths, &path)?),
+                    // 取消占着路径的任务，等它收尾。
+                    DownloadConflictPolicy::Replace => {
+                        reserve(&mut paths, key, &path, spec, id, false)
+                    }
+                }
+            } else {
+                let exists = paths::exists(&path);
+                if exists && spec.sha256.is_none() {
+                    match policy {
+                        DownloadConflictPolicy::Ask => {
+                            return Err(CreateError::Conflict(DownloadConflict::FileExists));
+                        }
+                        DownloadConflictPolicy::Rename => Step::Retry(free_name(&paths, &path)?),
+                        DownloadConflictPolicy::Overwrite | DownloadConflictPolicy::Replace => {
+                            reserve(&mut paths, key, &path, spec, id, false)
+                        }
+                    }
+                } else {
+                    reserve(&mut paths, key, &path, spec, id, exists)
+                }
+            }
+        };
+        let (status, reservation) = match step {
+            Step::Retry(next) => {
+                path = next;
+                continue;
+            }
+            Step::Reserved { status, reservation, compare: false } => {
+                return Ok(Claimed::Reserved { status, reservation });
+            }
+            Step::Reserved { status, reservation, compare: true } => (status, reservation),
+        };
+
+        // 比对磁盘上已有的文件（在锁外进行，路径已经登记给这个任务）。
+        let expected = spec.sha256.expect("compare only with a hash");
+        if file_matches(path.clone(), expected).await {
+            paths::release(&reservation.key, id);
+            let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+            status.complete_existing(size);
+            return Ok(Claimed::AlreadyDone { status });
+        }
+        match policy {
+            DownloadConflictPolicy::Ask => {
+                paths::release(&reservation.key, id);
+                return Err(CreateError::Conflict(DownloadConflict::FileExists));
+            }
+            DownloadConflictPolicy::Rename => {
+                paths::release(&reservation.key, id);
+                path = free_name(&Paths::lock(), &path)?;
+            }
+            DownloadConflictPolicy::Overwrite | DownloadConflictPolicy::Replace => {
+                return Ok(Claimed::Reserved { status, reservation });
+            }
+        }
+    }
+}
+
+fn reserve(
+    paths: &mut Paths,
+    key: String,
+    path: &Path,
+    spec: &Checked,
+    id: Uuid,
+    compare: bool,
+) -> Step {
+    let status = Arc::new(DownloadStatus::new(path.to_path_buf(), spec.origin.clone()));
+    let reservation = paths.reserve(key, id, Arc::clone(&status));
+    Step::Reserved { status, reservation, compare }
+}
+
+fn free_name(paths: &Paths, path: &Path) -> Result<PathBuf, CreateError> {
+    paths
+        .free_name(path)
+        .ok_or(CreateError::InvalidInput("no free file name is available"))
+}
+
+/// 发起方标识：非空，最长 64 个字符，只含小写字母、数字和 `_`、`.`、`-`。
+fn is_valid_origin(origin: &str) -> bool {
+    !origin.is_empty()
+        && origin.len() <= MAX_ORIGIN_LEN
+        && origin.bytes().all(|b| {
+            b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'.' | b'-')
+        })
+}
+
+fn parse_sha256(hex: &str) -> Option<[u8; 32]> {
+    if !crate::fs::is_sha256_hex(hex) {
+        return None;
+    }
+    let mut digest = [0u8; 32];
+    for (byte, pair) in digest.iter_mut().zip(hex.as_bytes().chunks(2)) {
+        *byte = u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()?;
+    }
+    Some(digest)
+}
+
 static GLOBAL_DOWNLOAD_MANAGER: OnceLock<DownloadManager> = OnceLock::new();
 
 impl DownloadManager {
-    /// 获取全局下载管理器实例（懒加载）。
+    /// 获取全局下载管理器（懒加载），整个软件共用这一个。
     ///
-    /// 管理器内部持有全局客户端 provider：每次创建下载任务时都会
-    /// 重新获取当前全局客户端，与代理设置同步。
+    /// 每次任务开始时重新获取当前全局客户端，与代理设置同步；连接数上限
+    /// 使用 [`crate::download::apply_connection_limits`] 下发的设置。
     pub fn instance() -> &'static Self {
-        GLOBAL_DOWNLOAD_MANAGER
-            .get_or_init(|| DownloadManager::with_provider(global_client_provider()))
+        GLOBAL_DOWNLOAD_MANAGER.get_or_init(|| {
+            DownloadManager::with_parts(
+                global_client_provider(),
+                SegmentConfig::default(),
+                global_limiter(),
+            )
+        })
     }
 }
 
@@ -217,26 +473,178 @@ impl DownloadManager {
 mod tests {
     use super::*;
 
+    fn manager() -> DownloadManager {
+        // 获取客户端时就失败：这些测试不应真的发出请求。
+        DownloadManager::with_provider(Box::new(|| {
+            Err(crate::net::NetError::Config("no network in tests".into()))
+        }))
+    }
+
+    fn spec(path: PathBuf) -> DownloadSpec {
+        DownloadSpec {
+            url: "http://127.0.0.1:9/file.jar".into(),
+            save_path: path,
+            connections: None,
+            on_conflict: DownloadConflictPolicy::Ask,
+            origin: "test".into(),
+            sha256: None,
+        }
+    }
+
+    fn temp_target() -> PathBuf {
+        std::env::temp_dir().join(format!("sl-manager-{}.jar", uuid::Uuid::new_v4()))
+    }
+
     #[tokio::test]
     async fn new_manager_is_empty() {
-        let client = NetClient::from_config(&Default::default()).unwrap();
-        let manager = DownloadManager::new(client);
-        assert_eq!(manager.task_count().await, 0);
+        assert_eq!(manager().task_count().await, 0);
     }
 
     #[tokio::test]
     async fn cancel_nonexistent_task_does_nothing() {
-        let client = NetClient::from_config(&Default::default()).unwrap();
-        let manager = DownloadManager::new(client);
+        let manager = manager();
         manager.cancel(Uuid::nil()).await;
         assert_eq!(manager.task_count().await, 0);
     }
 
     #[tokio::test]
     async fn get_progress_nonexistent_returns_none() {
-        let client = NetClient::from_config(&Default::default()).unwrap();
-        let manager = DownloadManager::new(client);
-        let snap = manager.get_progress(Uuid::nil()).await;
-        assert!(snap.is_none());
+        assert!(manager().get_progress(Uuid::nil()).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn invalid_requests_are_rejected_on_the_spot() {
+        let manager = manager();
+        let invalid = |result: Result<CreatedTask, CreateError>| {
+            matches!(result, Err(CreateError::InvalidInput(_)))
+        };
+        let target = temp_target();
+        let with = |f: fn(&mut DownloadSpec)| {
+            let mut spec = spec(target.clone());
+            f(&mut spec);
+            spec
+        };
+        assert!(invalid(manager.create(with(|s| s.url = "ftp://x/a".into())).await));
+        assert!(invalid(manager.create(with(|s| s.url = "not a url".into())).await));
+        assert!(invalid(manager.create(with(|s| s.origin = String::new())).await));
+        assert!(invalid(
+            manager
+                .create(with(|s| s.origin = "Download View".into()))
+                .await
+        ));
+        assert!(invalid(manager.create(with(|s| s.connections = Some(0))).await));
+        assert!(invalid(manager.create(with(|s| s.connections = Some(65))).await));
+        assert!(invalid(
+            manager
+                .create(with(|s| s.sha256 = Some("abc".into())))
+                .await
+        ));
+        assert!(invalid(
+            manager
+                .create(with(|s| s.save_path = std::env::temp_dir()))
+                .await
+        ));
+        assert_eq!(manager.task_count().await, 0);
+    }
+
+    #[test]
+    fn origins_follow_the_naming_rule() {
+        assert!(is_valid_origin("create_server_view"));
+        assert!(is_valid_origin("download_view.file"));
+        assert!(is_valid_origin("market-v2"));
+        assert!(!is_valid_origin(""));
+        assert!(!is_valid_origin("DownloadView"));
+        assert!(!is_valid_origin("download view"));
+        assert!(!is_valid_origin(&"a".repeat(MAX_ORIGIN_LEN + 1)));
+    }
+
+    #[test]
+    fn sha256_is_parsed_from_hex() {
+        let hex = "42c4a0221eefa8fab57886ed71cafcf98b7a3156b2945bb5471469326cb6183f";
+        assert_eq!(crate::fs::digest_to_hex(&parse_sha256(hex).unwrap()), hex);
+        assert_eq!(parse_sha256(&hex.to_uppercase()).map(|d| d[0]), Some(0x42));
+        assert!(parse_sha256(&hex[1..]).is_none());
+    }
+
+    #[tokio::test]
+    async fn an_existing_file_is_a_conflict_when_asking() {
+        let manager = manager();
+        let target = temp_target();
+        std::fs::write(&target, b"old").unwrap();
+        let result = manager.create(spec(target.clone())).await;
+        assert!(matches!(result, Err(CreateError::Conflict(DownloadConflict::FileExists))));
+        assert_eq!(std::fs::read(&target).unwrap(), b"old", "询问时不动文件");
+        assert_eq!(manager.task_count().await, 0, "询问时不建任务");
+        std::fs::remove_file(&target).unwrap();
+    }
+
+    #[tokio::test]
+    async fn rename_picks_a_numbered_name() {
+        let manager = manager();
+        let target = temp_target();
+        std::fs::write(&target, b"old").unwrap();
+        let mut renamed = spec(target.clone());
+        renamed.on_conflict = DownloadConflictPolicy::Rename;
+        let task = manager.create(renamed).await.unwrap();
+        let stem = target.file_stem().unwrap().to_string_lossy().into_owned();
+        assert_eq!(
+            task.status
+                .save_path()
+                .file_name()
+                .unwrap()
+                .to_string_lossy(),
+            format!("{stem} (1).jar")
+        );
+        manager.cancel(task.id).await;
+        std::fs::remove_file(&target).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_matching_existing_file_completes_at_once() {
+        let manager = manager();
+        let target = temp_target();
+        std::fs::write(&target, b"server jar").unwrap();
+        let mut matching = spec(target.clone());
+        matching.sha256 = Some(crate::fs::sha256_hex(b"server jar"));
+        let task = manager.create(matching).await.unwrap();
+        let snap = manager.get_progress(task.id).await.unwrap();
+        assert!(snap.is_finished && snap.error.is_none(), "哈希一致直接完成");
+        assert_eq!(snap.downloaded, 10);
+        assert!(!Paths::lock().in_use(&path_key(&target)), "完成后不占着路径");
+
+        // 不一致时按冲突参数处理。
+        let mut different = spec(target.clone());
+        different.sha256 = Some(crate::fs::sha256_hex(b"another jar"));
+        let result = manager.create(different).await;
+        assert!(matches!(result, Err(CreateError::Conflict(DownloadConflict::FileExists))));
+        std::fs::remove_file(&target).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_path_in_use_is_a_conflict_unless_renamed_or_replaced() {
+        // 服务器接受连接但从不回应：第一个任务一直在等第一条响应。
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/file.jar", listener.local_addr().unwrap());
+        let manager = DownloadManager::new(NetClient::from_config(&Default::default()).unwrap());
+        let target = temp_target();
+        let spec = |path: PathBuf| DownloadSpec { url: url.clone(), ..spec(path) };
+        let mut first = spec(target.clone());
+        first.on_conflict = DownloadConflictPolicy::Overwrite;
+        let first = manager.create(first).await.unwrap();
+
+        for policy in [DownloadConflictPolicy::Ask, DownloadConflictPolicy::Overwrite] {
+            let mut again = spec(target.clone());
+            again.on_conflict = policy;
+            assert!(matches!(
+                manager.create(again).await,
+                Err(CreateError::Conflict(DownloadConflict::InUse))
+            ));
+        }
+        let mut replace = spec(target.clone());
+        replace.on_conflict = DownloadConflictPolicy::Replace;
+        let second = manager.create(replace).await.unwrap();
+        assert!(first.status.cancelled(), "替换会取消占着路径的任务");
+        assert_eq!(second.status.save_path(), target.as_path());
+        manager.cancel(second.id).await;
     }
 }

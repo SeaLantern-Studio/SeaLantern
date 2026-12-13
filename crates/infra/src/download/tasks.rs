@@ -2,215 +2,52 @@
 //!
 //! 参考 IDM 的做法逐步建立连接，而不是一开始就把文件切成 N 块同时请求：
 //!
-//! 1. 先只开一条连接，从头下载整个文件；
+//! 1. 先只用一条连接（第一条请求的响应），从头下载整个文件；
 //! 2. 每当没有连接正在握手时，把剩余最多的段从中间切开，交给一条新连接；
 //! 3. 新连接被拒绝（限流、并发限制等）不算失败：区间并回原连接，并发上限
 //!    降到当前连接数，冷却一段时间后再试探；
 //! 4. 已建立的连接中途断开时，从断点续传；同一区间连续失败且没有进展超过
-//!    `max_attempts` 次，或遇到无法恢复的错误，才判定任务失败。
+//!    `max_attempts` 次，或遇到无法恢复的错误，才判定任务失败；
+//! 5. 新连接还没开始传输就发现服务器上的文件和这一轮不是同一份（412、
+//!    ETag 或大小对不上，比如落到了版本不同的镜像节点）：区间并回前一段，
+//!    由读着这一轮原有响应的那条连接接着读完，不再加连接（同 Chrome）。没有
+//!    连接能接手时这一轮才作废、从头重下。
 //!
-//! 文件大小未知时无法分段，由 `spawn_stream_download` 用一条连接整份下载，
-//! 失败后从头重来。
+//! 每条连接都要先拿到连接数名额（见 `limits.rs`）；拿不到就等名额释放，
+//! 不算失败。不能续传时（服务器不支持分段，或无法确认各次请求拿到的是
+//! 同一份文件）只用一条连接，断线从头重下。
+//!
+//! 这一轮结束（完成、出错或取消）时发出停止信号，等所有连接把收到的数据
+//! 落盘、自己退出后才返回，之后才能删除或改名临时文件。
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
 
-use crate::download::chunk::{
-    DownloadContext, Failure, SegmentConfig, StreamContext, WorkerEvent, run_segment, stream_whole,
-};
-use crate::download::failure::{DownloadFailure, DownloadFailureKind};
-use crate::download::multi::prepare;
-use crate::download::ownership::PathClaim;
+use crate::download::chunk::{DownloadContext, Failure, OpenResponse, WorkerEvent, run_segment};
+use crate::download::limits::{ConnectionLimiter, ConnectionPermit, FirstConnectionWait};
 use crate::download::segments::{Release, SegmentId, SegmentState};
 use crate::download::status::{DownloadError, DownloadStatus};
-use crate::net::client::{NetClient, RemoteFileInfo};
 use crate::observability;
 
-/// 服务器上的文件中途变化时，最多从头重下几次。
-const MAX_RESTARTS: u32 = 2;
-
-/// 一次分段下载需要的全部输入。
-pub(super) struct SegmentedJob {
-    pub client: NetClient,
-    pub url: String,
-    /// 写入的临时文件（`<目标>.part`），完成后由 `claim` 改名。
-    pub path: String,
-    pub status: Arc<DownloadStatus>,
-    pub config: SegmentConfig,
-    /// 探测结果；文件大小必须已知。
-    pub remote: RemoteFileInfo,
-    /// 同时使用的连接数上限。
-    pub max_connections: usize,
-    /// 对保存路径的登记，任务结束时注销。
-    pub claim: PathClaim,
-}
-
-/// 在后台启动分段下载，结束时把结果写入 `DownloadStatus`。
-///
-/// 不支持 Range 时只用一条连接，失败后从头重下。下载中发现服务器上的
-/// 文件变了（大小或内容对不上），重新探测、重建文件，用一条连接从头
-/// 重下，避免把两份文件拼在一起；最多 `MAX_RESTARTS` 次。
-/// 下载写在临时文件里，成功后改名成目标文件，失败或取消时删除（见 `settle`）。
-pub(super) fn spawn_segmented_download(job: SegmentedJob) {
-    tokio::spawn(async move {
-        let started = Instant::now();
-        let SegmentedJob {
-            client,
-            url,
-            path,
-            status,
-            config,
-            mut remote,
-            mut max_connections,
-            claim,
-        } = job;
-        let mut restarts = 0;
-        let result = loop {
-            let ctx = Arc::new(DownloadContext::new(
-                client.clone(),
-                &url,
-                &path,
-                remote.total_size,
-                Arc::clone(&status),
-                config.clone(),
-            ));
-            #[cfg(test)]
-            {
-                *status.last_context.lock().unwrap() = Some(Arc::clone(&ctx));
-            }
-            let result = Scheduler::new(Arc::clone(&ctx), max_connections, remote.supports_range)
-                .run()
-                .await;
-            if result.is_ok() {
-                tracing::debug!(
-                    target: observability::DOWNLOAD_TARGET,
-                    url = %url,
-                    peak_connections = ctx.peak_connections.load(Ordering::Relaxed),
-                    "segmented download finished"
-                );
-            }
-            let changed = matches!(
-                &result,
-                Err(err) if err.failure().kind == DownloadFailureKind::FileChanged
-            );
-            if !changed || restarts >= MAX_RESTARTS {
-                break result;
-            }
-            restarts += 1;
-            tracing::warn!(
-                target: observability::DOWNLOAD_TARGET,
-                url = %url,
-                restarts,
-                "file on server changed, downloading again from the start with one connection"
-            );
-
-            let cancel = status.cancel_token.clone();
-            let prepared = tokio::select! {
-                biased;
-                _ = cancel.cancelled() => Err(DownloadError::Cancelled("download cancelled".to_string())),
-                prepared = prepare(&client, &url, &path, &config) => prepared,
-            };
-            match prepared {
-                Ok(info) if info.total_size > 0 => remote = info,
-                Ok(_) => {
-                    break Err(DownloadError::Failed {
-                        failure: DownloadFailure::new(DownloadFailureKind::FileChanged),
-                        message: "file on server changed and no longer reports its size"
-                            .to_string(),
-                    });
-                }
-                Err(err) => break Err(err),
-            }
-            status.restart(remote.total_size);
-            max_connections = 1;
-        };
-        let result = settle(claim, result).await;
-        let total = status.total_size.load(Ordering::Relaxed);
-        finish(&status, &url, total, started, result).await;
-    });
-}
-
-/// 在后台用一条连接整份下载大小未知的文件，失败后从头重来。
-///
-/// 重试规则与不支持 Range 的分段下载相同：每次失败都计数（从头重下不算
-/// 进展），超过 `max_attempts` 次或遇到无法恢复的错误才判定失败。
-pub(super) fn spawn_stream_download(ctx: StreamContext, claim: PathClaim) {
-    tokio::spawn(async move {
-        let started = Instant::now();
-        let cancel = ctx.status.cancel_token.clone();
-        let result = tokio::select! {
-            biased;
-            _ = cancel.cancelled() => Err(DownloadError::Cancelled("download cancelled".to_string())),
-            result = stream_with_retry(&ctx) => result,
-        };
-        let result = settle(claim, result).await;
-        let total = ctx.status.downloaded.load(Ordering::Relaxed);
-        finish(&ctx.status, &ctx.url, total, started, result).await;
-    });
-}
-
-async fn stream_with_retry(ctx: &StreamContext) -> Result<(), DownloadError> {
-    let config = &ctx.config;
-    let mut failures = 0u32;
-    loop {
-        let mut progressed = false;
-        let failure = match stream_whole(ctx, &mut progressed).await {
-            Ok(()) => return Ok(()),
-            Err(failure) => failure,
-        };
-        // 每次都从头开始，已计入的进度清零。
-        if progressed {
-            ctx.status.downloaded.store(0, Ordering::Relaxed);
-        }
-        failures += 1;
-        if failure.is_permanent() || failures > config.max_attempts {
-            let message = if failures > 1 {
-                format!("{failure}; still failing after {} retries", failures - 1)
-            } else {
-                failure.to_string()
-            };
-            return Err(DownloadError::Failed { failure: failure.to_failure(), message });
-        }
-        observability::request_retry(&ctx.url, failures, &failure);
-        let delay = failure
-            .retry_after()
-            .unwrap_or_else(|| backoff(config.retry_base_delay, config.retry_max_delay, failures));
-        tokio::time::sleep(delay).await;
-    }
-}
-
-/// 处理临时文件：下载成功时改名成目标文件，失败或取消时删除。
-///
-/// 改名失败（如目标文件正被占用）时下载算作失败。
-async fn settle(claim: PathClaim, result: Result<(), DownloadError>) -> Result<(), DownloadError> {
-    match result {
-        Ok(()) => claim.commit().await.map_err(|err| DownloadError::Failed {
-            failure: DownloadFailure::new(DownloadFailureKind::FileWrite),
-            message: format!("failed to move the downloaded file into place: {err}"),
-        }),
-        Err(err) => {
-            claim.discard();
-            Err(err)
-        }
-    }
-}
-
 /// 把下载结果写入状态。取消状态由 `DownloadStatus::snapshot` 统一呈现。
-async fn finish(
+pub(super) async fn finish(
     status: &DownloadStatus,
     url: &str,
-    total_size: u64,
     started: Instant,
     result: Result<(), DownloadError>,
 ) {
     match result {
         Ok(()) => {
             let elapsed = started.elapsed().as_millis() as u64;
-            observability::download_completed(url, total_size, elapsed);
+            let total = status
+                .total_size
+                .load(Ordering::Relaxed)
+                .max(status.downloaded.load(Ordering::Relaxed));
+            observability::download_completed(url, total, elapsed);
             status.mark_completed();
         }
         Err(DownloadError::Cancelled(_)) => {}
@@ -223,46 +60,98 @@ async fn finish(
     }
 }
 
-struct Scheduler {
+pub(super) struct Scheduler {
     ctx: Arc<DownloadContext>,
-    supports_range: bool,
-    max_connections: usize,
+    /// 能否断点续传、多连接；不能时只用一条连接，断线从头重下。
+    resumable: bool,
+    /// 任务自己的连接数上限；为 `None` 时跟随设置里的单任务连接数。
+    connections: Option<usize>,
     /// 当前允许的并发连接数，新连接被拒绝时下调。
     ceiling: usize,
-    /// 是否还允许切分出新连接。
-    growth_enabled: bool,
+    /// 还能不能切分出新连接：服务器不按范围回应新连接，或新连接拿到的
+    /// 版本和这一轮不同之后，不再切分。
+    growth_ok: bool,
     /// 新连接被拒绝后，在此之前不再增加连接。
     growth_paused_until: Option<Instant>,
     /// 新连接被拒绝的累计次数。
     rejected_connections: u32,
+    limiter: Arc<ConnectionLimiter>,
+    server: Arc<str>,
+    /// 名额释放或上限变化的通知。
+    limit_changes: watch::Receiver<u64>,
+    /// 上一次分配时有连接因为拿不到名额没开成。
+    blocked: bool,
+    /// 没有任何连接、在等名额时的登记（让别的任务的新增连接让路）。
+    first_wait: Option<FirstConnectionWait>,
+    /// 第一条请求的响应，交给第一段直接读。
+    initial: Option<(OpenResponse, ConnectionPermit)>,
     workers: JoinSet<()>,
     events_tx: mpsc::UnboundedSender<WorkerEvent>,
     events_rx: mpsc::UnboundedReceiver<WorkerEvent>,
 }
 
 impl Scheduler {
-    fn new(ctx: Arc<DownloadContext>, max_connections: usize, supports_range: bool) -> Self {
-        let max_connections = if supports_range {
-            max_connections.max(1)
-        } else {
-            1
-        };
+    pub(super) fn new(
+        ctx: Arc<DownloadContext>,
+        connections: Option<usize>,
+        resumable: bool,
+        limiter: Arc<ConnectionLimiter>,
+        server: Arc<str>,
+        initial: Option<(OpenResponse, ConnectionPermit)>,
+    ) -> Self {
         let (events_tx, events_rx) = mpsc::unbounded_channel();
-        Self {
+        let limit_changes = limiter.subscribe();
+        let mut scheduler = Self {
             ctx,
-            supports_range,
-            max_connections,
-            ceiling: max_connections,
-            growth_enabled: max_connections > 1,
+            resumable,
+            connections: if resumable { connections } else { Some(1) },
+            ceiling: 1,
+            growth_ok: true,
             growth_paused_until: None,
             rejected_connections: 0,
+            limiter,
+            server,
+            limit_changes,
+            blocked: false,
+            first_wait: None,
+            initial,
             workers: JoinSet::new(),
             events_tx,
             events_rx,
+        };
+        scheduler.ceiling = scheduler.max_connections();
+        scheduler
+    }
+
+    /// 当前的连接数上限（设置改了之后对新连接立刻生效）。
+    fn max_connections(&self) -> usize {
+        self.connections
+            .unwrap_or_else(|| self.limiter.limits().per_task)
+            .max(1)
+    }
+
+    /// 拿一个连接数名额；没有任何连接时优先，拿不到就登记在等。
+    fn permit(&mut self) -> Option<ConnectionPermit> {
+        let first = self.workers.is_empty();
+        let task_max = self.max_connections();
+        match self.limiter.try_acquire(&self.server, task_max, first) {
+            Some(permit) => {
+                if first {
+                    self.first_wait = None;
+                }
+                Some(permit)
+            }
+            None => {
+                self.blocked = true;
+                if first && self.first_wait.is_none() {
+                    self.first_wait = Some(self.limiter.wait_first(&self.server));
+                }
+                None
+            }
         }
     }
 
-    async fn run(mut self) -> Result<(), DownloadError> {
+    pub(super) async fn run(mut self) -> Result<(), DownloadError> {
         let cancel = self.ctx.status.cancel_token.clone();
         let result = loop {
             self.dispatch();
@@ -297,10 +186,15 @@ impl Scheduler {
                     }
                 }
                 _ = sleep_until(wake), if wake.is_some() => {}
+                _ = self.limit_changes.changed(), if self.blocked => {}
             }
         };
-        // 等连接真正退出（释放文件句柄）再返回，之后才能删除文件。
-        self.workers.shutdown().await;
+        // 停止这一轮：连接把收到的数据落盘后自己退出。等它们全部退出（释放
+        // 文件句柄）再返回，之后才能删除或改名文件，也不会有迟到的写入。
+        self.ctx.stop.cancel();
+        self.first_wait = None;
+        self.initial = None;
+        while self.workers.join_next().await.is_some() {}
         result
     }
 
@@ -309,17 +203,34 @@ impl Scheduler {
         let now = Instant::now();
         let ctx = Arc::clone(&self.ctx);
         let mut plan = ctx.plan();
+        self.limit_changes.mark_unchanged();
+        self.blocked = false;
+
+        // 设置里的连接数改了：没被服务器拒绝过时直接跟上，否则只往下调。
+        let max = self.max_connections();
+        if self.ceiling > max || self.rejected_connections == 0 {
+            self.ceiling = max;
+        }
 
         // 并发按存活的连接任务计：段写完后连接还要落盘、断开才真正退出。
         while self.workers.len() < self.ceiling.max(1) {
             let Some(id) = plan.ready_idle(now) else {
                 break;
             };
+            if let Some((open, permit)) = self.initial.take() {
+                let start = plan.start(id);
+                self.spawn(id, start, Some(open), permit);
+                continue;
+            }
+            let Some(permit) = self.permit() else {
+                break;
+            };
             let start = plan.start(id);
-            self.spawn(id, start);
+            self.spawn(id, start, None, permit);
         }
 
-        if !self.growth_enabled || plan.connecting() > 0 || plan.has_idle() {
+        let growth_enabled = self.resumable && self.growth_ok && max > 1;
+        if !growth_enabled || plan.connecting() > 0 || plan.has_idle() {
             return;
         }
         if let Some(until) = self.growth_paused_until {
@@ -328,23 +239,31 @@ impl Scheduler {
             }
             // 冷却结束：试探着把上限提高一级。
             self.growth_paused_until = None;
-            if self.ceiling < self.max_connections
-                && self.rejected_connections <= self.ctx.config.max_growth_probes
+            if self.ceiling < max && self.rejected_connections <= self.ctx.config.max_growth_probes
             {
                 self.ceiling += 1;
             }
         }
         if self.workers.len() < self.ceiling
+            && plan.can_split(self.ctx.config.min_segment_size)
+            && let Some(permit) = self.permit()
             && let Some((id, start)) = plan.split_largest(self.ctx.config.min_segment_size)
         {
-            self.spawn(id, start);
+            self.spawn(id, start, None, permit);
         }
     }
 
-    fn spawn(&mut self, id: SegmentId, start: u64) {
+    fn spawn(
+        &mut self,
+        id: SegmentId,
+        start: u64,
+        initial: Option<OpenResponse>,
+        permit: ConnectionPermit,
+    ) {
         let ctx = Arc::clone(&self.ctx);
         let events = self.events_tx.clone();
-        self.workers.spawn(run_segment(ctx, id, start, events));
+        self.workers
+            .spawn(run_segment(ctx, id, start, initial, permit, events));
     }
 
     /// 下一次需要主动检查的时间：等待中的区间到期，或增加连接的冷却结束。
@@ -360,7 +279,7 @@ impl Scheduler {
             .map(|t| t.max(now));
         let growth = self
             .growth_paused_until
-            .filter(|t| self.growth_enabled && *t > now);
+            .filter(|t| self.resumable && self.growth_ok && *t > now);
         match (idle, growth) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
@@ -373,6 +292,10 @@ impl Scheduler {
             return Ok(());
         };
 
+        if matches!(failure, Failure::Stopped) {
+            return Err(DownloadError::Cancelled("download cancelled".to_string()));
+        }
+
         let config = &self.ctx.config;
         let now = Instant::now();
         let mut plan = self.ctx.plan();
@@ -381,6 +304,31 @@ impl Scheduler {
         // 已经标记为 Done，不在 `plan.connected()` 里。
         let counted = plan.segments[id].state == SegmentState::Running { connected: true };
         let others_connected = plan.connected() - usize::from(counted);
+
+        // 新连接还没开始传输就发现版本不同：前一段的连接读的是这一轮原有的
+        // 响应，能接手就让它接着读完，不再加连接；没人能接手才整轮作废。
+        if matches!(failure, Failure::Changed(_)) && !connected {
+            match plan.release(id, false, now) {
+                // 前一条连接接着读（或已经把这一段收回去了），不再加连接。
+                Release::Merged { .. } | Release::Finished => {
+                    self.growth_ok = false;
+                    tracing::debug!(
+                        target: observability::DOWNLOAD_TARGET,
+                        url = %self.ctx.url,
+                        start = pos,
+                        "new connection saw a different version; the previous connection takes over"
+                    );
+                    return Ok(());
+                }
+                Release::Requeued { .. } => {
+                    observability::chunk_failed(&self.ctx.url, pos, end, &failure);
+                    return Err(DownloadError::Failed {
+                        failure: failure.to_failure(),
+                        message: failure.to_string(),
+                    });
+                }
+            }
+        }
 
         if matches!(failure, Failure::Io(_) | Failure::Changed(_))
             || (failure.is_permanent() && others_connected == 0)
@@ -392,8 +340,8 @@ impl Scheduler {
             });
         }
 
-        // 不支持 Range 时无法续传，只能从头重下，已计入的进度要扣掉。
-        if !self.supports_range && progressed {
+        // 不能续传时只能从头重下，已计入的进度要扣掉。
+        if !self.resumable && progressed {
             let discarded = plan.rewind(id);
             self.ctx
                 .status
@@ -407,7 +355,7 @@ impl Scheduler {
             self.rejected_connections += 1;
             self.ceiling = others_connected.max(1);
             if matches!(failure, Failure::RangeIgnored { .. }) {
-                self.growth_enabled = false;
+                self.growth_ok = false;
             }
             let cooldown = failure.retry_after().unwrap_or_else(|| {
                 backoff(
@@ -419,8 +367,8 @@ impl Scheduler {
             self.growth_paused_until = Some(now + cooldown);
         }
 
-        // 不支持 Range 时每次都从头开始，写入过数据也不算进展。
-        let fresh_start = rejected || (progressed && self.supports_range);
+        // 不能续传时每次都从头开始，写入过数据也不算进展。
+        let fresh_start = rejected || (progressed && self.resumable);
         let failures = if fresh_start {
             1
         } else {
@@ -436,7 +384,7 @@ impl Scheduler {
         // Range 已不可靠，也不再切分新连接。
         if failure.is_full_response() && matches!(release, Release::Requeued { .. }) {
             self.ctx.accept_full_response.store(true, Ordering::Relaxed);
-            self.growth_enabled = false;
+            self.growth_ok = false;
         }
 
         match release {
@@ -456,7 +404,7 @@ impl Scheduler {
 }
 
 /// 指数退避：`base * 2^(attempt-1)`，不超过 `max`。
-fn backoff(base: Duration, max: Duration, attempt: u32) -> Duration {
+pub(super) fn backoff(base: Duration, max: Duration, attempt: u32) -> Duration {
     let exponent = attempt.saturating_sub(1).min(16);
     base.saturating_mul(1 << exponent).min(max)
 }
@@ -470,23 +418,29 @@ async fn sleep_until(deadline: Option<Instant>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::download::DownloadFailureKind;
     use crate::download::chunk::SegmentConfig;
+    use crate::download::response::Validator;
     use crate::net::NetClient;
+    use sealantern_contract::download::DownloadConnectionLimits;
 
     const MB: u64 = 1024 * 1024;
 
     fn scheduler(total_size: u64) -> Scheduler {
         let client = NetClient::from_config(&Default::default()).unwrap();
-        let status = Arc::new(DownloadStatus::new(total_size));
+        let status = Arc::new(DownloadStatus::for_test(total_size));
         let ctx = Arc::new(DownloadContext::new(
             client,
             "http://localhost/file",
-            "/nonexistent/file",
+            "/nonexistent/file".into(),
             total_size,
             status,
             SegmentConfig::default(),
+            Validator::default(),
+            tokio_util::sync::CancellationToken::new(),
         ));
-        Scheduler::new(ctx, 8, true)
+        let limiter = Arc::new(ConnectionLimiter::new(DownloadConnectionLimits::default()));
+        Scheduler::new(ctx, Some(8), true, limiter, Arc::from("localhost:80"), None)
     }
 
     /// 第一段已连上，再切出第二段，返回第二段的编号。
@@ -495,6 +449,19 @@ mod tests {
         plan.start(0);
         plan.mark_connected(0);
         plan.split_largest(MB).unwrap().0
+    }
+
+    /// 第一段已写完退出；第二段之前断过线、现在重新发请求（还没连上）：
+    /// 没有前一段能接手它。
+    fn second_alone(scheduler: &Scheduler) -> SegmentId {
+        let second = split_once(scheduler);
+        let mut plan = scheduler.ctx.plan();
+        plan.mark_connected(second);
+        let remaining = plan.segments[0].remaining();
+        assert!(plan.claim(0, remaining).finished);
+        assert!(matches!(plan.release(second, false, Instant::now()), Release::Requeued { .. }));
+        plan.start(second);
+        second
     }
 
     #[test]
@@ -516,14 +483,30 @@ mod tests {
         let Err(DownloadError::Failed { failure, .. }) = scheduler.handle(event) else {
             panic!("write failure must fail the task");
         };
-        assert_eq!(failure.kind, crate::download::DownloadFailureKind::FileWrite);
+        assert_eq!(failure.kind, DownloadFailureKind::FileWrite);
     }
 
     #[test]
-    fn a_changed_file_stops_the_round_even_with_other_connections() {
+    fn a_new_connection_seeing_another_version_is_taken_over() {
         let mut scheduler = scheduler(10 * MB);
         let second = split_once(&scheduler);
-        let failure = Failure::Changed("server now reports 1 bytes".to_string());
+        let failure = Failure::Changed("server reports the file has changed (HTTP 412)".into());
+        let event = WorkerEvent::Failed {
+            id: second,
+            failure,
+            connected: false,
+            progressed: false,
+        };
+        assert!(scheduler.handle(event).is_ok(), "前一条连接能接手时不作废这一轮");
+        assert_eq!(scheduler.ctx.plan().segments[0].end, 10 * MB - 1, "区间并回前一段");
+        assert!(!scheduler.growth_ok, "不再加连接");
+    }
+
+    #[test]
+    fn a_changed_file_stops_the_round_when_no_one_can_take_over() {
+        let mut scheduler = scheduler(10 * MB);
+        let second = second_alone(&scheduler);
+        let failure = Failure::Changed("server reports the file has changed (HTTP 412)".into());
         let event = WorkerEvent::Failed {
             id: second,
             failure,
@@ -531,18 +514,30 @@ mod tests {
             progressed: false,
         };
         let Err(err) = scheduler.handle(event) else {
-            panic!("a changed file must stop this round");
+            panic!("no one can take over, the round must stop");
         };
         assert_eq!(err.failure().kind, DownloadFailureKind::FileChanged);
     }
 
     #[test]
-    fn whole_file_response_with_no_one_to_take_over_is_skipped_ahead() {
+    fn different_content_found_after_connecting_stops_the_round() {
         let mut scheduler = scheduler(10 * MB);
         let second = split_once(&scheduler);
-        // 第一段写完退出，第二段没有前一段可以并入。
-        let first_remaining = scheduler.ctx.plan().segments[0].remaining();
-        assert!(scheduler.ctx.plan().claim(0, first_remaining).finished);
+        scheduler.ctx.plan().mark_connected(second);
+        let failure = Failure::Changed("content at byte 5 differs".into());
+        let event = WorkerEvent::Failed {
+            id: second,
+            failure,
+            connected: true,
+            progressed: false,
+        };
+        assert!(scheduler.handle(event).is_err());
+    }
+
+    #[test]
+    fn whole_file_response_with_no_one_to_take_over_is_skipped_ahead() {
+        let mut scheduler = scheduler(10 * MB);
+        let second = second_alone(&scheduler);
 
         let failure = Failure::RangeIgnored { status: 200 };
         let event = WorkerEvent::Failed {
@@ -553,7 +548,7 @@ mod tests {
         };
         assert!(scheduler.handle(event).is_ok());
         assert!(scheduler.ctx.accept_full_response.load(Ordering::Relaxed));
-        assert!(!scheduler.growth_enabled);
+        assert!(!scheduler.growth_ok);
     }
 
     #[test]

@@ -2,14 +2,17 @@
 //!
 //! 提供动态分段的多连接下载（通过 `DownloadManager`；文件大小未知时单连接
 //! 整份下载）和一次性获取远程内容的工具。
-//! 调用方通过 `DownloadManager::instance()` 获取全局下载管理器实例，
-//! 使用 `create()` 或 `create_with_handle()` 启动下载任务。
+//! 整个软件共用 `DownloadManager::instance()` 这一个下载管理器，用
+//! `create()` 启动下载任务。
 
 pub(crate) mod chunk;
 pub mod failure;
+pub(crate) mod limits;
 pub mod manager;
 pub(crate) mod multi;
-pub(crate) mod ownership;
+pub(crate) mod parts;
+pub(crate) mod paths;
+pub(crate) mod response;
 #[cfg(test)]
 mod scenarios;
 pub(crate) mod segments;
@@ -20,7 +23,8 @@ pub(crate) mod tasks;
 mod test_server;
 
 pub use failure::{DownloadFailure, DownloadFailureKind};
-pub use manager::DownloadManager;
-pub use ownership::cleanup_stale_parts;
+pub use limits::{apply_connection_limits, connection_limits};
+pub use manager::{CreateError, CreatedTask, DownloadManager, DownloadSpec};
+pub use parts::cleanup_stale_parts;
 pub use single::{fetch_to_bytes, fetch_to_string};
 pub use status::{DownloadError, DownloadSegment, DownloadSnapshot, DownloadStatus};

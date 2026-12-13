@@ -103,7 +103,16 @@ impl SegmentPlan {
     /// 认领在写文件之前完成：切分只会以 `pos` 为界，所以已认领的字节
     /// 永远不会再分给别的连接。认领后这一段若已写完，同时把它标记为 `Done`，
     /// 保证不会有区间并入一个即将退出的连接。
+    ///
+    /// 写到终点时，紧接着的那一段如果还在等服务器回应、一个字节都没写，
+    /// 就把它的区间收回来接着写（同 Chrome：新连接真正开始写之前，前一条
+    /// 连接不停）。这样新连接失败（比如落到版本不同的节点）时，前一条连接
+    /// 还在，能接着把这一轮原有的版本读完；新连接回应后发现没东西可写，
+    /// 直接结束。
     pub fn claim(&mut self, id: SegmentId, len: u64) -> Claim {
+        if len >= self.segments[id].remaining() {
+            self.absorb_unstarted_next(id);
+        }
         let seg = &mut self.segments[id];
         let allowed = len.min(seg.remaining());
         seg.pos += allowed;
@@ -112,6 +121,22 @@ impl SegmentPlan {
             seg.state = SegmentState::Done;
         }
         Claim { allowed, finished }
+    }
+
+    /// 把紧接在 `id` 后面、还没开始传输的那一段的区间收归 `id`，那一段变成空的。
+    fn absorb_unstarted_next(&mut self, id: SegmentId) {
+        let end = self.segments[id].end;
+        let next = self.segments.iter().position(|s| {
+            s.start == end + 1
+                && s.pos == s.start
+                && s.state == SegmentState::Running { connected: false }
+        });
+        if let Some(next) = next {
+            let next_end = self.segments[next].end;
+            // 起点大于 0（切分出来的段），留下一个空区间。
+            self.segments[next].end = self.segments[next].start - 1;
+            self.segments[id].end = next_end;
+        }
     }
 
     /// 连接落盘成功：`start..upto` 已写入文件。
@@ -147,21 +172,31 @@ impl SegmentPlan {
         seg.pos
     }
 
-    /// 从剩余最多的已连接段中切出后半段，交给一条新连接。
-    ///
-    /// 只有两半都不小于 `min_segment_size` 时才切。返回新段编号和起点。
-    pub fn split_largest(&mut self, min_segment_size: u64) -> Option<(SegmentId, u64)> {
-        let min = min_segment_size.max(1);
-        let (donor, remaining) = self
-            .segments
+    /// 剩余最多的已连接段，以及它的剩余字节数。
+    fn largest_connected(&self) -> Option<(SegmentId, u64)> {
+        self.segments
             .iter()
             .enumerate()
             .filter(|(_, s)| s.state == SegmentState::Running { connected: true })
             .map(|(i, s)| (i, s.remaining()))
-            .max_by_key(|(_, r)| *r)?;
-        if remaining < min.saturating_mul(2) {
+            .max_by_key(|(_, r)| *r)
+    }
+
+    /// 现在能不能切出一条新连接（见 [`Self::split_largest`]）。
+    pub fn can_split(&self, min_segment_size: u64) -> bool {
+        let min = min_segment_size.max(1);
+        self.largest_connected()
+            .is_some_and(|(_, remaining)| remaining >= min.saturating_mul(2))
+    }
+
+    /// 从剩余最多的已连接段中切出后半段，交给一条新连接。
+    ///
+    /// 只有两半都不小于 `min_segment_size` 时才切。返回新段编号和起点。
+    pub fn split_largest(&mut self, min_segment_size: u64) -> Option<(SegmentId, u64)> {
+        if !self.can_split(min_segment_size) {
             return None;
         }
+        let (donor, remaining) = self.largest_connected()?;
 
         let donor_seg = &mut self.segments[donor];
         let mid = donor_seg.pos + remaining / 2;
@@ -341,7 +376,9 @@ mod tests {
     #[test]
     fn split_respects_minimum_segment_size() {
         let mut plan = connected_plan(100);
+        assert!(!plan.can_split(51));
         assert!(plan.split_largest(51).is_none());
+        assert!(plan.can_split(50));
         assert!(plan.split_largest(50).is_some());
     }
 
@@ -370,11 +407,48 @@ mod tests {
     fn no_merge_into_finished_donor() {
         let mut plan = connected_plan(100);
         let (id, _) = plan.split_largest(10).unwrap();
-        // 段 0 先写完自己的前半段
+        plan.mark_connected(id);
+        // 段 0 先写完自己的前半段（新段已经连上，不收回）
         assert!(plan.claim(0, 50).finished);
+        assert_eq!(plan.segments[0].end, 49);
         let release = plan.release(id, false, Instant::now());
         assert_eq!(release, Release::Requeued { failures: 1 });
         assert_eq!(plan.ready_idle(Instant::now()), Some(id));
+    }
+
+    #[test]
+    fn donor_keeps_writing_while_the_new_segment_has_not_started() {
+        let mut plan = connected_plan(100);
+        let (id, start) = plan.split_largest(10).unwrap();
+        assert_eq!(start, 50);
+        // 段 0 写到 50 时新段还没回应：段 0 接着写，新段变成空的。
+        assert_eq!(plan.claim(0, 60), Claim { allowed: 60, finished: false });
+        assert_eq!(plan.segments[0].end, 99);
+        assert_eq!(plan.segments[id].remaining(), 0);
+        // 新段之后回应或失败，都没有东西要写。
+        plan.mark_connected(id);
+        assert_eq!(plan.claim(id, 10), Claim { allowed: 0, finished: true });
+        assert_eq!(plan.claim(0, 1000), Claim { allowed: 40, finished: true });
+        assert!(plan.is_complete());
+        assert_disjoint(&plan, 100);
+    }
+
+    #[test]
+    fn reaching_the_end_exactly_also_takes_back_an_unstarted_segment() {
+        let mut plan = connected_plan(100);
+        let (id, _) = plan.split_largest(10).unwrap();
+        assert_eq!(plan.claim(0, 50), Claim { allowed: 50, finished: false });
+        assert_eq!(plan.segments[id].remaining(), 0);
+    }
+
+    #[test]
+    fn a_new_segment_that_started_writing_is_not_taken_back() {
+        let mut plan = connected_plan(100);
+        let (id, _) = plan.split_largest(10).unwrap();
+        plan.mark_connected(id);
+        plan.claim(id, 1);
+        assert_eq!(plan.claim(0, 60), Claim { allowed: 50, finished: true });
+        assert_eq!(plan.segments[id].end, 99);
     }
 
     #[test]

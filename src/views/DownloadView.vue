@@ -1,14 +1,23 @@
 <script setup lang="ts">
-import { ref, computed, watch, onMounted } from "vue";
+import { ref, computed, watch, onMounted, onActivated } from "vue";
 import { useRouter } from "vue-router";
 import DownloadForm from "@components/views/download/DownloadForm.vue";
 import DownloadServerForm from "@components/views/download/DownloadServerForm.vue";
+import DownloadConflictModal from "@components/views/download/DownloadConflictModal.vue";
 import { useToast } from "cmzya-modern-ui";
 import { useLoading } from "@composables/useAsync";
-import { downloadServerApi, type DownloadLink } from "@api/downloader";
+import {
+  downloadServerApi,
+  DownloadConflictError,
+  type DownloadConflict,
+  type DownloadConflictPolicy,
+  type DownloadLink,
+  type DownloadOptions,
+} from "@api/downloader";
+import { settingsApi } from "@api/settings";
 import { systemApi } from "@api/system";
 import { useCreateServerDraftStore } from "@stores/createServerDraft.ts";
-import { useDownloadStore } from "@stores/downloadStore";
+import { useDownloadStore, type TaskOrigin } from "@stores/downloadStore";
 import { i18n } from "@language";
 import { handleError } from "@utils/errorHandler";
 
@@ -18,7 +27,14 @@ const downloadStore = useDownloadStore();
 const toast = useToast();
 const { loading: submitting, start: startLoading, stop: stopLoading } = useLoading();
 
-const MAX_DOWNLOAD_THREADS = 64;
+/** 单任务连接数的取值上限，与后端 MAX_TASK_CONNECTIONS 一致。 */
+const MAX_TASK_CONNECTIONS = 64;
+
+/** 发起方标识：页面主文件加标签。 */
+const ORIGINS: Record<TaskOrigin, string> = {
+  file: "download_view.file",
+  server: "download_view.server",
+};
 
 type ThreadCountValidationResult =
   | { valid: true; value: number }
@@ -28,8 +44,12 @@ type ThreadCountValidationResult =
 const url = ref("");
 const savePath = ref("");
 const filename = ref("");
-// 默认值与后端 DEFAULT_DOWNLOAD_THREAD_COUNT 保持一致
+// 初始值取设置里的单任务连接数（加载设置后填入）
 const threadCount = ref("8");
+// 这里填的连接数不能超过设置里的总连接数
+const totalConnections = ref(MAX_TASK_CONNECTIONS);
+const maxThreads = computed(() => Math.min(MAX_TASK_CONNECTIONS, totalConnections.value));
+let connectionDefaultsApplied = false;
 
 // Server download state
 const serverTypes = ref<string[]>([]);
@@ -40,6 +60,11 @@ const serverSaveDir = ref("");
 const serverFilename = ref("server.jar");
 const serverThreadCount = ref("8");
 const info = ref<DownloadLink | null>(null);
+
+// 目标路径冲突时的弹窗：冲突种类、路径和按用户选择重新创建的办法
+const conflict = ref<DownloadConflict | null>(null);
+const conflictPath = ref("");
+let resolveConflict: ((policy: DownloadConflictPolicy | null) => void) | null = null;
 
 const loadingTypes = ref(false);
 const loadingVersions = ref(false);
@@ -174,7 +199,7 @@ function validateThreadCount(value: string): ThreadCountValidationResult {
   if (!/^[1-9]\d*$/.test(normalized)) return { valid: false, error: "non_positive" };
 
   const parsed = Number(normalized);
-  if (parsed > MAX_DOWNLOAD_THREADS) return { valid: false, error: "too_large" };
+  if (parsed > maxThreads.value) return { valid: false, error: "too_large" };
 
   return { valid: true, value: parsed };
 }
@@ -189,8 +214,23 @@ function checkThreadCount(value = threadCount.value) {
     non_positive: "download-file.thread_count_positive",
     too_large: "download-file.thread_count_too_big",
   }[result.error];
-  toast.error(i18n.t(messageKey));
+  toast.error(i18n.t(messageKey, { max: maxThreads.value }));
   return false;
+}
+
+/** 读取设置里的连接数：输入框初始值取单任务连接数，上限取总连接数。 */
+async function loadConnectionLimits() {
+  try {
+    const limits = (await settingsApi.get()).download_connections;
+    totalConnections.value = limits.total;
+    if (!connectionDefaultsApplied) {
+      connectionDefaultsApplied = true;
+      threadCount.value = String(limits.per_task);
+      serverThreadCount.value = String(limits.per_task);
+    }
+  } catch (e) {
+    console.error("Failed to load connection limits:", e);
+  }
 }
 
 function handleThreadCountChange(value: string) {
@@ -254,7 +294,7 @@ async function loadDownloadInfo(serverType: string, version: string) {
   try {
     const result = await downloadServerApi.getDownloadInfo(serverType, version);
     info.value = result;
-    serverFilename.value = result.fileName;
+    serverFilename.value = result.file_name;
   } catch (e) {
     toast.error(handleError(e));
   } finally {
@@ -285,6 +325,40 @@ function gotoCreatePage(sourcePath: string) {
   router.push("/create");
 }
 
+// 发起下载：第一次传“询问”，有冲突就弹窗，按用户的选择再创建一次。
+async function startDownload(
+  options: Omit<DownloadOptions, "on_conflict" | "origin">,
+  meta: { filename: string; savePath: string; origin: TaskOrigin },
+  policy: DownloadConflictPolicy = "ask",
+): Promise<void> {
+  try {
+    await downloadStore.startTask(
+      { ...options, on_conflict: policy, origin: ORIGINS[meta.origin] },
+      meta,
+    );
+  } catch (e) {
+    if (!(e instanceof DownloadConflictError)) throw e;
+    const chosen = await askConflict(e.conflict, options.save_path);
+    if (chosen) await startDownload(options, meta, chosen);
+  }
+}
+
+/** 弹出冲突弹窗，返回用户的选择；取消时返回 null。 */
+function askConflict(kind: DownloadConflict, path: string): Promise<DownloadConflictPolicy | null> {
+  conflictPath.value = path;
+  conflict.value = kind;
+  return new Promise((resolve) => {
+    resolveConflict = resolve;
+  });
+}
+
+function chooseConflict(policy: DownloadConflictPolicy | null) {
+  conflict.value = null;
+  const resolve = resolveConflict;
+  resolveConflict = null;
+  resolve?.(policy);
+}
+
 // Common methods
 async function cancelDownload() {
   try {
@@ -309,7 +383,7 @@ async function handleFileDownload() {
   const fullSavePath = normalizedSavePath + "/" + filename.value;
 
   try {
-    await downloadStore.startTask(
+    await startDownload(
       { url: url.value, save_path: fullSavePath, thread_count: threadCountInt },
       { filename: filename.value, savePath: fullSavePath, origin: "file" },
     );
@@ -331,11 +405,12 @@ async function handleServerDownload() {
   const targetPath = buildServerSavePath();
 
   try {
-    await downloadStore.startTask(
+    await startDownload(
       {
         url: info.value.url,
         save_path: targetPath,
         thread_count: parseInt(serverThreadCount.value, 10),
+        sha256: info.value.sha256,
       },
       { filename: serverFilename.value, savePath: targetPath, origin: "server" },
     );
@@ -367,6 +442,11 @@ watch(taskError, (newError) => {
 
 onMounted(() => {
   loadServerTypes();
+  void loadConnectionLimits();
+});
+
+onActivated(() => {
+  void loadConnectionLimits();
 });
 </script>
 
@@ -409,7 +489,7 @@ onMounted(() => {
           <cmz-button
             variant="outline"
             :disabled="!canGoCreate"
-            @click="gotoCreatePage(buildServerSavePath())"
+            @click="gotoCreatePage(downloadStore.savePath)"
           >
             {{ i18n.t("downloadServerView.actions.goCreatePage") }}
           </cmz-button>
@@ -447,6 +527,13 @@ onMounted(() => {
         </div>
       </cmz-card>
     </div>
+    <DownloadConflictModal
+      :conflict="conflict"
+      :path="conflictPath"
+      @overwrite="chooseConflict('overwrite')"
+      @rename="chooseConflict('rename')"
+      @close="chooseConflict(null)"
+    />
   </div>
 </template>
 
