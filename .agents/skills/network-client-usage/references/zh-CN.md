@@ -203,6 +203,6 @@ service.clear(&id).await?;                       // 删掉已结束的任务
 ## 参考
 
 - 全局网络运行时：`crates/infra/src/net/runtime.rs`
-- 下载管理器：`crates/infra/src/download/{manager.rs,multi.rs,tasks.rs,single.rs}`
+- 下载引擎：`crates/infra/src/download/`（`manager.rs` 任务表和对外接口，`task.rs` 一个任务从第一条请求到改名的全过程，`scheduler.rs` 分段调度，`connection.rs` 一条连接，`paths.rs` 目标路径和冲突，`fetch.rs` 一次性读取）
 - 应用下载服务：`application/src/service/download.rs`
 - 插件安全客户端（保持独立）：`crates/infra/src/net/plugin/`

@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
-use crate::download::failure::{DownloadFailure, DownloadFailureKind};
+use crate::download::error::{DownloadFailure, DownloadFailureKind};
 use crate::download::segments::SegmentPlan;
 use crate::observability;
 
@@ -106,7 +106,7 @@ pub struct DownloadStatus {
     plan: Mutex<Option<Arc<Mutex<SegmentPlan>>>>,
     /// 最近一轮分段下载的上下文，供场景测试检查连接数等内部状态。
     #[cfg(test)]
-    pub(super) last_context: Mutex<Option<Arc<crate::download::chunk::DownloadContext>>>,
+    pub(super) last_context: Mutex<Option<Arc<crate::download::connection::DownloadContext>>>,
 }
 
 impl std::fmt::Debug for DownloadStatus {

@@ -3,7 +3,7 @@
 //! 把整个响应读进内存，返回文本或字节，适用于 API 请求、小文件等场景。
 //! 下载文件到磁盘请使用 `DownloadManager`。
 
-use crate::download::failure::DownloadError;
+use crate::download::error::DownloadError;
 use crate::net::client::NetClient;
 use crate::observability;
 

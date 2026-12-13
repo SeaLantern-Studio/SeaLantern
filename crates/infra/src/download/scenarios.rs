@@ -14,9 +14,9 @@ use std::time::{Duration, Instant};
 
 use sealantern_contract::download::{DownloadConflictPolicy, DownloadConnectionLimits};
 
-use crate::download::chunk::DownloadContext;
 use crate::download::config::SegmentConfig;
-use crate::download::failure::{DownloadFailure, DownloadFailureKind};
+use crate::download::connection::DownloadContext;
+use crate::download::error::{DownloadFailure, DownloadFailureKind};
 use crate::download::manager::{DownloadManager, DownloadSpec};
 use crate::download::status::{DownloadSnapshot, DownloadStatus};
 use crate::download::test_server::{self, ServerConfig, TestServer};

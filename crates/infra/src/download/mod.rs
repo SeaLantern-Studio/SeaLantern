@@ -5,29 +5,29 @@
 //! 整个软件共用 `DownloadManager::instance()` 这一个下载管理器，用
 //! `create()` 启动下载任务。
 
-pub(crate) mod chunk;
 pub(crate) mod config;
-pub mod failure;
+pub(crate) mod connection;
+pub mod error;
+pub(crate) mod fetch;
 pub(crate) mod limits;
 pub mod manager;
-pub(crate) mod multi;
 pub(crate) mod parts;
 pub(crate) mod paths;
 pub(crate) mod response;
 #[cfg(test)]
 mod scenarios;
+pub(crate) mod scheduler;
 pub(crate) mod segments;
-pub(crate) mod single;
 pub mod status;
-pub(crate) mod tasks;
+pub(crate) mod task;
 #[cfg(test)]
 mod test_server;
 
-pub use failure::{DownloadError, DownloadFailure, DownloadFailureKind};
+pub use error::{DownloadError, DownloadFailure, DownloadFailureKind};
+pub use fetch::{fetch_to_bytes, fetch_to_string};
 pub use limits::{apply_connection_limits, connection_limits};
 pub use manager::{
     ClearError, CreateError, CreatedTask, DownloadManager, DownloadSpec, InvalidOrigin,
 };
 pub use parts::cleanup_stale_parts;
-pub use single::{fetch_to_bytes, fetch_to_string};
 pub use status::{DownloadSegment, DownloadSnapshot, DownloadStatus};

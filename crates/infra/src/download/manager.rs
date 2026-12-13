@@ -19,9 +19,9 @@ use uuid::Uuid;
 
 use crate::download::config::SegmentConfig;
 use crate::download::limits::{ConnectionLimiter, global_limiter, server_key};
-use crate::download::multi::{Downloader, TaskJob, run_task};
 use crate::download::paths::{self, ClaimError, Claimed};
 use crate::download::status::{DownloadSnapshot, DownloadStatus};
+use crate::download::task::{Downloader, TaskJob, run_task};
 use crate::net::client::NetClient;
 use crate::net::{ClientProvider, global_client_provider};
 use crate::observability;
@@ -355,7 +355,7 @@ fn is_valid_origin(origin: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::download::failure::DownloadFailureKind;
+    use crate::download::error::DownloadFailureKind;
     use crate::download::paths::{Paths, path_key};
 
     fn manager() -> DownloadManager {

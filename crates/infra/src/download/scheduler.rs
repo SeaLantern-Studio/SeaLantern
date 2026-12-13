@@ -28,11 +28,11 @@ use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
 
-use crate::download::chunk::{
+use crate::download::config::backoff;
+use crate::download::connection::{
     DownloadContext, OpenResponse, WorkerEvent, run_segment, uncounted_retry_delay,
 };
-use crate::download::config::backoff;
-use crate::download::failure::{DownloadError, Failure};
+use crate::download::error::{DownloadError, Failure};
 use crate::download::limits::{ConnectionLimiter, ConnectionPermit, FirstConnectionWait};
 use crate::download::segments::{Release, SegmentId, SegmentState};
 use crate::observability;

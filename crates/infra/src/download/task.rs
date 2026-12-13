@@ -4,14 +4,14 @@
 //! 响应头得到文件大小、是否支持分段和版本校验信息，响应体直接作为第一段
 //! 继续读。之后的流程：
 //!
-//! - 大小已知：建好预分配的临时文件，交给调度器逐步加连接（见 `tasks.rs`）；
+//! - 大小已知：建好预分配的临时文件，交给调度器逐步加连接（见 `scheduler.rs`）；
 //!   能不能多连接、断线能不能续传，取决于服务器是否支持分段，以及有没有
 //!   办法确认各次请求拿到的是同一份文件（强校验信息或任务带的 sha256）。
 //! - 大小未知：一条连接整份下载，失败后从头重来。
 //! - 大小为 0：直接得到空文件。
 //!
 //! 下载期间发现服务器上的文件变了、又没有连接能接着把它读完（见
-//! `tasks.rs`），就换一个新的临时文件从头重下，最多 `MAX_RESTARTS` 次；重下
+//! `scheduler.rs`），就换一个新的临时文件从头重下，最多 `MAX_RESTARTS` 次；重下
 //! 时按第一次的规则重新判断能用几条连接（同 Chrome）。下完后先刷盘、校验
 //! sha256（如有），再改名成目标文件。
 
@@ -23,18 +23,18 @@ use std::time::Instant;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use crate::download::chunk::{
+use crate::download::config::SegmentConfig;
+use crate::download::connection::{
     Clients, DownloadContext, OpenResponse, StreamContext, retry_uncounted, send, stream_whole,
     uncounted_retry_delay,
 };
-use crate::download::config::SegmentConfig;
-use crate::download::failure::{DownloadError, DownloadFailure, DownloadFailureKind, Failure};
+use crate::download::error::{DownloadError, DownloadFailure, DownloadFailureKind, Failure};
 use crate::download::limits::{ConnectionLimiter, ConnectionPermit};
 use crate::download::parts::PartFile;
 use crate::download::paths::{self, Reservation};
 use crate::download::response::{RangeSupport, RemoteInfo, Validator, check_response};
+use crate::download::scheduler::Scheduler;
 use crate::download::status::DownloadStatus;
-use crate::download::tasks::Scheduler;
 use crate::net::ClientProvider;
 use crate::net::client::NetClient;
 use crate::observability;

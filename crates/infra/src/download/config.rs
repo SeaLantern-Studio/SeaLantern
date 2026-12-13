@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use crate::download::failure::Failure;
+use crate::download::error::Failure;
 
 /// 分段下载的调度参数。
 #[derive(Debug, Clone)]

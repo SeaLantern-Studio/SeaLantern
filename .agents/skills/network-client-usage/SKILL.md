@@ -218,7 +218,7 @@ Verify each item when writing or reviewing code:
 ## References
 
 - Global network runtime: `crates/infra/src/net/runtime.rs`
-- Download manager: `crates/infra/src/download/{manager.rs,multi.rs,tasks.rs,single.rs}`
+- Download engine: `crates/infra/src/download/` (`manager.rs` task table and public API, `task.rs` one task from first request to rename, `scheduler.rs` segment scheduling, `connection.rs` one connection, `paths.rs` target paths and conflicts, `fetch.rs` one-shot fetches)
 - Application download service: `application/src/service/download.rs`
 - Plugin secure client (stays standalone): `crates/infra/src/net/plugin/`
 

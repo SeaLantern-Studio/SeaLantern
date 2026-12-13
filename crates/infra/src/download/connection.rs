@@ -21,7 +21,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use tokio_util::sync::CancellationToken;
 
 use crate::download::config::SegmentConfig;
-use crate::download::failure::Failure;
+use crate::download::error::Failure;
 use crate::download::limits::ConnectionPermit;
 use crate::download::response::{Accepted, Validator, check_response};
 use crate::download::segments::{SegmentId, SegmentPlan};
