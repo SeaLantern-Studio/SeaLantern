@@ -301,6 +301,11 @@ impl HttpError {
                 code: "download_task_not_found",
                 message: error.to_string(),
             },
+            DownloadServiceError::TaskNotFinished => Self {
+                status: StatusCode::CONFLICT,
+                code: "download_task_not_finished",
+                message: error.to_string(),
+            },
             DownloadServiceError::InvalidInput => Self {
                 status: StatusCode::BAD_REQUEST,
                 code: "invalid_input",

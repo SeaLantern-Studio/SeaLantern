@@ -1140,7 +1140,6 @@
     "browse": "瀏覽",
     "downloading": "正在下載資源...",
     "status-finished": "下載已完成",
-    "failed": "下載失敗",
     "completed": "已完成",
     "filename_placeholder": "请输入文件名（如 server.jar）"
   },
@@ -1171,8 +1170,6 @@
   "downloadServerView": {
     "title": "下載伺服器端",
     "status": {
-      "failed": "下載失敗",
-      "finished": "下載完成",
       "downloading": "下載中",
       "cancelled": "已取消"
     },
@@ -1196,7 +1193,6 @@
       "pickFolder": "選擇目錄",
       "cancel": "取消",
       "startDownload": "開始下載",
-      "downloading": "下載中",
       "goCreatePage": "前往建立伺服器"
     }
   },

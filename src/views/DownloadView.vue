@@ -17,7 +17,7 @@ import {
 import { settingsApi } from "@api/settings";
 import { systemApi } from "@api/system";
 import { useCreateServerDraftStore } from "@stores/createServerDraft.ts";
-import { useDownloadStore, type TaskOrigin } from "@stores/downloadStore";
+import { useDownloadStore } from "@stores/downloadStore";
 import { i18n } from "@language";
 import { handleError } from "@utils/errorHandler";
 
@@ -30,8 +30,11 @@ const { loading: submitting, start: startLoading, stop: stopLoading } = useLoadi
 /** 单任务连接数的取值上限，与后端 MAX_TASK_CONNECTIONS 一致。 */
 const MAX_TASK_CONNECTIONS = 64;
 
+/** 下载页的两个标签：下载服务端、自定义下载 */
+type Tab = "server" | "file";
+
 /** 发起方标识：页面主文件加标签。 */
-const ORIGINS: Record<TaskOrigin, string> = {
+const ORIGINS: Record<Tab, string> = {
   file: "download_view.file",
   server: "download_view.server",
 };
@@ -72,18 +75,14 @@ const loadingInfo = ref(false);
 const threadCountInvalid = ref(false);
 const serverThreadCountInvalid = ref(false);
 
-// 下载任务状态（来自全局 store，任意页面可读，顶部任务球依赖此）
-const isDownloading = computed(() => downloadStore.isDownloading);
-const isFinished = computed(() => downloadStore.isFinished);
-const taskError = computed(() => downloadStore.taskError);
-const taskOriginTab = computed(() => downloadStore.taskOriginTab);
+// 正在发创建请求的标签：下载按钮只在这一下转圈，建好就恢复，进度看任务球
+const creatingTab = ref<Tab | null>(null);
 const loadingAny = computed(() => loadingTypes.value || loadingVersions.value || loadingInfo.value);
-const combinedLoading = computed(() => submitting.value || isDownloading.value || loadingAny.value);
+const combinedLoading = computed(() => submitting.value || loadingAny.value);
 
 // File download computed properties
 const canFileDownload = computed(() => {
   if (
-    isDownloading.value ||
     url.value.trim() === "" ||
     savePath.value.trim() === "" ||
     filename.value.trim() === "" ||
@@ -125,25 +124,10 @@ const canServerDownload = computed(() => {
   return validateThreadCount(serverThreadCount.value).valid;
 });
 
-const canGoCreate = computed(() => {
-  return taskOriginTab.value === "server" && isFinished.value && !taskError.value;
-});
+/** 下载服务端标签最新的那个任务；“前往创建”看它有没有完成 */
+const latestServerTask = computed(() => downloadStore.latestOf(ORIGINS.server));
 
-const fileDownloadButtonLabel = computed(() => {
-  if (isDownloading.value && taskOriginTab.value === "file")
-    return i18n.t("download-file.downloading");
-  if (isFinished.value && taskOriginTab.value === "file" && !taskError.value)
-    return i18n.t("downloadServerView.status.finished");
-  return i18n.t("download-file.download");
-});
-
-const serverDownloadButtonLabel = computed(() => {
-  if (isDownloading.value && taskOriginTab.value === "server")
-    return i18n.t("downloadServerView.actions.downloading");
-  if (isFinished.value && taskOriginTab.value === "server" && !taskError.value)
-    return i18n.t("downloadServerView.status.finished");
-  return i18n.t("downloadServerView.actions.startDownload");
-});
+const canGoCreate = computed(() => latestServerTask.value?.status === "Completed");
 
 const savePathPreview = computed(() => {
   if (!serverSaveDir.value.trim() || !serverFilename.value.trim()) return "";
@@ -328,18 +312,19 @@ function gotoCreatePage(sourcePath: string) {
 // 发起下载：第一次传“询问”，有冲突就弹窗，按用户的选择再创建一次。
 async function startDownload(
   options: Omit<DownloadOptions, "on_conflict" | "origin">,
-  meta: { filename: string; savePath: string; origin: TaskOrigin },
+  tab: Tab,
   policy: DownloadConflictPolicy = "ask",
 ): Promise<void> {
+  creatingTab.value = tab;
   try {
-    await downloadStore.startTask(
-      { ...options, on_conflict: policy, origin: ORIGINS[meta.origin] },
-      meta,
-    );
+    await downloadStore.startTask({ ...options, on_conflict: policy, origin: ORIGINS[tab] });
   } catch (e) {
     if (!(e instanceof DownloadConflictError)) throw e;
+    creatingTab.value = null;
     const chosen = await askConflict(e.conflict, options.save_path);
-    if (chosen) await startDownload(options, meta, chosen);
+    if (chosen) await startDownload(options, tab, chosen);
+  } finally {
+    creatingTab.value = null;
   }
 }
 
@@ -359,17 +344,6 @@ function chooseConflict(policy: DownloadConflictPolicy | null) {
   resolve?.(policy);
 }
 
-// Common methods
-async function cancelDownload() {
-  try {
-    await downloadStore.cancelTask();
-  } catch (e) {
-    toast.error(handleError(e));
-  } finally {
-    stopLoading();
-  }
-}
-
 async function handleFileDownload() {
   if (combinedLoading.value) return;
 
@@ -385,10 +359,8 @@ async function handleFileDownload() {
   try {
     await startDownload(
       { url: url.value, save_path: fullSavePath, thread_count: threadCountInt },
-      { filename: filename.value, savePath: fullSavePath, origin: "file" },
+      "file",
     );
-
-    if (taskError.value) toast.error(taskError.value);
   } catch (e) {
     toast.error(handleError(e));
   } finally {
@@ -412,12 +384,8 @@ async function handleServerDownload() {
         thread_count: parseInt(serverThreadCount.value, 10),
         sha256: info.value.sha256,
       },
-      { filename: serverFilename.value, savePath: targetPath, origin: "server" },
+      "server",
     );
-
-    if (taskError.value) {
-      toast.error(taskError.value);
-    }
   } catch (e) {
     toast.error(handleError(e));
   } finally {
@@ -434,10 +402,6 @@ watch(selectedVersion, (val) => {
   if (selectedType.value && val) {
     loadDownloadInfo(selectedType.value, val);
   }
-});
-
-watch(taskError, (newError) => {
-  if (newError) toast.error(newError);
 });
 
 onMounted(() => {
@@ -465,7 +429,6 @@ onActivated(() => {
           :thread-count-invalid="serverThreadCountInvalid"
           :loading-types="loadingTypes"
           :loading-versions="loadingVersions"
-          :is-downloading="isDownloading"
           :save-path-preview="savePathPreview"
           :info-url="info?.url"
           @update:selected-type="selectedType = $event"
@@ -478,18 +441,16 @@ onActivated(() => {
         />
         <div class="card-actions">
           <cmz-button
-            :variant="isFinished && taskOriginTab === 'server' && !taskError ? 'solid' : undefined"
-            :color="isFinished && taskOriginTab === 'server' && !taskError ? '#22c55e' : undefined"
             :disabled="!canServerDownload"
             @click="handleServerDownload"
-            :loading="isDownloading && taskOriginTab === 'server'"
+            :loading="creatingTab === 'server'"
           >
-            {{ serverDownloadButtonLabel }}
+            {{ i18n.t("downloadServerView.actions.startDownload") }}
           </cmz-button>
           <cmz-button
             variant="outline"
             :disabled="!canGoCreate"
-            @click="gotoCreatePage(downloadStore.savePath)"
+            @click="latestServerTask && gotoCreatePage(latestServerTask.savePath)"
           >
             {{ i18n.t("downloadServerView.actions.goCreatePage") }}
           </cmz-button>
@@ -503,7 +464,6 @@ onActivated(() => {
           :filename="filename"
           :thread-count="threadCount"
           :thread-count-invalid="threadCountInvalid"
-          :is-downloading="isDownloading"
           @update:url="handleUrlChange"
           @update:save-path="savePath = $event"
           @update:filename="filename = $event"
@@ -513,16 +473,11 @@ onActivated(() => {
         />
         <div class="card-actions">
           <cmz-button
-            :variant="isFinished && taskOriginTab === 'file' && !taskError ? 'solid' : undefined"
-            :color="isFinished && taskOriginTab === 'file' && !taskError ? '#22c55e' : undefined"
             :disabled="!canFileDownload"
             @click="handleFileDownload"
-            :loading="isDownloading && taskOriginTab === 'file'"
+            :loading="creatingTab === 'file'"
           >
-            {{ fileDownloadButtonLabel }}
-          </cmz-button>
-          <cmz-button variant="outline" @click="cancelDownload">
-            {{ i18n.t("download-file.cancel") }}
+            {{ i18n.t("download-file.download") }}
           </cmz-button>
         </div>
       </cmz-card>

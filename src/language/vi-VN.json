@@ -1140,7 +1140,6 @@
     "browse": "Duyệt",
     "downloading": "Đang tải xuống tài nguyên...",
     "status-finished": "Tải xuống hoàn tất",
-    "failed": "Tải xuống thất bại",
     "completed": "Đã hoàn thành",
     "filename_placeholder": "请输入文件名（如 server.jar）"
   },
@@ -1171,8 +1170,6 @@
   "downloadServerView": {
     "title": "Tải xuống máy chủ",
     "status": {
-      "failed": "Tải xuống thất bại",
-      "finished": "Tải xuống hoàn tất",
       "downloading": "Đang tải xuống",
       "cancelled": "Đã hủy"
     },
@@ -1196,7 +1193,6 @@
       "pickFolder": "Chọn thư mục",
       "cancel": "Hủy",
       "startDownload": "Bắt đầu tải xuống",
-      "downloading": "Đang tải xuống",
       "goCreatePage": "Đi tới tạo máy chủ"
     }
   },

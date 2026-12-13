@@ -56,6 +56,15 @@ function conflictOf(error: unknown): DownloadConflict | null {
   }
 }
 
+/**
+ * 认出后端返回的“找不到任务”：Tauri 下是错误码，HTTP 下是错误说明。
+ */
+export function isTaskNotFound(error: unknown): boolean {
+  const text =
+    typeof error === "string" ? error : error instanceof Error ? error.message : String(error);
+  return text === "task_not_found" || text === "download task not found";
+}
+
 /** 一段已下载的部分 `[start, end)`；`start` 是这一段的起点，创建后不变。 */
 export interface DownloadSegment {
   start: number;
@@ -161,8 +170,7 @@ export const downloadApi = {
   async downloadFile(options: DownloadOptions): Promise<DownloadTaskInfo> {
     // 后端 download_create 接收 request 结构体参数（snake_case 字段）；
     // 未指定线程数时不传，由后端使用默认值；传了就原样交给后端校验。
-    // 返回创建后的第一份进度：启动阶段就失败的任务此时已结束并被后端移除，
-    // 之后再查询会找不到，调用方要先看这份结果。
+    // 返回创建后的第一份进度。
     // 目标路径冲突时抛出 DownloadConflictError，调用方按冲突种类处理。
     try {
       return await invoke<DownloadTaskInfo>("download_create", {
@@ -189,10 +197,25 @@ export const downloadApi = {
   },
 
   /**
-   * 取消下载任务，返回任务最终的信息：来不及取消时是已完成或失败的任务
+   * 查询任务列表，从新到旧排，包括已结束、还没清除的任务；给了发起方标识时只返回这个标识的
+   */
+  async listTasks(origin?: string): Promise<DownloadTaskInfo[]> {
+    return invoke<DownloadTaskInfo[]>("download_list", origin ? { origin } : {});
+  },
+
+  /**
+   * 取消下载任务，返回任务最终的信息：来不及取消时是已完成或失败的任务。
+   * 取消后任务留在列表里，要删掉用 clearTask
    */
   async cancelDownloadTask(id: string): Promise<DownloadTaskInfo> {
     return invoke<DownloadTaskInfo>("download_cancel", { id });
+  },
+
+  /**
+   * 从列表里删掉一个已结束的任务，不动磁盘上的文件；还没结束的任务要先取消
+   */
+  async clearTask(id: string): Promise<void> {
+    await invoke<void>("download_clear", { id });
   },
 
   /**

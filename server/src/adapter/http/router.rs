@@ -105,9 +105,10 @@ pub fn build_router(services: AppServices, assets: FrontendAssets<'static>) -> R
         Router::new().route("/provisioning/inspect", post(handlers::inspect_server));
 
     let download_routes = Router::new()
-        .route("/downloads", post(handlers::create_download))
+        .route("/downloads", post(handlers::create_download).get(handlers::list_downloads))
         .route("/downloads/{id}", get(handlers::query_download))
-        .route("/downloads/{id}", axum::routing::delete(handlers::cancel_download));
+        .route("/downloads/{id}", axum::routing::delete(handlers::cancel_download))
+        .route("/downloads/{id}/clear", post(handlers::clear_download));
 
     Router::new()
         .nest(API_PREFIX, instance_routes)

@@ -24,7 +24,9 @@ mod test_server;
 
 pub use failure::{DownloadFailure, DownloadFailureKind};
 pub use limits::{apply_connection_limits, connection_limits};
-pub use manager::{CreateError, CreatedTask, DownloadManager, DownloadSpec};
+pub use manager::{
+    ClearError, CreateError, CreatedTask, DownloadManager, DownloadSpec, InvalidOrigin,
+};
 pub use parts::cleanup_stale_parts;
 pub use single::{fetch_to_bytes, fetch_to_string};
 pub use status::{DownloadError, DownloadSegment, DownloadSnapshot, DownloadStatus};

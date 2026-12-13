@@ -3,22 +3,14 @@ import { ref, computed, watch } from "vue";
 import {
   describeDownloadError,
   downloadApi,
-  DownloadConflictError,
+  isTaskNotFound,
   type DownloadTaskInfo,
   type DownloadOptions,
 } from "@api/downloader";
-import { i18n } from "@language";
 
-/**
- * 下载任务来源标识
- * - server: 下载服务端
- * - file: 自定义下载
- */
-export type TaskOrigin = "server" | "file";
-
-/** 完成态自动消失延时，用户没查看的情况 */
+/** 结束结果没看过，30 秒后收起 */
 const AUTO_DISMISS_MS = 30_000;
-/** 用户看过了再关面板，8s 后撅掉 */
+/** 看过（打开过面板）后关面板，8 秒后收起 */
 const VIEWED_DISMISS_MS = 8_000;
 
 /** 轮询间隔 */
@@ -26,7 +18,9 @@ const POLL_INTERVAL_MS = 800;
 
 /** 任务列表里的一项：后端的任务信息，加上界面要用的几个字段 */
 export interface TaskEntry extends DownloadTaskInfo {
+  /** 保存路径的最后一段 */
   filename: string;
+  /** 实际保存路径 */
   savePath: string;
   /** 瞬时速度，字节/秒 */
   speed: number;
@@ -35,6 +29,14 @@ export interface TaskEntry extends DownloadTaskInfo {
   /** 任务球上不再显示它的结束结果 */
   dismissed: boolean;
 }
+
+/** 等一个任务结束的结果 */
+export type TaskWaitResult =
+  | { kind: "completed"; task: TaskEntry }
+  | { kind: "failed"; task: TaskEntry; message: string }
+  | { kind: "cancelled"; task: TaskEntry }
+  /** 任务从列表里没了（被清除，或后端重启） */
+  | { kind: "gone" };
 
 /** 失败（不含取消） */
 export function isFailedEntry(t: DownloadTaskInfo): boolean {
@@ -46,84 +48,40 @@ export function isWaitingEntry(t: DownloadTaskInfo): boolean {
   return !t.is_finished && t.status === "Pending";
 }
 
+function fileNameOf(path: string): string {
+  return path.split(/[\\/]/).pop() || path;
+}
+
+/** 一个任务结束了，按结果分类 */
+function resultOf(entry: TaskEntry): TaskWaitResult {
+  if (entry.status === "Completed") return { kind: "completed", task: entry };
+  if (entry.error_code === "cancelled") return { kind: "cancelled", task: entry };
+  return { kind: "failed", task: entry, message: describeDownloadError(entry) ?? "" };
+}
+
 /**
- * 全局下载任务 store
- * 把原来 downloader.ts 里 useDownload() 的局部 taskInfo 提升成全局状态，
- * 这样任意页面都能读下载进度，顶部任务球就靠这个
+ * 全局下载任务 store：任务列表来自后端，任务球、面板、下载页、创建服务器页都读它
  */
 export const useDownloadStore = defineStore("download", () => {
-  // 当前任务，单任务模型，预留多任务扩展，null 表示没活儿
-  const currentTask = ref<DownloadTaskInfo | null>(null);
-  const taskOriginTab = ref<TaskOrigin | null>(null);
-  // 展示用元信息，详情面板要用的
-  const filename = ref("");
-  const savePath = ref("");
-  // 用户看没看过完成结果，控制任务球自动消失
-  const viewed = ref(false);
-  // 详情面板开没开
-  const panelOpen = ref(false);
-  // 看过之后关面板的宽限期，8s 内还显示，然后撅掉
-  const viewedGracePeriod = ref(false);
-  // 瞬时速度，字节/秒
-  const speed = ref(0);
-  // 全部任务，从新到旧；任务球和面板用它
+  /** 全部任务，从新到旧，来自后端列表 */
   const tasks = ref<TaskEntry[]>([]);
-  // 任务球结束结果的消失计时
-  let resultTimer: number | null = null;
+  /** 任务球面板开没开 */
+  const panelOpen = ref(false);
 
+  // 任务球结束结果的收起计时
+  let resultTimer: number | null = null;
   let pollTimer: number | null = null;
-  let dismissTimer: number | null = null;
-  // 看过之后关面板的延时消失计时器
-  let viewedDismissTimer: number | null = null;
-  // 会话计数，防止旧轮询往新任务里写状态
-  let activeSession = 0;
-  // 上次轮询的已下载量和时间戳，算瞬时速度用
-  let lastDownloaded = 0;
-  let lastTimestamp = 0;
+  // 一次查询还没回来时不并发发下一次，回来后再补查一次
+  let refreshing: Promise<void> | null = null;
+  let refreshAgain = false;
+  // 这次查询发出之后才创建的任务：这次的结果里还没有，不能当成“没了”
+  let createdDuringRefresh = new Set<string>();
+  // 每个任务上一次查询的已下载量和时间，算速度用
+  const lastSample = new Map<string, { downloaded: number; time: number }>();
+  // 正在等某个任务结束的调用方：任务编号 → 收到结果时调用
+  const waiters = new Map<string, Set<(result: TaskWaitResult) => void>>();
 
   // ========== Getters ==========
-  /** 正在下载中，有任务 ID 且没完成 */
-  const isDownloading = computed(
-    () => !!currentTask.value && currentTask.value.id !== "" && !currentTask.value.is_finished,
-  );
-
-  /** 任务结束了没，完成或出错都算 */
-  const isFinished = computed(() => !!currentTask.value?.is_finished);
-
-  /** 面向用户的错误文案，没错误返回 null */
-  const taskError = computed(() =>
-    currentTask.value ? describeDownloadError(currentTask.value) : null,
-  );
-
-  /** 出错终止，isFinished 且有错误 */
-  const isError = computed(() => isFinished.value && !!taskError.value);
-
-  /** 正常完成，isFinished 且没错误 */
-  const isCompleted = computed(() => isFinished.value && !taskError.value);
-
-  /** 下载进度百分比 0-100 */
-  const progress = computed(() => currentTask.value?.progress ?? 0);
-
-  /** 状态文本，下载中/已完成/失败，给按钮等场景用 */
-  const statusLabel = computed(() => {
-    if (taskError.value) return i18n.t("download-file.failed");
-    if (isCompleted.value) return i18n.t("downloadServerView.status.finished");
-    return i18n.t("download-file.downloading");
-  });
-
-  /**
-   * 任务球显不显示：
-   * - 没任务 → 撅掉
-   * - 完成/出错且看过了、面板关了、不在宽限期 → 撅掉
-   * 其他情况都显示
-   */
-  const shouldShowPill = computed(() => {
-    if (!currentTask.value || currentTask.value.id === "") return false;
-    if (isFinished.value && viewed.value && !panelOpen.value && !viewedGracePeriod.value)
-      return false;
-    return true;
-  });
-
   /** 进行中（含等待中）的任务，从新到旧 */
   const activeTasks = computed(() => tasks.value.filter((t) => !t.is_finished));
 
@@ -142,47 +100,101 @@ export const useDownloadStore = defineStore("download", () => {
   /** 有失败的任务用户还没看过（任务球上的红点） */
   const hasUnseenFailure = computed(() => tasks.value.some((t) => isFailedEntry(t) && !t.seen));
 
-  // ========== 内部工具 ==========
-  /** 撅掉进度轮询 */
-  function stopPolling() {
-    if (pollTimer !== null) {
+  /** 某个发起方最新的任务 */
+  function latestOf(origin: string): TaskEntry | null {
+    return tasks.value.find((t) => t.origin === origin) ?? null;
+  }
+
+  // ========== 列表和轮询 ==========
+  /** 把后端的一份任务信息合进列表项；没有这一项时新建 */
+  function toEntry(info: DownloadTaskInfo, existing: TaskEntry | undefined, seen: boolean) {
+    const savePath = info.save_path ?? existing?.savePath ?? "";
+    const now = Date.now();
+    const last = lastSample.get(info.id);
+    let speed = 0;
+    if (!info.is_finished && last && now > last.time) {
+      speed = Math.max(0, (info.downloaded - last.downloaded) / ((now - last.time) / 1000));
+    }
+    lastSample.set(info.id, { downloaded: info.downloaded, time: now });
+    if (existing) {
+      return Object.assign(existing, info, { savePath, filename: fileNameOf(savePath), speed });
+    }
+    const entry: TaskEntry = {
+      ...info,
+      savePath,
+      filename: fileNameOf(savePath),
+      speed,
+      seen,
+      dismissed: seen,
+    };
+    return entry;
+  }
+
+  /** 用后端的列表替换前端的列表，保留界面标记 */
+  function applyList(list: DownloadTaskInfo[], initial: boolean) {
+    const byId = new Map(tasks.value.map((t) => [t.id, t]));
+    const ids = new Set(list.map((t) => t.id));
+    const newer = tasks.value.filter((t) => createdDuringRefresh.has(t.id) && !ids.has(t.id));
+    // 软件启动（含前端重新加载）时已经结束的任务算看过：不弹结果、不亮红点
+    tasks.value = [
+      ...newer,
+      ...list.map((info) => toEntry(info, byId.get(info.id), initial && info.is_finished)),
+    ];
+    for (const t of newer) ids.add(t.id);
+    for (const id of lastSample.keys()) if (!ids.has(id)) lastSample.delete(id);
+    settleWaiters();
+  }
+
+  /** 查一次列表；期间又有人要查，就接着再查一次 */
+  async function queryList(initial: boolean): Promise<void> {
+    refreshAgain = false;
+    createdDuringRefresh = new Set();
+    try {
+      applyList(await downloadApi.listTasks(), initial);
+    } catch (e) {
+      console.error("Failed to list download tasks:", e);
+    }
+    if (refreshAgain) await queryList(false);
+  }
+
+  /** 查一次后端的任务列表 */
+  async function refresh(initial = false): Promise<void> {
+    if (refreshing) {
+      refreshAgain = true;
+      return refreshing;
+    }
+    refreshing = (async () => {
+      await queryList(initial);
+      createdDuringRefresh = new Set();
+      refreshing = null;
+      updatePolling();
+    })();
+    return refreshing;
+  }
+
+  /** 有进行中的任务或有人在等时轮询，否则停 */
+  function updatePolling() {
+    const needed = activeTasks.value.length > 0 || waiters.size > 0;
+    if (needed && pollTimer === null) {
+      pollTimer = window.setInterval(() => void refresh(), POLL_INTERVAL_MS);
+    } else if (!needed && pollTimer !== null) {
       clearInterval(pollTimer);
       pollTimer = null;
     }
   }
 
-  /** 清掉所有消失计时器，自动消失和看过后延时消失一起撅了，顺便退出宽限期 */
-  function clearDismissTimer() {
-    if (dismissTimer !== null) {
-      clearTimeout(dismissTimer);
-      dismissTimer = null;
+  /** 把结果交给在等的调用方：任务结束了，或者从列表里没了 */
+  function settleWaiters() {
+    for (const [id, callbacks] of waiters) {
+      const entry = tasks.value.find((t) => t.id === id);
+      if (entry && !entry.is_finished) continue;
+      const result: TaskWaitResult = entry ? resultOf(entry) : { kind: "gone" };
+      waiters.delete(id);
+      for (const callback of callbacks) callback(result);
     }
-    if (viewedDismissTimer !== null) {
-      clearTimeout(viewedDismissTimer);
-      viewedDismissTimer = null;
-    }
-    viewedGracePeriod.value = false;
   }
 
-  /** 启动看过后的延时消失计时 */
-  function startViewedDismissTimer() {
-    if (viewedDismissTimer !== null) {
-      clearTimeout(viewedDismissTimer);
-    }
-    viewedGracePeriod.value = true;
-    viewedDismissTimer = window.setTimeout(() => {
-      clearTask();
-    }, VIEWED_DISMISS_MS);
-  }
-
-  /** 启动完成态自动消失计时 */
-  function startAutoDismissTimer() {
-    clearDismissTimer();
-    dismissTimer = window.setTimeout(() => {
-      markViewed();
-    }, AUTO_DISMISS_MS);
-  }
-
+  // ========== 收起计时 ==========
   function clearResultTimer() {
     if (resultTimer !== null) {
       clearTimeout(resultTimer);
@@ -201,258 +213,104 @@ export const useDownloadStore = defineStore("download", () => {
     }, ms);
   }
 
-  /** 把新建的任务放进列表（和 currentTask 是同一个对象，轮询的更新两边都看得到） */
-  function addEntry(task: DownloadTaskInfo, meta: { filename: string; savePath: string }) {
-    const entry = Object.assign(task, {
-      filename: meta.filename,
-      savePath: meta.savePath,
-      speed: 0,
-      seen: false,
-      dismissed: false,
-    }) as TaskEntry;
-    tasks.value.unshift(entry);
-  }
-
-  /** 清空任务，留给 resetTask/cancelTask 调 */
-  function clearTask() {
-    currentTask.value = null;
-    taskOriginTab.value = null;
-    filename.value = "";
-    savePath.value = "";
-    viewed.value = false;
-    panelOpen.value = false;
-    viewedGracePeriod.value = false;
-    speed.value = 0;
-    lastDownloaded = 0;
-    lastTimestamp = 0;
-  }
-
   // ========== Actions ==========
   /**
-   * 启动下载任务，替代原来 useDownload().start
-   * @param opts 下载参数
-   * @param meta 展示元信息，文件名、保存路径、来源
+   * 创建下载任务，返回列表里的这一项
    * @throws DownloadConflictError 目标路径冲突时不建任务，抛给调用方处理
+   * @throws 创建请求本身失败（参数无效、连不上后端）时抛出，由调用方提示
    */
-  async function startTask(
-    opts: DownloadOptions,
-    meta: { filename: string; savePath: string; origin: TaskOrigin },
-  ): Promise<void> {
-    stopPolling();
-    clearDismissTimer();
-    activeSession += 1;
-    const session = activeSession;
+  async function startTask(opts: DownloadOptions): Promise<TaskEntry> {
+    const created = await downloadApi.downloadFile(opts);
+    const entry = toEntry(created, undefined, false);
+    if (refreshing) createdDuringRefresh.add(created.id);
+    tasks.value = [entry, ...tasks.value.filter((t) => t.id !== created.id)];
+    void refresh();
+    return tasks.value.find((t) => t.id === created.id) ?? entry;
+  }
 
-    // 重置为新任务状态
-    currentTask.value = {
-      id: "",
-      total_size: 0,
-      downloaded: 0,
-      progress: 0,
-      status: "Pending",
-      is_finished: false,
-      error_code: null,
-      http_status: null,
-      segments: [],
-    };
-    taskOriginTab.value = meta.origin;
-    filename.value = meta.filename;
-    savePath.value = meta.savePath;
-    viewed.value = false;
-    panelOpen.value = false;
-    viewedGracePeriod.value = false;
-    speed.value = 0;
-    lastDownloaded = 0;
-    lastTimestamp = 0;
-
-    try {
-      const created = await downloadApi.downloadFile(opts);
-      if (session !== activeSession) return;
-      if (!currentTask.value) return;
-      const id = created.id;
-      Object.assign(currentTask.value, created);
-      // 冲突参数为 rename 时，后端可能换了文件名。
-      if (created.save_path) {
-        savePath.value = created.save_path;
-        filename.value = created.save_path.split(/[\\/]/).pop() || filename.value;
-      }
-      addEntry(currentTask.value, { filename: filename.value, savePath: savePath.value });
-      // 创建时就结束的任务（如磁盘上已有一致的文件）不再轮询。
-      if (created.is_finished) {
-        if (created.status === "Completed") currentTask.value.progress = 100;
-        startAutoDismissTimer();
+  /**
+   * 等一个任务结束（完成、失败、取消，或从列表里没了）
+   * @param signal 调用方不等了（比如离开页面）就中止，promise 以 AbortError 拒绝
+   */
+  function waitForTask(id: string, signal?: AbortSignal): Promise<TaskWaitResult> {
+    return new Promise((resolve, reject) => {
+      if (signal?.aborted) {
+        reject(new DOMException("Aborted", "AbortError"));
         return;
       }
-
-      let pollingInFlight = false;
-      pollTimer = window.setInterval(async () => {
-        if (session !== activeSession) {
-          stopPolling();
-          return;
-        }
-        const task = currentTask.value;
-        if (!task || pollingInFlight || task.id !== id || task.is_finished) {
-          if (!task || task.id !== id || task.is_finished) stopPolling();
-          return;
-        }
-
-        pollingInFlight = true;
-        try {
-          const data = await downloadApi.pollTask(id);
-          if (session !== activeSession || !currentTask.value || currentTask.value.id !== id)
-            return;
-
-          // 算瞬时速度
-          const now = Date.now();
-          if (lastTimestamp > 0 && now > lastTimestamp) {
-            const deltaBytes = data.downloaded - lastDownloaded;
-            const deltaSec = (now - lastTimestamp) / 1000;
-            if (deltaSec > 0) speed.value = Math.max(0, deltaBytes / deltaSec);
-          }
-          lastDownloaded = data.downloaded;
-          lastTimestamp = now;
-
-          Object.assign(currentTask.value, data);
-          (currentTask.value as Partial<TaskEntry>).speed = data.is_finished ? 0 : speed.value;
-          if (data.is_finished) {
-            // 只有成功才补满进度；失败或取消保留实际进度。
-            if (data.status === "Completed") currentTask.value.progress = 100;
-            speed.value = 0;
-            stopPolling();
-            startAutoDismissTimer();
-          }
-        } catch (err) {
-          if (
-            session === activeSession &&
-            currentTask.value &&
-            currentTask.value.id === id &&
-            !currentTask.value.is_finished
-          ) {
-            currentTask.value.status = { Error: i18n.t("downloader.connection_lost") };
-            currentTask.value.error_code = null;
-            currentTask.value.is_finished = true;
-            speed.value = 0;
-            startAutoDismissTimer();
-          }
-          stopPolling();
-        } finally {
-          pollingInFlight = false;
-        }
-      }, POLL_INTERVAL_MS);
-    } catch (err: any) {
-      if (err instanceof DownloadConflictError) {
-        // 没有建任务：撤掉占位，交给调用方决定怎么处理冲突。
-        if (session === activeSession) clearTask();
-        throw err;
-      }
-      if (currentTask.value) {
-        currentTask.value.status = { Error: err.toString() };
-        currentTask.value.error_code = null;
-        currentTask.value.is_finished = true;
-        startAutoDismissTimer();
-      }
-    }
+      const callback = (result: TaskWaitResult) => {
+        signal?.removeEventListener("abort", onAbort);
+        resolve(result);
+      };
+      const onAbort = () => {
+        const callbacks = waiters.get(id);
+        callbacks?.delete(callback);
+        if (callbacks?.size === 0) waiters.delete(id);
+        updatePolling();
+        reject(new DOMException("Aborted", "AbortError"));
+      };
+      signal?.addEventListener("abort", onAbort, { once: true });
+      const callbacks = waiters.get(id) ?? new Set();
+      callbacks.add(callback);
+      waiters.set(id, callbacks);
+      // 已经结束的任务马上给结果；列表里还没有的，查一次再定
+      const entry = tasks.value.find((t) => t.id === id);
+      if (entry?.is_finished) settleWaiters();
+      else void refresh();
+      updatePolling();
+    });
   }
 
-  /** 撅掉下载任务；来不及取消（已经完成或失败）时按结束的任务显示 */
-  async function cancelTask(): Promise<void> {
-    const id = currentTask.value?.id;
-    let result: DownloadTaskInfo | null = null;
-    if (id) {
-      try {
-        result = await downloadApi.cancelDownloadTask(id);
-      } catch (e) {
-        console.error("Failed to cancel download task:", e);
-      }
-    }
-    const task = currentTask.value;
-    const entry = tasks.value.find((t) => t.id === id);
-    if (entry) {
-      if (result) Object.assign(entry, result, { speed: 0 });
-      else tasks.value = tasks.value.filter((t) => t.id !== id);
-    }
-    if (result && result.error_code !== "cancelled" && task && task.id === id) {
-      stopPolling();
-      Object.assign(task, result);
-      speed.value = 0;
-      startAutoDismissTimer();
-      return;
-    }
-    resetTask();
-  }
-
-  /** 取消列表里的某个任务 */
+  /** 取消一个任务；来不及取消（已经完成或失败）时按返回的结果显示 */
   async function cancelEntry(id: string): Promise<void> {
-    if (currentTask.value?.id === id) {
-      await cancelTask();
-      return;
-    }
-    const entry = tasks.value.find((t) => t.id === id);
     try {
       const result = await downloadApi.cancelDownloadTask(id);
-      if (entry) Object.assign(entry, result, { speed: 0 });
+      const entry = tasks.value.find((t) => t.id === id);
+      if (entry) toEntry(result, entry, false);
+      settleWaiters();
     } catch (e) {
-      console.error("Failed to cancel download task:", e);
-      tasks.value = tasks.value.filter((t) => t.id !== id);
+      // 任务已经不在（比如被别处清除了）：重新查一次列表，不提示
+      if (!isTaskNotFound(e)) console.error("Failed to cancel download task:", e);
+      await refresh();
     }
   }
 
-  /** 从列表里清除一个已结束的任务 */
-  function clearEntry(id: string): void {
-    tasks.value = tasks.value.filter((t) => t.id !== id || !t.is_finished);
-  }
-
-  /** 清除全部已结束的任务 */
-  function clearFinished(): void {
-    tasks.value = tasks.value.filter((t) => !t.is_finished);
-  }
-
-  /** 重置任务状态，全部清零 */
-  function resetTask(): void {
-    stopPolling();
-    clearDismissTimer();
-    clearTask();
-  }
-
   /**
-   * 标记用户看过完成结果了
-   * - 取消自动消失计时
-   * - 不清空 currentTask，留着完成态给下载页按钮态判断，只靠 shouldShowPill 把任务球藏起来
+   * 从列表里清除一个已结束的任务；任务已经不在时当清除成功
+   * @throws 其他错误抛给调用方提示
    */
-  function markViewed(): void {
-    viewed.value = true;
-    clearDismissTimer();
+  async function clearEntry(id: string): Promise<void> {
+    try {
+      await downloadApi.clearTask(id);
+    } catch (e) {
+      if (!isTaskNotFound(e)) throw e;
+    }
+    tasks.value = tasks.value.filter((t) => t.id !== id);
+    lastSample.delete(id);
+    settleWaiters();
   }
 
   /**
-   * 开/关详情面板
-   * - 开面板：取消看过后的延时消失计时，用户又来看了
-   * - 关面板：完成了且看过了，启动短延时 8s 后真正撅掉
+   * 清除全部已结束的任务：每个各调一次清除
+   * @throws 有清除失败的，其余照常清除，抛出第一个错误
+   */
+  async function clearFinished(): Promise<void> {
+    const finished = tasks.value.filter((t) => t.is_finished);
+    const results = await Promise.allSettled(finished.map((t) => clearEntry(t.id)));
+    const failure = results.find((r): r is PromiseRejectedResult => r.status === "rejected");
+    if (failure) throw failure.reason;
+  }
+
+  /**
+   * 开/关任务球面板
+   * - 开面板：已结束的任务都算看过，停掉收起计时
+   * - 关面板：面板开着时结束的也算看过；有结束结果时 8 秒后收起
    */
   function setPanelOpen(open: boolean): void {
     panelOpen.value = open;
-    if (open) {
-      // 打开面板就算看过了所有已结束的任务
-      for (const t of tasks.value) if (t.is_finished) t.seen = true;
-      clearResultTimer();
-    } else {
-      // 面板开着时结束的任务也在面板里看到了
-      for (const t of tasks.value) if (t.is_finished) t.seen = true;
-      if (resultTask.value) startResultTimer(VIEWED_DISMISS_MS);
-    }
-    if (open) {
-      // 重新开面板，取消看过后的消失计时和宽限期
-      if (viewedDismissTimer !== null) {
-        clearTimeout(viewedDismissTimer);
-        viewedDismissTimer = null;
-      }
-      viewedGracePeriod.value = false;
-    } else {
-      // 关面板时完成了且看过了，启动短延时消失
-      if (isFinished.value && viewed.value) {
-        startViewedDismissTimer();
-      }
-    }
+    for (const t of tasks.value) if (t.is_finished) t.seen = true;
+    if (open) clearResultTimer();
+    else if (resultTask.value) startResultTimer(VIEWED_DISMISS_MS);
   }
 
   // 最后一个进行中的任务结束时，开始结束结果的自动收起计时
@@ -465,37 +323,23 @@ export const useDownloadStore = defineStore("download", () => {
     },
   );
 
+  // 软件启动（含前端重新加载）时查一次，恢复显示后台的任务
+  void refresh(true);
+
   return {
-    // 状态
     tasks,
+    panelOpen,
     activeTasks,
     focusTask,
     resultTask,
     hasUnseenFailure,
+    latestOf,
+    refresh,
+    startTask,
+    waitForTask,
     cancelEntry,
     clearEntry,
     clearFinished,
-    currentTask,
-    taskOriginTab,
-    filename,
-    savePath,
-    viewed,
-    panelOpen,
-    speed,
-    // 计算属性
-    isDownloading,
-    isFinished,
-    isCompleted,
-    isError,
-    taskError,
-    progress,
-    statusLabel,
-    shouldShowPill,
-    // 操作
-    startTask,
-    cancelTask,
-    resetTask,
-    markViewed,
     setPanelOpen,
   };
 });

@@ -211,6 +211,8 @@ pub enum SettingsServiceError {
 pub enum DownloadServiceError {
     /// 指定的下载任务不存在。
     TaskNotFound,
+    /// 任务还没结束（下载中或等待中），不能清除，要先取消。
+    TaskNotFinished,
     /// 客户端提供的输入不合法（如空 URL）。
     InvalidInput,
     /// 目标路径正被另一个进行中（或等待中）的下载任务占着。
@@ -242,6 +244,7 @@ impl std::fmt::Display for DownloadServiceError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let message = match self {
             Self::TaskNotFound => "download task not found",
+            Self::TaskNotFinished => "download task has not finished",
             Self::InvalidInput => "invalid input",
             Self::PathInUse => "another download is using this path",
             Self::FileExists => "a file with this name already exists",
@@ -746,6 +749,10 @@ mod tests {
                 "\"storage_failed\"",
             ),
             (serde_json::to_string(&DownloadServiceError::TaskNotFound), "\"task_not_found\""),
+            (
+                serde_json::to_string(&DownloadServiceError::TaskNotFinished),
+                "\"task_not_finished\"",
+            ),
             (
                 serde_json::to_string(&SystemServiceError::ProcessNotFound),
                 "\"process_not_found\"",

@@ -3,10 +3,12 @@
 //! 整个软件共用一个下载管理器（[`DownloadManager::instance`]）、一张任务表。
 //! 创建任务时当场处理目标路径冲突，然后立刻返回任务编号，下载在后台进行；
 //! 其余失败（连不上、404 等）都表现为任务失败。通过 `get_progress()` /
-//! `cancel()` 查询和取消任务；已结束的任务在查询时自动清理。
+//! `list()` / `cancel()` 查询和取消任务。结束的任务（完成、失败、取消）一直
+//! 留在表里，直到调用 `clear()` 清除或软件重启。
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
@@ -93,8 +95,30 @@ struct Checked {
 /// 下载任务管理器。
 pub struct DownloadManager {
     downloader: Arc<Downloader>,
-    /// 任务表：编号 → 状态。
-    tasks: Arc<RwLock<HashMap<Uuid, Arc<DownloadStatus>>>>,
+    /// 任务表：编号 → 任务。
+    tasks: Arc<RwLock<HashMap<Uuid, TaskEntry>>>,
+    /// 下一个任务的创建序号。
+    next_seq: AtomicU64,
+}
+
+/// 任务表里的一项。
+struct TaskEntry {
+    /// 创建序号，越大越新；列表按它从新到旧排。
+    seq: u64,
+    status: Arc<DownloadStatus>,
+}
+
+/// 按发起方标识过滤任务列表时，标识的格式不合法（和创建任务时同一个检查）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InvalidOrigin;
+
+/// 清除任务失败的原因。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClearError {
+    /// 任务不存在。
+    NotFound,
+    /// 任务还没结束（下载中或等待中），要先取消。
+    NotFinished,
 }
 
 impl DownloadManager {
@@ -122,6 +146,7 @@ impl DownloadManager {
         Self {
             downloader: Arc::new(Downloader::new(client_provider, config, limiter)),
             tasks: Arc::new(RwLock::new(HashMap::new())),
+            next_seq: AtomicU64::new(0),
         }
     }
 
@@ -153,12 +178,12 @@ impl DownloadManager {
         let (status, reservation) = match claim_path(&spec, id).await? {
             Claimed::Reserved { status, reservation } => (status, reservation),
             Claimed::AlreadyDone { status } => {
-                self.tasks.write().await.insert(id, Arc::clone(&status));
+                self.insert(id, &status).await;
                 observability::task_created(&id, &spec.url);
                 return Ok(CreatedTask { id, status });
             }
         };
-        self.tasks.write().await.insert(id, Arc::clone(&status));
+        self.insert(id, &status).await;
         observability::task_created(&id, &spec.url);
 
         let job = TaskJob {
@@ -238,56 +263,49 @@ impl DownloadManager {
         })
     }
 
-    /// 查询单个任务的进度。
-    ///
-    /// 任务结束时自动从管理器中移除。
+    async fn insert(&self, id: Uuid, status: &Arc<DownloadStatus>) {
+        let seq = self.next_seq.fetch_add(1, Ordering::Relaxed);
+        let entry = TaskEntry { seq, status: Arc::clone(status) };
+        self.tasks.write().await.insert(id, entry);
+    }
+
+    /// 查询单个任务的进度；任务不存在（或已被清除）时返回 `None`。
     pub async fn get_progress(&self, id: Uuid) -> Option<DownloadSnapshot> {
         let status = {
             let tasks = self.tasks.read().await;
-            tasks.get(&id).cloned()?
+            Arc::clone(&tasks.get(&id)?.status)
         };
-
-        let snap = status.snapshot().await;
-
-        // 自动移除已结束的任务。两个并发调用可能都尝试移除，第二次是空操作。
-        if snap.is_finished {
-            let mut tasks = self.tasks.write().await;
-            tasks.remove(&id);
-        }
-
-        Some(snap)
+        Some(status.snapshot().await)
     }
 
-    /// 查询所有任务的进度；已结束的任务会被自动清理。
-    pub async fn get_all_progress(&self) -> Vec<(Uuid, DownloadSnapshot)> {
-        let snapshot: Vec<(Uuid, Arc<DownloadStatus>)> = {
+    /// 查询任务列表，从新到旧排；给了发起方标识时只返回这个标识的任务。
+    pub async fn list(
+        &self,
+        origin: Option<&str>,
+    ) -> Result<Vec<(Uuid, DownloadSnapshot)>, InvalidOrigin> {
+        if origin.is_some_and(|origin| !is_valid_origin(origin)) {
+            return Err(InvalidOrigin);
+        }
+        let mut entries: Vec<(u64, Uuid, Arc<DownloadStatus>)> = {
             let tasks = self.tasks.read().await;
-            tasks.iter().map(|(id, s)| (*id, s.clone())).collect()
+            tasks
+                .iter()
+                .map(|(id, entry)| (entry.seq, *id, Arc::clone(&entry.status)))
+                .collect()
         };
-
-        let mut results = Vec::new();
-        let mut to_remove = Vec::new();
-
-        for (id, status) in snapshot {
+        entries.sort_unstable_by_key(|entry| std::cmp::Reverse(entry.0));
+        let mut results = Vec::with_capacity(entries.len());
+        for (_, id, status) in entries {
             let snap = status.snapshot().await;
-            if snap.is_finished {
-                to_remove.push(id);
-            }
-            results.push((id, snap));
-        }
-
-        if !to_remove.is_empty() {
-            let mut tasks = self.tasks.write().await;
-            for id in to_remove {
-                tasks.remove(&id);
+            if origin.is_none_or(|origin| snap.origin == origin) {
+                results.push((id, snap));
             }
         }
-
-        results
+        Ok(results)
     }
 
-    /// 取消一个下载任务，把它从管理器中移除，返回任务最终的快照；任务不存在
-    /// 时返回 `None`。
+    /// 取消一个下载任务，返回任务最终的快照；任务不存在时返回 `None`。
+    /// 取消后任务留在表里（状态为已取消），要删掉用 [`Self::clear`]。
     ///
     /// 等待中的任务直接撤掉；进行中的任务停止各连接、删除临时文件，收尾
     /// 完之前同一路径上的新任务会等它。正在改名时等这次改名的结果：改名
@@ -295,20 +313,30 @@ impl DownloadManager {
     pub async fn cancel(&self, id: Uuid) -> Option<DownloadSnapshot> {
         let status = {
             let tasks = self.tasks.read().await;
-            tasks.get(&id).cloned()
-        }?;
+            Arc::clone(&tasks.get(&id)?.status)
+        };
         if status.cancel() {
             observability::task_cancelled(&id);
         }
         status.finished().await;
-        self.tasks.write().await.remove(&id);
         Some(status.snapshot().await)
+    }
+
+    /// 从表里删掉一个已结束的任务（完成、失败、取消），不动磁盘上的文件。
+    /// 还没结束的任务不能清除，要先取消。
+    pub async fn clear(&self, id: Uuid) -> Result<(), ClearError> {
+        let mut tasks = self.tasks.write().await;
+        let entry = tasks.get(&id).ok_or(ClearError::NotFound)?;
+        if !entry.status.snapshot().await.is_finished {
+            return Err(ClearError::NotFinished);
+        }
+        tasks.remove(&id);
+        Ok(())
     }
 
     /// 返回当前管理的任务数量。
     pub async fn task_count(&self) -> usize {
-        let tasks = self.tasks.read().await;
-        tasks.len()
+        self.tasks.read().await.len()
     }
 }
 
@@ -517,7 +545,11 @@ mod tests {
         let snap = manager.cancel(task.id).await.unwrap();
         assert!(snap.is_finished);
         assert_eq!(snap.failure.unwrap().kind, DownloadFailureKind::Cancelled);
-        assert_eq!(manager.task_count().await, 0, "取消后从管理器里移除");
+        let kept = manager
+            .get_progress(task.id)
+            .await
+            .expect("取消后任务留在表里");
+        assert_eq!(kept.failure.unwrap().kind, DownloadFailureKind::Cancelled);
 
         // 已经完成的任务：取消来不及，原样返回完成。
         std::fs::write(&target, b"server jar").unwrap();
@@ -529,6 +561,84 @@ mod tests {
         assert_eq!(snap.progress_percentage, 100.0);
         assert_eq!(std::fs::read(&target).unwrap(), b"server jar");
         std::fs::remove_file(&target).unwrap();
+    }
+
+    #[tokio::test]
+    async fn finished_tasks_stay_until_cleared() {
+        let manager = manager();
+        let target = temp_target();
+        std::fs::write(&target, b"server jar").unwrap();
+        let mut matching = spec(target.clone());
+        matching.sha256 = Some(crate::fs::sha256_hex(b"server jar"));
+        let done = manager.create(matching).await.unwrap();
+        // 只监听、不应答的本地端口：请求一直等不到响应，任务停在进行中。
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = NetClient::from_config(&crate::net::ClientConfig::default()).unwrap();
+        let hanging = DownloadManager::new(client);
+        let url = format!("http://{}/file.jar", listener.local_addr().unwrap());
+        let running = hanging
+            .create(DownloadSpec { url, ..spec(temp_target()) })
+            .await
+            .unwrap();
+
+        // 查询不删除已结束的任务。
+        for _ in 0..2 {
+            assert!(manager.get_progress(done.id).await.unwrap().is_finished);
+            assert_eq!(manager.list(None).await.unwrap().len(), 1);
+        }
+
+        // 进行中的任务不能清除；取消后留在表里，可以清除。
+        assert_eq!(hanging.clear(running.id).await, Err(ClearError::NotFinished));
+        hanging.cancel(running.id).await.unwrap();
+        assert!(hanging.get_progress(running.id).await.unwrap().is_finished);
+        assert_eq!(hanging.clear(running.id).await, Ok(()));
+        assert_eq!(hanging.clear(running.id).await, Err(ClearError::NotFound));
+        assert!(hanging.get_progress(running.id).await.is_none());
+        assert!(hanging.cancel(running.id).await.is_none());
+        drop(listener);
+
+        // 清除不动磁盘上的文件。
+        assert_eq!(manager.clear(done.id).await, Ok(()));
+        assert_eq!(std::fs::read(&target).unwrap(), b"server jar");
+        assert_eq!(manager.task_count().await, 0);
+        std::fs::remove_file(&target).unwrap();
+    }
+
+    #[tokio::test]
+    async fn list_is_newest_first_and_filters_by_origin() {
+        let manager = manager();
+        let mut ids = Vec::new();
+        for origin in ["download_view.file", "create_server_view", "download_view.file"] {
+            let task = manager
+                .create(DownloadSpec {
+                    origin: origin.into(),
+                    ..spec(temp_target())
+                })
+                .await
+                .unwrap();
+            ids.push(task.id);
+        }
+        let all: Vec<Uuid> = manager
+            .list(None)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        assert_eq!(all, vec![ids[2], ids[1], ids[0]]);
+
+        let files = manager.list(Some("download_view.file")).await.unwrap();
+        assert_eq!(files.iter().map(|(id, _)| *id).collect::<Vec<_>>(), vec![ids[2], ids[0]]);
+        assert!(
+            files
+                .iter()
+                .all(|(_, snap)| snap.origin == "download_view.file")
+        );
+        assert!(manager.list(Some("market")).await.unwrap().is_empty());
+        assert!(matches!(manager.list(Some("Download View")).await, Err(InvalidOrigin)));
+        for id in ids {
+            manager.cancel(id).await;
+        }
     }
 
     #[tokio::test]

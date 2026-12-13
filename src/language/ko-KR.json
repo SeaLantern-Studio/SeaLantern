@@ -1140,7 +1140,6 @@
     "browse": "찾아보기",
     "downloading": "리소스 다운로드 중...",
     "status-finished": "다운로드 완료",
-    "failed": "다운로드 실패",
     "completed": "완료",
     "filename_placeholder": "请输入文件名（如 server.jar）"
   },
@@ -1171,8 +1170,6 @@
   "downloadServerView": {
     "title": "서버 다운로드",
     "status": {
-      "failed": "다운로드 실패",
-      "finished": "다운로드 완료",
       "downloading": "다운로드 중",
       "cancelled": "취소됨"
     },
@@ -1196,7 +1193,6 @@
       "pickFolder": "폴더 선택",
       "cancel": "취소",
       "startDownload": "다운로드 시작",
-      "downloading": "다운로드 중",
       "goCreatePage": "서버 생성으로 이동"
     }
   },

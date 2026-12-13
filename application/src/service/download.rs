@@ -1,8 +1,8 @@
 //! 下载任务管理服务实现。
 //!
 //! 实现 [`crate::port::DownloadService`] 能力端口，包着基础层的全局下载
-//! 管理器（[`DownloadManager::instance`]），管理下载任务的创建、进度查询与
-//! 取消。整个软件只有这一个下载管理器、一张任务表，其他功能（如 MC 资源
+//! 管理器（[`DownloadManager::instance`]），管理下载任务的创建、查询、取消
+//! 与清除。整个软件只有这一个下载管理器、一张任务表，其他功能（如 MC 资源
 //! 市场的下载）创建的任务也在里面。
 //!
 //! 错误分层：内部以应用层主错误 [`DownloadError`] 为源头，暴露
@@ -90,6 +90,30 @@ impl DownloadService for CoreDownloadService {
         let task_id = parse_task_id(id)?;
         let snapshot = self.manager().get_progress(task_id).await;
         Ok(snapshot.map(|snapshot| to_task_info(id, &snapshot)))
+    }
+
+    async fn list(
+        &self,
+        origin: Option<&str>,
+    ) -> Result<Vec<DownloadTaskInfo>, DownloadServiceError> {
+        let tasks = self
+            .manager()
+            .list(origin)
+            .await
+            .map_err(DownloadError::from)?;
+        Ok(tasks
+            .iter()
+            .map(|(id, snapshot)| to_task_info(&id.to_string(), snapshot))
+            .collect())
+    }
+
+    async fn clear(&self, id: &str) -> Result<(), DownloadServiceError> {
+        let task_id = parse_task_id(id)?;
+        self.manager()
+            .clear(task_id)
+            .await
+            .map_err(DownloadError::from)?;
+        Ok(())
     }
 
     async fn cancel(&self, id: &str) -> Result<DownloadTaskInfo, DownloadServiceError> {
@@ -236,7 +260,60 @@ mod tests {
         assert!(info.is_finished);
         assert!(matches!(info.status, DownloadTaskStatus::Error(_)), "{:?}", info.status);
         assert_ne!(info.error_code, Some(DownloadFailureCode::Cancelled));
-        assert_eq!(service.cancel(&id).await, Err(DownloadServiceError::TaskNotFound));
+        // 结束的任务留在列表里，再取消还是原样返回。
+        assert_eq!(service.cancel(&id).await, Ok(info));
+    }
+
+    #[tokio::test]
+    async fn list_and_clear() {
+        let dir = tempfile::tempdir().unwrap();
+        let service = CoreDownloadService::with_provider(Box::new(|| {
+            Err(sealantern_infra::net::NetError::Config("模拟获取客户端失败".into()))
+        }));
+        let first = service
+            .create(request(&dir, "https://example.com/a.zip".to_owned(), None))
+            .await
+            .unwrap();
+        let mut other = request(&dir, "https://example.com/b.zip".to_owned(), None);
+        other.save_path = dir.path().join("b.zip").to_string_lossy().into_owned();
+        other.origin = "create_server_view".to_owned();
+        let second = service.create(other).await.unwrap();
+        wait_finished(&service, &first).await;
+        wait_finished(&service, &second).await;
+
+        let ids =
+            |tasks: Vec<DownloadTaskInfo>| tasks.into_iter().map(|t| t.id).collect::<Vec<_>>();
+        assert_eq!(ids(service.list(None).await.unwrap()), vec![second.clone(), first.clone()]);
+        assert_eq!(
+            ids(service.list(Some("create_server_view")).await.unwrap()),
+            vec![second.clone()]
+        );
+        assert_eq!(service.list(Some("Bad Origin")).await, Err(DownloadServiceError::InvalidInput));
+
+        assert_eq!(service.clear(&second).await, Ok(()));
+        assert_eq!(service.clear(&second).await, Err(DownloadServiceError::TaskNotFound));
+        assert_eq!(service.poll(&second).await, Ok(None));
+        assert_eq!(ids(service.list(None).await.unwrap()), vec![first]);
+        assert_eq!(service.clear("not-a-uuid").await, Err(DownloadServiceError::InvalidInput));
+    }
+
+    #[tokio::test]
+    async fn clearing_an_unfinished_task_is_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        // 只监听、不应答的本地端口：连接建得上，请求一直等不到响应，任务停在进行中。
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/file.zip", listener.local_addr().unwrap());
+        let client = sealantern_infra::net::NetClient::from_config(
+            &sealantern_infra::net::ClientConfig::default(),
+        )
+        .unwrap();
+        let service = CoreDownloadService::with_provider(Box::new(move || Ok(client.clone())));
+        let id = service.create(request(&dir, url, None)).await.unwrap();
+        assert_eq!(service.clear(&id).await, Err(DownloadServiceError::TaskNotFinished));
+        assert!(!service.poll(&id).await.unwrap().unwrap().is_finished, "任务不动");
+        service.cancel(&id).await.unwrap();
+        assert_eq!(service.clear(&id).await, Ok(()));
+        drop(listener);
     }
 
     #[tokio::test]

@@ -108,36 +108,21 @@ export function useCreateServerPage() {
   let runPathConflictTimer: ReturnType<typeof setTimeout> | null = null;
   let runPathConflictRequestId = 0;
 
-  // 下载等待轮询句柄与取消回调:离开页面时中止等待
-  let downloadWaitTimer: ReturnType<typeof setInterval> | null = null;
-  let downloadWaitReject: ((reason: Error) => void) | null = null;
   // 这个页面发起的下载任务编号，离开页面时取消它
   let ownDownloadId: string | null = null;
-  let pageLeft = false;
+  // 离开页面时中止等待下载
+  const leavePage = new AbortController();
 
-  // 离开页面中止创建流程（不是出错，不提示）
-  class LeftPage extends Error {}
+  // 不提示、直接停止创建流程：离开了页面，或自己的下载失败、被取消、从列表里没了（失败看任务球）
+  class StopQuietly extends Error {}
 
-  // 离开页面:取消这个页面发起、还没结束的下载，清理定时器并中止等待
+  // 离开页面:取消这个页面发起、还没结束的下载，中止等待
   function abandonDownload() {
-    pageLeft = true;
-    if (
-      ownDownloadId &&
-      downloadStore.currentTask?.id === ownDownloadId &&
-      !downloadStore.isFinished
-    ) {
-      void downloadStore.cancelTask();
-    }
+    leavePage.abort();
+    const id = ownDownloadId;
     ownDownloadId = null;
-    if (downloadWaitTimer) {
-      clearInterval(downloadWaitTimer);
-      downloadWaitTimer = null;
-    }
-    if (downloadWaitReject) {
-      const reject = downloadWaitReject;
-      downloadWaitReject = null;
-      reject(new LeftPage());
-    }
+    const task = id ? downloadStore.tasks.find((t) => t.id === id) : undefined;
+    if (task && !task.is_finished) void downloadStore.cancelEntry(task.id);
   }
 
   const serverName = ref("My Server");
@@ -714,44 +699,28 @@ export function useCreateServerPage() {
           tempDownloadPath = `${tempDir}/${fileName}`;
 
           // 走全局下载 store，顶栏任务球才能显示下载进度
-          await downloadStore.startTask(
-            {
-              url: info.url,
-              save_path: tempDownloadPath,
-              on_conflict: "replace",
-              origin: "create_server_view",
-              sha256: info.sha256,
-            },
-            { filename: fileName, savePath: tempDownloadPath, origin: "server" },
-          );
-          ownDownloadId = downloadStore.currentTask?.id || null;
+          const task = await downloadStore.startTask({
+            url: info.url,
+            save_path: tempDownloadPath,
+            on_conflict: "replace",
+            origin: "create_server_view",
+            sha256: info.sha256,
+          });
+          ownDownloadId = task.id;
           // 创建期间已经离开页面：取消刚建好的下载
-          if (pageLeft) {
+          if (leavePage.signal.aborted) {
             abandonDownload();
-            throw new LeftPage();
+            throw new StopQuietly();
           }
 
-          // 等待下载完成
-          await new Promise<void>((resolve, reject) => {
-            downloadWaitReject = reject;
-            const checkInterval = setInterval(() => {
-              if (downloadStore.isFinished) {
-                clearInterval(checkInterval);
-                downloadWaitTimer = null;
-                downloadWaitReject = null;
-                if (downloadStore.isError) {
-                  reject(
-                    new Error(
-                      downloadStore.taskError || i18n.t("downloadServerView.status.failed"),
-                    ),
-                  );
-                } else {
-                  resolve();
-                }
-              }
-            }, 300);
-            downloadWaitTimer = checkInterval;
-          });
+          // 按任务编号等自己的下载结束；离开页面时中止等待
+          const result = await downloadStore
+            .waitForTask(task.id, leavePage.signal)
+            .catch(() => {
+              throw new StopQuietly();
+            });
+          ownDownloadId = null;
+          if (result.kind !== "completed") throw new StopQuietly();
 
           // 下载完成，扫描启动项
           sourcePath.value = tempDownloadPath;
@@ -774,7 +743,7 @@ export function useCreateServerPage() {
             scannedCoreType = serverDownloadType.value;
           }
         } catch (downloadError) {
-          if (!(downloadError instanceof LeftPage)) toast.error(String(downloadError));
+          if (!(downloadError instanceof StopQuietly)) toast.error(String(downloadError));
           stopCreating();
           return;
         }

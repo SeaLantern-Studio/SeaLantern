@@ -1140,7 +1140,6 @@
     "browse": "参照",
     "downloading": "リソースをダウンロード中...",
     "status-finished": "ダウンロード完了",
-    "failed": "ダウンロード失敗",
     "completed": "完了",
     "filename_placeholder": "请输入文件名（如 server.jar）"
   },
@@ -1171,8 +1170,6 @@
   "downloadServerView": {
     "title": "サーバーのダウンロード",
     "status": {
-      "failed": "ダウンロードに失敗しました",
-      "finished": "ダウンロードが完了しました",
       "downloading": "ダウンロード中",
       "cancelled": "キャンセル済み"
     },
@@ -1196,7 +1193,6 @@
       "pickFolder": "フォルダを選択",
       "cancel": "キャンセル",
       "startDownload": "ダウンロード開始",
-      "downloading": "ダウンロード中",
       "goCreatePage": "サーバー作成へ"
     }
   },

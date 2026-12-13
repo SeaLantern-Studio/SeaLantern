@@ -1140,7 +1140,6 @@
     "browse": "Обзор",
     "downloading": "Загрузка ресурса...",
     "status-finished": "Загрузка завершена",
-    "failed": "Ошибка загрузки",
     "completed": "Завершено",
     "filename_placeholder": "请输入文件名（如 server.jar）"
   },
@@ -1171,8 +1170,6 @@
   "downloadServerView": {
     "title": "Скачать сервер",
     "status": {
-      "failed": "Ошибка загрузки",
-      "finished": "Загрузка завершена",
       "downloading": "Загрузка",
       "cancelled": "Отменено"
     },
@@ -1196,7 +1193,6 @@
       "pickFolder": "Выбрать папку",
       "cancel": "Отмена",
       "startDownload": "Начать загрузку",
-      "downloading": "Загрузка",
       "goCreatePage": "Перейти к созданию сервера"
     }
   },

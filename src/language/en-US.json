@@ -1287,7 +1287,6 @@
       "browse": "Browse",
       "downloading": "Downloading resource...",
       "status-finished": "Download Finished",
-      "failed": "Download Failed",
       "completed": "Completed",
       "filename_placeholder": "请输入文件名（如 server.jar）"
     },
@@ -1338,8 +1337,6 @@
     "downloadServerView": {
       "title": "Download Server",
       "status": {
-        "failed": "Download failed",
-        "finished": "Download finished",
         "downloading": "Downloading",
         "cancelled": "Cancelled"
       },
@@ -1363,7 +1360,6 @@
         "pickFolder": "Choose folder",
         "cancel": "Cancel",
         "startDownload": "Start download",
-        "downloading": "Downloading",
         "goCreatePage": "Go to Create Server"
       }
     },

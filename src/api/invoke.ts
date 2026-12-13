@@ -110,9 +110,17 @@ const axumRouteMap: Record<string, AxumRoute> = {
     method: "GET",
     path: (a) => `/downloads/${encodeURIComponent(String(a.id))}`,
   },
+  download_list: {
+    method: "GET",
+    path: (a) => (a.origin ? `/downloads?origin=${encodeURIComponent(String(a.origin))}` : "/downloads"),
+  },
   download_cancel: {
     method: "DELETE",
     path: (a) => `/downloads/${encodeURIComponent(String(a.id))}`,
+  },
+  download_clear: {
+    method: "POST",
+    path: (a) => `/downloads/${encodeURIComponent(String(a.id))}/clear`,
   },
   // 服务器检测
   inspect_server: {

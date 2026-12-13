@@ -157,10 +157,17 @@ function togglePanel() {
     store.setPanelOpen(false);
     return;
   }
-  // 得先开面板再标记已查看，反着来的话中间状态 viewed=true 但 panelOpen=false，
-  // shouldShowPill 会瞬间变 false，球和面板一闪就撅了
   store.setPanelOpen(true);
-  if (store.isFinished) store.markViewed();
+}
+
+/** 清除任务；出错时弹提示（任务已经不在的 store 当清除成功） */
+async function clearTasks(id?: string) {
+  try {
+    if (id) await store.clearEntry(id);
+    else await store.clearFinished();
+  } catch (e) {
+    toast.error(handleError(e));
+  }
 }
 
 /** 打开保存路径所在的文件夹 */
@@ -345,7 +352,7 @@ watch(
       <div v-if="store.panelOpen && store.tasks.length > 0" class="pill-panel">
         <div class="panel-head">
           <span class="panel-title">{{ i18n.t("taskPill.title") }}</span>
-          <button v-if="hasFinished" class="panel-link" @click="store.clearFinished()">
+          <button v-if="hasFinished" class="panel-link" @click="clearTasks()">
             {{ i18n.t("taskPill.clearFinished") }}
           </button>
         </div>
@@ -356,7 +363,7 @@ watch(
             :key="task.id"
             :task="task"
             @cancel="store.cancelEntry(task.id)"
-            @clear="store.clearEntry(task.id)"
+            @clear="clearTasks(task.id)"
             @open-folder="openFolder(task.savePath)"
           />
         </div>
