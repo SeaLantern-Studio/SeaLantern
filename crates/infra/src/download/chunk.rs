@@ -140,11 +140,6 @@ impl DownloadContext {
         (self.clients)().map_err(|err| Failure::Network(format!("no network client: {err}")))
     }
 
-    /// 世代为 `revision` 的客户端是不是已经被换掉了（如改了代理）。
-    pub fn is_outdated(&self, revision: u64) -> bool {
-        is_outdated(&self.clients, revision)
-    }
-
     pub(super) fn plan(&self) -> std::sync::MutexGuard<'_, SegmentPlan> {
         // 持锁期间只做纯计算，不会 panic；即便中毒，计划状态也仍然可用。
         self.plan
@@ -153,10 +148,27 @@ impl DownloadContext {
     }
 }
 
-/// 世代为 `revision` 的客户端是不是已经被换掉了：当前客户端的世代不同就是。
+/// 这次失败要不要不计数、马上用当前的客户端重试：不是取消、不是 404 这类
+/// 永久失败，而且这次用的客户端（世代 `revision`）已经被换掉了（如改了代理）。
+/// 这种失败多半是旧代理造成的；404 这类和走哪个代理无关，照旧处理。
 /// 取不到当前客户端时按没换处理。
-pub(super) fn is_outdated(clients: &Clients, revision: u64) -> bool {
-    clients().is_ok_and(|current| current.revision() != revision)
+pub(super) fn retry_uncounted(clients: &Clients, failure: &Failure, revision: u64) -> bool {
+    !matches!(failure, Failure::Stopped)
+        && !failure.is_permanent()
+        && clients().is_ok_and(|current| current.revision() != revision)
+}
+
+/// 不计数的重试（见 [`retry_uncounted`]）要等多久：服务器要求的等待照旧，否则
+/// 马上重试。同时记一条调试日志；`start` 是失败的那一段的起点（第一条请求没有）。
+pub(super) fn uncounted_retry_delay(url: &str, start: Option<u64>, failure: &Failure) -> Duration {
+    tracing::debug!(
+        target: observability::DOWNLOAD_TARGET,
+        url = %url,
+        start,
+        reason = %failure,
+        "request used an outdated network client; retrying with the current one"
+    );
+    failure.retry_after().unwrap_or(Duration::ZERO)
 }
 
 /// 连接向调度器报告的事件。
@@ -174,8 +186,9 @@ pub(super) enum WorkerEvent {
         connected: bool,
         /// 失败前是否写入过数据。
         progressed: bool,
-        /// 失败的请求用的客户端已经被换掉了（如改了代理）。
-        outdated_client: bool,
+        /// 这次失败不计数、马上重试（见 [`retry_uncounted`]：不是取消、不是永久
+        /// 失败、用的客户端已经被换掉）。
+        retry_uncounted: bool,
     },
 }
 
@@ -327,14 +340,14 @@ pub(super) async fn run_segment(
             WorkerEvent::Finished
         }
         Err(failure) => {
-            let outdated_client = !matches!(failure, Failure::Stopped)
-                && client_revision.is_some_and(|revision| ctx.is_outdated(revision));
+            let uncounted = client_revision
+                .is_some_and(|revision| retry_uncounted(&ctx.clients, &failure, revision));
             WorkerEvent::Failed {
                 id,
                 failure,
                 connected,
                 progressed,
-                outdated_client,
+                retry_uncounted: uncounted,
             }
         }
     };
@@ -677,6 +690,19 @@ mod tests {
         );
 
         std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn only_retryable_failures_on_a_replaced_client_are_uncounted() {
+        let current = NetClient::from_config(&Default::default())
+            .unwrap()
+            .with_revision(2);
+        let clients: Clients = Arc::new(move || Ok(current.clone()));
+        let reset = Failure::Network("connection reset".into());
+        assert!(retry_uncounted(&clients, &reset, 1), "客户端已被换掉：不计数");
+        assert!(!retry_uncounted(&clients, &reset, 2), "还是当前的客户端：照常计数");
+        assert!(!retry_uncounted(&clients, &Failure::Http(404), 1), "404 换代理也不会变");
+        assert!(!retry_uncounted(&clients, &Failure::Stopped, 1), "取消不重试");
     }
 
     #[test]

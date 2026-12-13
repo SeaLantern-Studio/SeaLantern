@@ -23,8 +23,8 @@ use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
 
 use crate::download::chunk::{
-    Clients, DownloadContext, Failure, OpenResponse, SegmentConfig, StreamContext, is_outdated,
-    send, stream_whole,
+    Clients, DownloadContext, Failure, OpenResponse, SegmentConfig, StreamContext, retry_uncounted,
+    send, stream_whole, uncounted_retry_delay,
 };
 use crate::download::failure::{DownloadFailure, DownloadFailureKind};
 use crate::download::limits::{ConnectionLimiter, ConnectionPermit};
@@ -66,6 +66,18 @@ impl TaskJob {
             .unwrap_or_else(|| limiter.limits().per_task)
             .max(1)
     }
+}
+
+/// 发一次普通请求的结果（见 [`Downloader::request_once`]）。
+enum RequestOutcome {
+    /// 服务器按预期响应，连同占着的连接数名额。
+    Opened(OpenResponse, ConnectionPermit),
+    /// 这次失败了，名额已放掉；`client_revision` 是这次用的客户端世代，
+    /// 用来判断这次失败计不计数。
+    Failed {
+        failure: Failure,
+        client_revision: u64,
+    },
 }
 
 fn cancelled() -> DownloadError {
@@ -148,44 +160,57 @@ impl Downloader {
     ///
     /// 重试规则和下载中的连接相同：限流按 `Retry-After` 等，网络错误退避
     /// 重试，404、403 这类立即失败；用的客户端已经被换掉（改了代理）时，
-    /// 这次失败不计数，马上用当前的客户端重试。等待连接数名额时任务停在
-    /// “等待中”；拿到名额后才取客户端，排队期间改了代理也用新的。
+    /// 这次失败不计数，马上用当前的客户端重试。
     async fn first_request(
         &self,
         job: &TaskJob,
         cancel: &CancellationToken,
     ) -> Result<(OpenResponse, ConnectionPermit), DownloadError> {
-        let config = &self.config;
         let mut failures = 0u32;
         loop {
-            let task_max = job.max_connections(&self.limiter);
-            let permit = self
-                .limiter
-                .acquire_first(&job.server, task_max, cancel)
-                .await
-                .ok_or_else(cancelled)?;
-            let client = self.client()?;
-            let request = client.get_reqwest_client().get(&job.url);
-            let failure = match send(cancel, config.stall_timeout, request).await {
-                Ok(response) => {
-                    match check_response(&response, 0, 0, false, &Validator::default()) {
-                        Ok(accepted) => {
-                            let client_revision = client.revision();
-                            return Ok((
-                                OpenResponse { response, accepted, client_revision },
-                                permit,
-                            ));
-                        }
-                        Err(failure) => failure,
-                    }
+            match self.request_once(job, cancel).await? {
+                RequestOutcome::Opened(open, permit) => return Ok((open, permit)),
+                RequestOutcome::Failed { failure, client_revision } => {
+                    self.retry_after_failure(job, &failure, client_revision, &mut failures, cancel)
+                        .await?;
                 }
-                Err(Failure::Stopped) => return Err(cancelled()),
-                Err(failure) => failure,
-            };
-            drop(permit);
-            self.retry_after_failure(job, &failure, client.revision(), &mut failures, cancel)
-                .await?;
+            }
         }
+    }
+
+    /// 发一次不带范围的普通请求，不重试：等连接数名额、取当前的客户端、发出
+    /// 并检查响应。
+    ///
+    /// 等名额时任务停在“等待中”；拿到名额后才取客户端，排队期间改了代理也
+    /// 用新的。取消、取不到客户端时返回错误；请求失败时先放掉名额，由调用方
+    /// 决定要不要重试。
+    async fn request_once(
+        &self,
+        job: &TaskJob,
+        cancel: &CancellationToken,
+    ) -> Result<RequestOutcome, DownloadError> {
+        let task_max = job.max_connections(&self.limiter);
+        let permit = self
+            .limiter
+            .acquire_first(&job.server, task_max, cancel)
+            .await
+            .ok_or_else(cancelled)?;
+        let client = self.client()?;
+        let client_revision = client.revision();
+        let request = client.get_reqwest_client().get(&job.url);
+        let failure = match send(cancel, self.config.stall_timeout, request).await {
+            Ok(response) => match check_response(&response, 0, 0, false, &Validator::default()) {
+                Ok(accepted) => {
+                    let open = OpenResponse { response, accepted, client_revision };
+                    return Ok(RequestOutcome::Opened(open, permit));
+                }
+                Err(failure) => failure,
+            },
+            Err(Failure::Stopped) => return Err(cancelled()),
+            Err(failure) => failure,
+        };
+        drop(permit);
+        Ok(RequestOutcome::Failed { failure, client_revision })
     }
 
     /// 一次请求失败后：用的客户端已经被换掉、而且是平常会重试的失败时，不计数、
@@ -198,14 +223,8 @@ impl Downloader {
         failures: &mut u32,
         cancel: &CancellationToken,
     ) -> Result<(), DownloadError> {
-        if !failure.is_permanent() && is_outdated(&self.clients, client_revision) {
-            tracing::debug!(
-                target: observability::DOWNLOAD_TARGET,
-                url = %job.url,
-                reason = %failure,
-                "request used an outdated network client; retrying with the current one"
-            );
-            let delay = failure.retry_after().unwrap_or(Duration::ZERO);
+        if retry_uncounted(&self.clients, failure, client_revision) {
+            let delay = uncounted_retry_delay(&job.url, None, failure);
             return tokio::select! {
                 biased;
                 _ = cancel.cancelled() => Err(cancelled()),
@@ -290,46 +309,28 @@ impl Downloader {
             config: self.config.clone(),
             stop: cancel.clone(),
         };
-        let config = &self.config;
-        let mut next = Some((first.response, permit, first.client_revision));
+        let mut next = Some((first, permit));
+        // 请求失败和传输失败共用这一个计数。
         let mut failures = 0u32;
         loop {
-            let (response, permit, client_revision) = match next.take() {
-                Some(open) => open,
-                None => {
-                    let task_max = job.max_connections(&self.limiter);
-                    let permit = self
-                        .limiter
-                        .acquire_first(&job.server, task_max, cancel)
-                        .await
-                        .ok_or_else(cancelled)?;
-                    let client = self.client()?;
-                    let request = client.get_reqwest_client().get(&job.url);
-                    let checked = match send(cancel, config.stall_timeout, request).await {
-                        Ok(response) => {
-                            check_response(&response, 0, 0, false, &Validator::default())
-                                .map(|_| response)
-                        }
-                        Err(failure) => Err(failure),
-                    };
-                    match checked {
-                        Ok(response) => (response, permit, client.revision()),
-                        Err(Failure::Stopped) => return Err(cancelled()),
-                        Err(failure) => {
-                            drop(permit);
-                            self.retry_after_failure(
-                                job,
-                                &failure,
-                                client.revision(),
-                                &mut failures,
-                                cancel,
-                            )
-                            .await?;
-                            continue;
-                        }
+            let (open, permit) = match next.take() {
+                Some(opened) => opened,
+                None => match self.request_once(job, cancel).await? {
+                    RequestOutcome::Opened(open, permit) => (open, permit),
+                    RequestOutcome::Failed { failure, client_revision } => {
+                        self.retry_after_failure(
+                            job,
+                            &failure,
+                            client_revision,
+                            &mut failures,
+                            cancel,
+                        )
+                        .await?;
+                        continue;
                     }
-                }
+                },
             };
+            let (response, client_revision) = (open.response, open.client_revision);
             let mut progressed = false;
             let result = stream_whole(&ctx, response, &mut progressed).await;
             drop(permit);

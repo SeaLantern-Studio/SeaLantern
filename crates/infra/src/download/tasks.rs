@@ -28,7 +28,9 @@ use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
 
-use crate::download::chunk::{DownloadContext, Failure, OpenResponse, WorkerEvent, run_segment};
+use crate::download::chunk::{
+    DownloadContext, Failure, OpenResponse, WorkerEvent, run_segment, uncounted_retry_delay,
+};
 use crate::download::limits::{ConnectionLimiter, ConnectionPermit, FirstConnectionWait};
 use crate::download::segments::{Release, SegmentId, SegmentState};
 use crate::download::status::{DownloadError, DownloadStatus};
@@ -293,7 +295,7 @@ impl Scheduler {
             failure,
             connected,
             progressed,
-            outdated_client,
+            retry_uncounted,
         } = event
         else {
             // Connected / Finished：回到主循环重新分配即可。
@@ -358,13 +360,10 @@ impl Scheduler {
                 .fetch_sub(discarded, Ordering::Relaxed);
         }
 
-        // 用的是已经被换掉的客户端（改了代理）、而且是平常会重试的失败：多半是
-        // 旧代理造成的，下面不计数、马上用当前的客户端重试。404 这类照旧处理。
-        let outdated_client = outdated_client && !failure.is_permanent();
-
         // 其他连接都正常、只有这条新连接没连上：服务器在限制并发，不算真正的失败。
-        // 失败是旧代理造成的时，不当成服务器在限制。
-        let rejected = !outdated_client && !connected && others_connected > 0;
+        // 失败是旧代理造成的（`retry_uncounted`，连接已经判断好）时，不当成服务器
+        // 在限制。
+        let rejected = !retry_uncounted && !connected && others_connected > 0;
         if rejected {
             self.rejected_connections += 1;
             self.ceiling = others_connected.max(1);
@@ -388,17 +387,10 @@ impl Scheduler {
         } else {
             plan.segments[id].failures
         };
-        let (failures, delay) = if outdated_client {
-            // 用的是改代理之前的客户端：这次失败不计数，马上用当前的客户端
-            // 重试；服务器要求的等待照旧。
-            tracing::debug!(
-                target: observability::DOWNLOAD_TARGET,
-                url = %self.ctx.url,
-                start = pos,
-                reason = %failure,
-                "request used an outdated network client; retrying with the current one"
-            );
-            (previous, failure.retry_after().unwrap_or(Duration::ZERO))
+        let (failures, delay) = if retry_uncounted {
+            // 用的是改代理之前的客户端、而且是平常会重试的失败：这次不计数，马上
+            // 用当前的客户端重试；服务器要求的等待照旧。
+            (previous, uncounted_retry_delay(&self.ctx.url, Some(pos), &failure))
         } else {
             let failures = previous + 1;
             let delay = failure.retry_after().unwrap_or_else(|| {
@@ -508,7 +500,7 @@ mod tests {
             failure,
             connected: true,
             progressed: true,
-            outdated_client: false,
+            retry_uncounted: false,
         };
         let Err(DownloadError::Failed { failure, .. }) = scheduler.handle(event) else {
             panic!("write failure must fail the task");
@@ -526,7 +518,7 @@ mod tests {
             failure,
             connected: false,
             progressed: false,
-            outdated_client: false,
+            retry_uncounted: false,
         };
         assert!(scheduler.handle(event).is_ok(), "前一条连接能接手时不作废这一轮");
         assert_eq!(scheduler.ctx.plan().segments[0].end, 10 * MB - 1, "区间并回前一段");
@@ -543,7 +535,7 @@ mod tests {
             failure,
             connected: false,
             progressed: false,
-            outdated_client: false,
+            retry_uncounted: false,
         };
         let Err(err) = scheduler.handle(event) else {
             panic!("no one can take over, the round must stop");
@@ -562,7 +554,7 @@ mod tests {
             failure,
             connected: true,
             progressed: false,
-            outdated_client: false,
+            retry_uncounted: false,
         };
         assert!(scheduler.handle(event).is_err());
     }
@@ -570,7 +562,7 @@ mod tests {
     /// 唯一的一段连上后断线（没有别的连接，也没写入数据）。
     fn lone_failure(
         failure: Failure,
-        outdated_client: bool,
+        retry_uncounted: bool,
     ) -> (Scheduler, Result<(), DownloadError>) {
         let mut scheduler = scheduler(10 * MB);
         {
@@ -583,7 +575,7 @@ mod tests {
             failure,
             connected: true,
             progressed: false,
-            outdated_client,
+            retry_uncounted,
         };
         let result = scheduler.handle(event);
         (scheduler, result)
@@ -605,15 +597,6 @@ mod tests {
     }
 
     #[test]
-    fn permanent_failure_on_an_outdated_client_still_fails() {
-        let (_, result) = lone_failure(Failure::Http(404), true);
-        let Err(err) = result else {
-            panic!("404 换代理也不会变，应直接失败");
-        };
-        assert_eq!(err.failure().http_status, Some(404));
-    }
-
-    #[test]
     fn whole_file_response_with_no_one_to_take_over_is_skipped_ahead() {
         let mut scheduler = scheduler(10 * MB);
         let second = second_alone(&scheduler);
@@ -624,7 +607,7 @@ mod tests {
             failure,
             connected: false,
             progressed: false,
-            outdated_client: false,
+            retry_uncounted: false,
         };
         assert!(scheduler.handle(event).is_ok());
         assert!(scheduler.ctx.accept_full_response.load(Ordering::Relaxed));
@@ -642,7 +625,7 @@ mod tests {
             failure,
             connected: false,
             progressed: false,
-            outdated_client: false,
+            retry_uncounted: false,
         };
         assert!(scheduler.handle(event).is_ok());
         assert_eq!(scheduler.ctx.plan().segments[0].end, 10 * MB - 1);

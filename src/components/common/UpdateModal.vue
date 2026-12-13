@@ -69,7 +69,7 @@ async function handleUpdateClick() {
   // 换源时会短暂没有进行中的任务，下载期间让下载列表一直轮询
   const releasePolling = downloadStore.holdPolling();
   try {
-    updateStore.setDownloading(0);
+    updateStore.setDownloading();
     const result = await downloadUpdate(
       updateStore.updateInfo.download_url,
       updateStore.updateInfo.sha256,
