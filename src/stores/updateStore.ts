@@ -121,6 +121,12 @@ export const useUpdateStore = defineStore("update", () => {
     hasStartedUpdateFlow.value = true;
   }
 
+  /** 用户取消了下载：回到“有更新”，不显示错误 */
+  function setDownloadCancelled() {
+    errorMessage.value = null;
+    status.value = "available";
+  }
+
   function setInstalling() {
     status.value = "installing";
     hasStartedUpdateFlow.value = true;
@@ -179,6 +185,7 @@ export const useUpdateStore = defineStore("update", () => {
     setDownloaded,
     setInstalling,
     setDownloadError,
+    setDownloadCancelled,
     setInstallError,
     showUpdateModal,
     hideUpdateModal,

@@ -714,11 +714,9 @@ export function useCreateServerPage() {
           }
 
           // 按任务编号等自己的下载结束；离开页面时中止等待
-          const result = await downloadStore
-            .waitForTask(task.id, leavePage.signal)
-            .catch(() => {
-              throw new StopQuietly();
-            });
+          const result = await downloadStore.waitForTask(task.id, leavePage.signal).catch(() => {
+            throw new StopQuietly();
+          });
           ownDownloadId = null;
           if (result.kind !== "completed") throw new StopQuietly();
 

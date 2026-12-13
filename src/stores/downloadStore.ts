@@ -80,6 +80,8 @@ export const useDownloadStore = defineStore("download", () => {
   const lastSample = new Map<string, { downloaded: number; time: number }>();
   // 正在等某个任务结束的调用方：任务编号 → 收到结果时调用
   const waiters = new Map<string, Set<(result: TaskWaitResult) => void>>();
+  // 要求一直轮询的调用方个数，见 holdPolling
+  let pollHolds = 0;
 
   // ========== Getters ==========
   /** 进行中（含等待中）的任务，从新到旧 */
@@ -172,9 +174,9 @@ export const useDownloadStore = defineStore("download", () => {
     return refreshing;
   }
 
-  /** 有进行中的任务或有人在等时轮询，否则停 */
+  /** 有进行中的任务、有人在等或有人要求一直轮询时轮询，否则停 */
   function updatePolling() {
-    const needed = activeTasks.value.length > 0 || waiters.size > 0;
+    const needed = activeTasks.value.length > 0 || waiters.size > 0 || pollHolds > 0;
     if (needed && pollTimer === null) {
       pollTimer = window.setInterval(() => void refresh(), POLL_INTERVAL_MS);
     } else if (!needed && pollTimer !== null) {
@@ -261,6 +263,24 @@ export const useDownloadStore = defineStore("download", () => {
     });
   }
 
+  /**
+   * 一直轮询，直到调用返回的释放函数：给后端自己建任务的流程用（如软件更新换源时
+   * 会短暂没有进行中的任务），期间列表照常更新
+   */
+  function holdPolling(): () => void {
+    pollHolds += 1;
+    updatePolling();
+    void refresh();
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      pollHolds -= 1;
+      // 任务可能在两次轮询之间就结束了，最后再查一次
+      void refresh();
+    };
+  }
+
   /** 取消一个任务；来不及取消（已经完成或失败）时按返回的结果显示 */
   async function cancelEntry(id: string): Promise<void> {
     try {
@@ -337,6 +357,7 @@ export const useDownloadStore = defineStore("download", () => {
     refresh,
     startTask,
     waitForTask,
+    holdPolling,
     cancelEntry,
     clearEntry,
     clearFinished,

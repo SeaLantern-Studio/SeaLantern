@@ -112,7 +112,8 @@ const axumRouteMap: Record<string, AxumRoute> = {
   },
   download_list: {
     method: "GET",
-    path: (a) => (a.origin ? `/downloads?origin=${encodeURIComponent(String(a.origin))}` : "/downloads"),
+    path: (a) =>
+      a.origin ? `/downloads?origin=${encodeURIComponent(String(a.origin))}` : "/downloads",
   },
   download_cancel: {
     method: "DELETE",

@@ -97,14 +97,25 @@ const segmentState = computed(() =>
         <div class="row-status">{{ statusText }}</div>
       </div>
       <div class="row-actions">
-        <cmz-tooltip v-if="state === 'waiting' || state === 'downloading'" :content="i18n.t('taskPill.cancel')">
-          <button class="row-btn row-btn-cancel" :aria-label="i18n.t('taskPill.cancel')" @click="emit('cancel')">
+        <cmz-tooltip
+          v-if="state === 'waiting' || state === 'downloading'"
+          :content="i18n.t('taskPill.cancel')"
+        >
+          <button
+            class="row-btn row-btn-cancel"
+            :aria-label="i18n.t('taskPill.cancel')"
+            @click="emit('cancel')"
+          >
             <CircleX :size="15" />
           </button>
         </cmz-tooltip>
         <template v-else>
           <cmz-tooltip v-if="state === 'completed'" :content="i18n.t('taskPill.openFolder')">
-            <button class="row-btn" :aria-label="i18n.t('taskPill.openFolder')" @click="emit('openFolder')">
+            <button
+              class="row-btn"
+              :aria-label="i18n.t('taskPill.openFolder')"
+              @click="emit('openFolder')"
+            >
               <FolderOpen :size="14" />
             </button>
           </cmz-tooltip>

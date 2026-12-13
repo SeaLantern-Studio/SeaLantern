@@ -58,11 +58,7 @@ function handlePickFolder() {
             {{ savePath.replace(/\\/g, "/") || i18n.t("download-file.select_folder") }}
           </div>
         </div>
-        <cmz-button
-          variant="outline"
-          size="sm"
-          @click.stop="handlePickFolder"
-        >
+        <cmz-button variant="outline" size="sm" @click.stop="handlePickFolder">
           {{ i18n.t("download-file.pick_folder") }}
         </cmz-button>
       </div>

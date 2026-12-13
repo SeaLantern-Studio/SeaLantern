@@ -1,6 +1,5 @@
 import { tauriInvoke } from "@api/tauri";
 import { invoke } from "@api/invoke";
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
 export interface UpdateInfo {
   has_update: boolean;
@@ -19,10 +18,13 @@ export interface PendingUpdate {
   date: string;
 }
 
-export interface DownloadProgress {
-  downloaded: number;
-  total: number;
-}
+/** 更新下载任务的发起方标识，和后端一致 */
+export const UPDATE_ORIGIN = "update";
+
+/** 下载更新的结果：已下载或已取消；下载失败时以错误抛出 */
+export type UpdateDownloadOutcome =
+  | { outcome: "downloaded"; file_path: string }
+  | { outcome: "cancelled" };
 
 export async function checkUpdate(): Promise<UpdateInfo | null> {
   try {
@@ -34,7 +36,7 @@ export async function checkUpdate(): Promise<UpdateInfo | null> {
 }
 
 /**
- * 下载更新包并返回本地文件路径。
+ * 下载更新包，返回已下载（本地文件路径）或已取消（用户在下载任务面板里取消）。
  *
  * `mirrorUrl` 放在参数末尾而非第二位，避免已有调用方按
  * `(url, expectedHash, version)` 传参时参数整体错位。
@@ -44,9 +46,9 @@ export async function downloadUpdate(
   expectedHash?: string,
   version?: string,
   mirrorUrl?: string,
-): Promise<string> {
+): Promise<UpdateDownloadOutcome> {
   // 后端参数名是 snake_case，version 非可选需给默认值
-  return invoke<string>("update_download", {
+  return invoke<UpdateDownloadOutcome>("update_download", {
     url,
     mirror_url: mirrorUrl,
     expected_hash: expectedHash,
@@ -72,12 +74,4 @@ export async function clearPendingUpdate(): Promise<void> {
 
 export async function restartAndInstall(): Promise<void> {
   return tauriInvoke<void>("restart_and_install");
-}
-
-export function onDownloadProgress(
-  callback: (progress: DownloadProgress) => void,
-): Promise<UnlistenFn> {
-  return listen<DownloadProgress>("update-download-progress", (event) => {
-    callback(event.payload);
-  });
 }

@@ -380,7 +380,7 @@ impl DownloadStatus {
     }
 
     /// 等到任务结束（完成、失败或取消）。
-    pub(super) async fn finished(&self) {
+    pub async fn finished(&self) {
         let mut phase = self.phase.subscribe();
         // 发送端就是自己，不会被关闭。
         let _ = phase.wait_for(Phase::is_finished).await;

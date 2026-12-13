@@ -103,11 +103,7 @@ function handlePickFolder() {
               }}
             </div>
           </div>
-          <cmz-button
-            variant="outline"
-            size="sm"
-            @click.stop="handlePickFolder"
-          >
+          <cmz-button variant="outline" size="sm" @click.stop="handlePickFolder">
             {{ i18n.t("downloadServerView.actions.pickFolder") }}
           </cmz-button>
         </div>
