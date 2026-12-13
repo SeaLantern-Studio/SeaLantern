@@ -189,10 +189,10 @@ export const downloadApi = {
   },
 
   /**
-   * 删除/取消下载任务
+   * 取消下载任务，返回任务最终的信息：来不及取消时是已完成或失败的任务
    */
-  async cancelDownloadTask(id: string): Promise<void> {
-    return invoke<void>("download_cancel", { id });
+  async cancelDownloadTask(id: string): Promise<DownloadTaskInfo> {
+    return invoke<DownloadTaskInfo>("download_cancel", { id });
   },
 
   /**

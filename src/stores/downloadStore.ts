@@ -278,14 +278,24 @@ export const useDownloadStore = defineStore("download", () => {
     }
   }
 
-  /** 撅掉下载任务 */
+  /** 撅掉下载任务；来不及取消（已经完成或失败）时按结束的任务显示 */
   async function cancelTask(): Promise<void> {
-    if (currentTask.value?.id) {
+    const id = currentTask.value?.id;
+    let result: DownloadTaskInfo | null = null;
+    if (id) {
       try {
-        await downloadApi.cancelDownloadTask(currentTask.value.id);
+        result = await downloadApi.cancelDownloadTask(id);
       } catch (e) {
         console.error("Failed to cancel download task:", e);
       }
+    }
+    const task = currentTask.value;
+    if (result && result.error_code !== "cancelled" && task && task.id === id) {
+      stopPolling();
+      Object.assign(task, result);
+      speed.value = 0;
+      startAutoDismissTimer();
+      return;
     }
     resetTask();
   }

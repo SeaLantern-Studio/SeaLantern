@@ -4,10 +4,10 @@
 //! 和统一的错误类型 `DownloadError`。
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use tokio::sync::RwLock;
+use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
 use crate::download::failure::{DownloadFailure, DownloadFailureKind};
@@ -134,31 +134,55 @@ pub struct DownloadSegment {
     pub active: bool,
 }
 
+/// 任务所处的阶段，只往前走：等待中 → 下载中 ⇄ 改名中 → 已完成 / 失败 / 已取消。
+///
+/// 取消和完成都在这里判定，先到的生效：一旦进入结束的三种状态之一就不再
+/// 改变。“下载中”包括收尾时的刷盘和校验；只有改名调用本身那一瞬间
+/// （“改名中”）取消来不及：这时到来的取消先记下，改名失败就取消，成功就
+/// 算完成（改名后旧文件已经没了，回不到原样）。
+#[derive(Debug, Clone, PartialEq)]
+enum Phase {
+    /// 还没收到服务器的第一条响应（排队、等前一个任务收尾或正在发第一条请求）。
+    Waiting,
+    /// 下载中，或下完后在刷盘、校验、等待改名重试。
+    Downloading,
+    /// 正在把临时文件改名成目标文件。
+    Renaming {
+        cancel_requested: bool,
+    },
+    Completed,
+    Failed {
+        failure: DownloadFailure,
+        message: String,
+    },
+    Cancelled,
+}
+
+impl Phase {
+    fn is_finished(&self) -> bool {
+        matches!(self, Self::Completed | Self::Failed { .. } | Self::Cancelled)
+    }
+}
+
 /// 单个下载任务的共享状态。
 ///
-/// 使用 `AtomicU64` 跟踪已下载字节数，多个分段线程可安全地并发累加。
-/// 通过 `CancellationToken` 实现取消信号。
+/// 任务的阶段只有一份（见 [`Phase`]）；已下载字节数等进度用原子计数器，
+/// 多个连接可并发累加。取消时同时触发 `cancel_token`，让各连接停下。
 ///
 /// 字段在 `download` 模块内可见（由分段层和传输层直接访问），
-/// 外部代码通过 `snapshot()` / `cancel()` 等公共方法交互。
+/// 外部代码通过 `snapshot()` 等公共方法交互。
 pub struct DownloadStatus {
     /// 实际保存路径。
     save_path: PathBuf,
     /// 发起方标识。
     origin: String,
-    /// 已收到服务器的第一条响应。
-    started: AtomicBool,
+    /// 任务的阶段；变化时通知等着它结束的取消请求。
+    phase: watch::Sender<Phase>,
     /// 文件总大小；服务器上的文件中途变化、从头重下时会更新
     pub(super) total_size: AtomicU64,
     /// 已下载的字节数（原子计数器，线程安全）
     pub(super) downloaded: AtomicU64,
-    /// 是否已下载完成（下载主体结束后置位，与 total_size 无关）
-    pub(super) completed: AtomicBool,
-    /// 错误信息
-    pub(super) error_message: RwLock<Option<String>>,
-    /// 失败的结构化原因（先于 `error_message` 写入）
-    pub(super) failure: Mutex<Option<DownloadFailure>>,
-    /// 取消令牌
+    /// 取消时触发，让各连接停下。
     pub(super) cancel_token: CancellationToken,
     /// 分段下载的计划，用于在快照中给出已下载的区间；从头重下时替换。
     plan: Mutex<Option<Arc<Mutex<SegmentPlan>>>>,
@@ -172,10 +196,50 @@ impl std::fmt::Debug for DownloadStatus {
         f.debug_struct("DownloadStatus")
             .field("save_path", &self.save_path)
             .field("origin", &self.origin)
+            .field("phase", &*self.phase.borrow())
             .field("downloaded", &self.downloaded.load(Ordering::Relaxed))
             .field("total_size", &self.total_size.load(Ordering::Relaxed))
-            .field("cancelled", &self.cancelled())
             .finish_non_exhaustive()
+    }
+}
+
+/// 一次改名尝试期间持有：这期间到来的取消要等改名的结果。
+///
+/// 改名成功时调用 [`succeeded`](Self::succeeded)；失败时直接释放，任务回到
+/// “下载中”（期间有取消请求就变成已取消）。
+pub(super) struct RenameAttempt<'a> {
+    status: &'a DownloadStatus,
+}
+
+impl RenameAttempt<'_> {
+    /// 改名成功：任务完成，期间到来的取消来不及。
+    pub fn succeeded(self) {
+        self.status.update(|phase| match phase {
+            Phase::Renaming { .. } => {
+                *phase = Phase::Completed;
+                true
+            }
+            _ => false,
+        });
+    }
+}
+
+impl Drop for RenameAttempt<'_> {
+    fn drop(&mut self) {
+        let cancelled = self.status.update(|phase| match *phase {
+            Phase::Renaming { cancel_requested: true } => {
+                *phase = Phase::Cancelled;
+                true
+            }
+            Phase::Renaming { cancel_requested: false } => {
+                *phase = Phase::Downloading;
+                false
+            }
+            _ => false,
+        });
+        if cancelled {
+            self.status.cancel_token.cancel();
+        }
     }
 }
 
@@ -185,12 +249,9 @@ impl DownloadStatus {
         Self {
             save_path,
             origin,
-            started: AtomicBool::new(false),
+            phase: watch::Sender::new(Phase::Waiting),
             total_size: AtomicU64::new(0),
             downloaded: AtomicU64::new(0),
-            completed: AtomicBool::new(false),
-            error_message: RwLock::new(None),
-            failure: Mutex::new(None),
             cancel_token: CancellationToken::new(),
             plan: Mutex::new(None),
             #[cfg(test)]
@@ -216,18 +277,40 @@ impl DownloadStatus {
         &self.origin
     }
 
+    /// 修改阶段；`change` 返回是否改了（没改不通知等待者）。返回 `change` 的结果。
+    fn update(&self, change: impl FnOnce(&mut Phase) -> bool) -> bool {
+        let mut changed = false;
+        self.phase.send_if_modified(|phase| {
+            changed = change(phase);
+            changed
+        });
+        changed
+    }
+
     /// 收到服务器的第一条响应，知道了文件大小（`None` 为未知）。
     pub(super) fn mark_started(&self, total_size: Option<u64>) {
         self.total_size
             .store(total_size.unwrap_or(0), Ordering::Relaxed);
-        self.started.store(true, Ordering::Relaxed);
+        self.update(|phase| match phase {
+            Phase::Waiting => {
+                *phase = Phase::Downloading;
+                true
+            }
+            _ => false,
+        });
     }
 
     /// 磁盘上已有一致的文件，任务直接完成。
     pub(super) fn complete_existing(&self, size: u64) {
-        self.mark_started(Some(size));
+        self.total_size.store(size, Ordering::Relaxed);
         self.downloaded.store(size, Ordering::Relaxed);
-        self.mark_completed();
+        self.update(|phase| {
+            if phase.is_finished() {
+                return false;
+            }
+            *phase = Phase::Completed;
+            true
+        });
     }
 
     /// 关联分段计划（替换之前的），之后的快照会带上已下载的区间。
@@ -250,135 +333,214 @@ impl DownloadStatus {
         })
     }
 
-    /// 标记下载已完成（下载主体结束后调用，供进度查询判定）。
-    pub fn mark_completed(&self) {
-        self.completed.store(true, Ordering::Relaxed);
+    /// 开始一次改名：已被取消时返回错误，不能改名。
+    pub(super) fn begin_rename(&self) -> std::io::Result<RenameAttempt<'_>> {
+        let allowed = self.update(|phase| match phase {
+            Phase::Waiting | Phase::Downloading => {
+                *phase = Phase::Renaming { cancel_requested: false };
+                true
+            }
+            _ => false,
+        });
+        if allowed {
+            Ok(RenameAttempt { status: self })
+        } else {
+            Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "download cancelled"))
+        }
     }
 
     /// 取消下载。
-    pub fn cancel(&self) {
-        observability::download_cancelled();
-        self.cancel_token.cancel();
+    ///
+    /// 改名之外的时候立即生效，返回 `true`；正在改名时先记下，等改名的
+    /// 结果（用 [`finished`](Self::finished) 等）；已经结束时不起作用。
+    pub(super) fn cancel(&self) -> bool {
+        let mut now = false;
+        self.update(|phase| match phase {
+            Phase::Waiting | Phase::Downloading => {
+                *phase = Phase::Cancelled;
+                now = true;
+                true
+            }
+            Phase::Renaming { cancel_requested } if !*cancel_requested => {
+                *cancel_requested = true;
+                false
+            }
+            _ => false,
+        });
+        if now {
+            observability::download_cancelled();
+            self.cancel_token.cancel();
+        }
+        now
     }
 
     /// 检查下载是否已被取消。
     pub fn cancelled(&self) -> bool {
-        self.cancel_token.is_cancelled()
+        *self.phase.borrow() == Phase::Cancelled
     }
 
-    /// 设置错误信息。
-    ///
-    /// # Parameters
-    ///
-    /// - `msg`: 错误描述
-    pub async fn set_error(&self, msg: String) {
-        observability::download_error(&msg);
-        let mut lock = self.error_message.write().await;
-        *lock = Some(msg);
+    /// 等到任务结束（完成、失败或取消）。
+    pub(super) async fn finished(&self) {
+        let mut phase = self.phase.subscribe();
+        // 发送端就是自己，不会被关闭。
+        let _ = phase.wait_for(Phase::is_finished).await;
     }
 
-    /// 以结构化原因记录失败。
-    ///
-    /// 先写原因再写错误文本：快照按相反顺序读取，读到错误文本时原因一定已就绪。
-    pub async fn fail(&self, failure: DownloadFailure, msg: String) {
-        *self.failure.lock().unwrap_or_else(|p| p.into_inner()) = Some(failure);
-        self.set_error(msg).await;
+    /// 以结构化原因记录失败；任务已经结束时不起作用。
+    pub(super) fn fail(&self, failure: DownloadFailure, message: String) {
+        let failed = self.update(|phase| {
+            if phase.is_finished() {
+                return false;
+            }
+            *phase = Phase::Failed { failure, message: message.clone() };
+            true
+        });
+        if failed {
+            observability::download_error(&message);
+        }
     }
 
     /// 获取当前进度快照。
     ///
-    /// 当取消时未设置特定错误时，`error` 字段返回取消消息，
-    /// 确保前端可以通过 `is_finished` 检测到已取消的状态。
+    /// 只有已完成时进度才是 100%：下完后还在校验、改名，或改名失败时，
+    /// 最多显示 [`UNFINISHED_PROGRESS_CAP`]。
     pub async fn snapshot(&self) -> DownloadSnapshot {
+        let phase = self.phase.borrow().clone();
         let downloaded = self.downloaded.load(Ordering::Relaxed);
         let total_size = self.total_size.load(Ordering::Relaxed);
-        let error = self.error_message.read().await.clone();
-
-        let is_cancelled = self.cancelled() && error.is_none();
-        let failure = if is_cancelled {
-            Some(DownloadFailure::new(DownloadFailureKind::Cancelled))
-        } else if error.is_some() {
-            // 只调用了 set_error 的旧路径没有结构化原因，归为 Other。
-            Some(
-                self.failure
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .unwrap_or(DownloadFailure::new(DownloadFailureKind::Other)),
-            )
+        let (error, failure) = match &phase {
+            Phase::Failed { failure, message } => (Some(message.clone()), Some(*failure)),
+            Phase::Cancelled => (
+                Some("download cancelled".to_string()),
+                Some(DownloadFailure::new(DownloadFailureKind::Cancelled)),
+            ),
+            _ => (None, None),
+        };
+        let progress_percentage = if phase == Phase::Completed {
+            100.0
+        } else if total_size > 0 {
+            (downloaded as f64 / total_size as f64 * 100.0).min(UNFINISHED_PROGRESS_CAP)
         } else {
-            None
+            0.0
         };
 
         DownloadSnapshot {
             save_path: self.save_path.clone(),
             origin: self.origin.clone(),
-            started: self.started.load(Ordering::Relaxed),
+            started: phase != Phase::Waiting,
             downloaded,
             total_size,
-            progress_percentage: if total_size > 0 {
-                (downloaded as f64 / total_size as f64) * 100.0
-            } else {
-                // 未知总大小时：已完成显示 100，否则显示 0（避免瞬时误判完成）。
-                if self.completed.load(Ordering::Relaxed) {
-                    100.0
-                } else {
-                    0.0
-                }
-            },
-            is_finished: self.completed.load(Ordering::Relaxed) || error.is_some() || is_cancelled,
-            error: if is_cancelled {
-                Some("download cancelled".to_string())
-            } else {
-                error
-            },
+            progress_percentage,
+            is_finished: phase.is_finished(),
+            error,
             failure,
             segments: self.segments(),
         }
     }
 }
 
+/// 没完成的任务最多显示的进度百分比。
+///
+/// 界面把百分比四舍五入成整数显示，所以取 99 而不是 99.9。
+const UNFINISHED_PROGRESS_CAP: f64 = 99.0;
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn downloading(total: u64, downloaded: u64) -> DownloadStatus {
+        let status = DownloadStatus::for_test(total);
+        status.mark_started(Some(total));
+        status.downloaded.store(downloaded, Ordering::Relaxed);
+        status
+    }
 
     #[tokio::test]
     async fn snapshot_normal() {
         let status = DownloadStatus::for_test(100);
         let snap = status.snapshot().await;
-        assert!(!snap.is_finished);
+        assert!(!snap.is_finished && !snap.started);
         assert_eq!(snap.total_size, 100);
         assert_eq!(snap.downloaded, 0);
     }
 
     #[tokio::test]
-    async fn snapshot_completed() {
-        let status = DownloadStatus::for_test(100);
-        status.mark_completed();
+    async fn only_a_completed_task_shows_full_progress() {
+        let status = downloading(100, 100);
+        assert_eq!(status.snapshot().await.progress_percentage, UNFINISHED_PROGRESS_CAP);
+        status.begin_rename().unwrap().succeeded();
         let snap = status.snapshot().await;
-        assert!(snap.is_finished);
-        assert!(snap.error.is_none());
+        assert!(snap.is_finished && snap.error.is_none());
+        assert_eq!(snap.progress_percentage, 100.0);
     }
 
     #[tokio::test]
-    async fn snapshot_cancelled_reflects_finished() {
-        let status = DownloadStatus::for_test(100);
-        status.cancel();
+    async fn a_failed_rename_does_not_show_full_progress() {
+        let status = downloading(100, 100);
+        drop(status.begin_rename().unwrap());
+        status.fail(
+            DownloadFailure::new(DownloadFailureKind::FileWrite),
+            "rename failed".to_string(),
+        );
+        let snap = status.snapshot().await;
+        assert!(snap.is_finished);
+        assert_eq!(snap.failure.unwrap().kind, DownloadFailureKind::FileWrite);
+        assert_eq!(snap.progress_percentage, UNFINISHED_PROGRESS_CAP);
+    }
+
+    #[tokio::test]
+    async fn cancelling_while_downloading_takes_effect_at_once() {
+        let status = downloading(1000, 300);
+        assert!(status.cancel());
+        assert!(status.cancelled() && status.cancel_token.is_cancelled());
         let snap = status.snapshot().await;
         assert!(snap.is_finished);
         assert_eq!(snap.error.unwrap(), "download cancelled");
+        assert_eq!(snap.failure.unwrap().kind, DownloadFailureKind::Cancelled);
+        assert_eq!(snap.downloaded, 300);
+        assert!(status.begin_rename().is_err(), "取消后不能再改名");
     }
 
     #[tokio::test]
-    async fn snapshot_partial_download_then_cancel() {
-        let status = DownloadStatus::for_test(1000);
-        status.downloaded.store(300, Ordering::Relaxed);
-        let snap_before = status.snapshot().await;
-        assert!(!snap_before.is_finished);
+    async fn cancel_during_a_successful_rename_is_too_late() {
+        let status = downloading(100, 100);
+        let attempt = status.begin_rename().unwrap();
+        assert!(!status.cancel(), "改名期间取消要等结果");
+        assert!(!status.cancelled() && !status.cancel_token.is_cancelled());
+        attempt.succeeded();
+        status.finished().await;
+        let snap = status.snapshot().await;
+        assert!(snap.is_finished && snap.error.is_none(), "改名成功，算完成");
+    }
 
+    #[tokio::test]
+    async fn cancel_during_a_failed_rename_takes_effect() {
+        let status = downloading(100, 100);
+        let attempt = status.begin_rename().unwrap();
         status.cancel();
-        let snap_after = status.snapshot().await;
-        assert!(snap_after.is_finished);
-        assert_eq!(snap_after.error.unwrap(), "download cancelled");
-        assert_eq!(snap_after.downloaded, 300);
+        drop(attempt);
+        assert!(status.cancelled() && status.cancel_token.is_cancelled());
+        status.fail(
+            DownloadFailure::new(DownloadFailureKind::FileWrite),
+            "rename failed".to_string(),
+        );
+        assert!(status.cancelled(), "已取消不再变成失败");
+    }
+
+    #[tokio::test]
+    async fn cancel_between_rename_attempts_takes_effect() {
+        let status = downloading(100, 100);
+        drop(status.begin_rename().unwrap());
+        assert!(status.cancel(), "两次改名之间取消立即生效");
+        assert!(status.begin_rename().is_err());
+    }
+
+    #[tokio::test]
+    async fn a_finished_task_ignores_cancel() {
+        let status = DownloadStatus::for_test(0);
+        status.complete_existing(10);
+        assert!(!status.cancel());
+        assert!(!status.cancelled());
+        assert!(status.snapshot().await.error.is_none());
     }
 }

@@ -83,7 +83,7 @@ impl Downloader {
     pub(super) async fn run(&self, job: &TaskJob) -> Result<(), DownloadError> {
         let client = (self.client_provider)()?;
         let part = self.download(&client, job).await?;
-        settle(part, job.sha256).await
+        settle(part, job.sha256, &job.status).await
     }
 
     /// 下载到临时文件，返回下完的临时文件。
@@ -332,8 +332,13 @@ async fn retry_or_fail(
 /// 下完之后：刷盘、校验 sha256（如有），再改名成目标文件。
 ///
 /// 刷盘或校验失败、改名失败时删除临时文件，下载算作失败。
-async fn settle(part: PartFile, sha256: Option<[u8; 32]>) -> Result<(), DownloadError> {
+async fn settle(
+    part: PartFile,
+    sha256: Option<[u8; 32]>,
+    status: &DownloadStatus,
+) -> Result<(), DownloadError> {
     let path = part.path().to_path_buf();
+    let cancel = status.cancel_token.clone();
     let checked = tokio::task::spawn_blocking(move || -> std::io::Result<Option<[u8; 32]>> {
         let file = std::fs::OpenOptions::new()
             .read(true)
@@ -342,11 +347,15 @@ async fn settle(part: PartFile, sha256: Option<[u8; 32]>) -> Result<(), Download
         // 改名前刷盘：断电后不会得到一个空的目标文件。
         file.sync_all()?;
         match sha256 {
-            Some(_) => hash_reader(file).map(Some),
+            Some(_) => hash_reader(file, &cancel).map(Some),
             None => Ok(None),
         }
     })
     .await;
+    if status.cancel_token.is_cancelled() {
+        part.discard();
+        return Err(cancelled());
+    }
     let actual = match checked {
         Ok(Ok(actual)) => actual,
         Ok(Err(err)) => {
@@ -374,17 +383,31 @@ async fn settle(part: PartFile, sha256: Option<[u8; 32]>) -> Result<(), Download
             ),
         });
     }
-    part.commit().await.map_err(|err| DownloadError::Failed {
-        failure: DownloadFailure::new(DownloadFailureKind::FileWrite),
-        message: format!("failed to move the downloaded file into place: {err}"),
-    })
+    // 每次改名前确认没被取消；改名期间到来的取消等改名的结果（见 `DownloadStatus`）。
+    match part.commit_guarded(|| status.begin_rename()).await {
+        Ok(attempt) => {
+            attempt.succeeded();
+            Ok(())
+        }
+        Err(_) if status.cancelled() => Err(cancelled()),
+        Err(err) => Err(DownloadError::Failed {
+            failure: DownloadFailure::new(DownloadFailureKind::FileWrite),
+            message: format!("failed to move the downloaded file into place: {err}"),
+        }),
+    }
 }
 
-/// 计算 sha256（阻塞读取）。
-pub(super) fn hash_reader(mut reader: impl std::io::Read) -> std::io::Result<[u8; 32]> {
+/// 计算 sha256（阻塞读取）；`cancel` 触发时中途放弃，返回 `Interrupted`。
+pub(super) fn hash_reader(
+    mut reader: impl std::io::Read,
+    cancel: &CancellationToken,
+) -> std::io::Result<[u8; 32]> {
     let mut digest = Sha256::new();
     let mut buffer = vec![0u8; 256 * 1024];
     loop {
+        if cancel.is_cancelled() {
+            return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "download cancelled"));
+        }
         let read = reader.read(&mut buffer)?;
         if read == 0 {
             break;
@@ -398,7 +421,7 @@ pub(super) fn hash_reader(mut reader: impl std::io::Read) -> std::io::Result<[u8
 pub(super) async fn file_matches(path: PathBuf, expected: [u8; 32]) -> bool {
     tokio::task::spawn_blocking(move || {
         std::fs::File::open(&path)
-            .and_then(hash_reader)
+            .and_then(|file| hash_reader(file, &CancellationToken::new()))
             .is_ok_and(|actual| actual == expected)
     })
     .await

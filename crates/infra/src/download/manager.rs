@@ -286,23 +286,23 @@ impl DownloadManager {
         results
     }
 
-    /// 取消一个下载任务，并把它从管理器中移除。
+    /// 取消一个下载任务，把它从管理器中移除，返回任务最终的快照；任务不存在
+    /// 时返回 `None`。
     ///
     /// 等待中的任务直接撤掉；进行中的任务停止各连接、删除临时文件，收尾
-    /// 完之前同一路径上的新任务会等它。
-    pub async fn cancel(&self, id: Uuid) {
+    /// 完之前同一路径上的新任务会等它。正在改名时等这次改名的结果：改名
+    /// 成功就来不及取消，返回的是已完成的任务。已经结束的任务原样返回。
+    pub async fn cancel(&self, id: Uuid) -> Option<DownloadSnapshot> {
         let status = {
             let tasks = self.tasks.read().await;
             tasks.get(&id).cloned()
-        };
-
-        if let Some(status) = status {
-            status.cancel();
-            let mut tasks = self.tasks.write().await;
-            tasks.remove(&id);
-
+        }?;
+        if status.cancel() {
             observability::task_cancelled(&id);
         }
+        status.finished().await;
+        self.tasks.write().await.remove(&id);
+        Some(status.snapshot().await)
     }
 
     /// 返回当前管理的任务数量。
@@ -472,6 +472,7 @@ impl DownloadManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::download::failure::DownloadFailureKind;
 
     fn manager() -> DownloadManager {
         // 获取客户端时就失败：这些测试不应真的发出请求。
@@ -503,8 +504,31 @@ mod tests {
     #[tokio::test]
     async fn cancel_nonexistent_task_does_nothing() {
         let manager = manager();
-        manager.cancel(Uuid::nil()).await;
+        assert!(manager.cancel(Uuid::nil()).await.is_none());
         assert_eq!(manager.task_count().await, 0);
+    }
+
+    #[tokio::test]
+    async fn cancel_returns_the_final_state() {
+        let manager = manager();
+        let target = temp_target();
+        // 进行中的任务：取消立即生效。
+        let task = manager.create(spec(target.clone())).await.unwrap();
+        let snap = manager.cancel(task.id).await.unwrap();
+        assert!(snap.is_finished);
+        assert_eq!(snap.failure.unwrap().kind, DownloadFailureKind::Cancelled);
+        assert_eq!(manager.task_count().await, 0, "取消后从管理器里移除");
+
+        // 已经完成的任务：取消来不及，原样返回完成。
+        std::fs::write(&target, b"server jar").unwrap();
+        let mut matching = spec(target.clone());
+        matching.sha256 = Some(crate::fs::sha256_hex(b"server jar"));
+        let task = manager.create(matching).await.unwrap();
+        let snap = manager.cancel(task.id).await.unwrap();
+        assert!(snap.is_finished && snap.error.is_none() && snap.failure.is_none());
+        assert_eq!(snap.progress_percentage, 100.0);
+        assert_eq!(std::fs::read(&target).unwrap(), b"server jar");
+        std::fs::remove_file(&target).unwrap();
     }
 
     #[tokio::test]

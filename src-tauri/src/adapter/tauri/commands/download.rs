@@ -76,12 +76,12 @@ pub async fn download_query(
         .ok_or(DownloadServiceError::TaskNotFound)
 }
 
-/// 取消下载任务。
+/// 取消下载任务，返回任务最终的信息（来不及取消时是已完成或失败的任务）。
 #[tauri::command(rename_all = "snake_case")]
 pub async fn download_cancel(
     services: State<'_, AppServices>,
     id: String,
-) -> Result<(), DownloadServiceError> {
+) -> Result<DownloadTaskInfo, DownloadServiceError> {
     let service = download_service(&services);
     service.cancel(&id).await
 }

@@ -16,6 +16,10 @@ pub trait DownloadService: Send + Sync {
     /// 查询任务进度；任务不存在时返回 `None`。
     async fn poll(&self, id: &str) -> Result<Option<DownloadTaskInfo>, DownloadServiceError>;
 
-    /// 取消下载任务。
-    async fn cancel(&self, id: &str) -> Result<(), DownloadServiceError>;
+    /// 取消下载任务，返回任务最终的信息。
+    ///
+    /// 改名成目标文件之前的取消都生效（状态为失败、失败类别为取消）；正在
+    /// 改名时等改名的结果，改名成功就来不及取消，返回已完成的任务。已经结束
+    /// 的任务原样返回。任务不存在时返回 [`DownloadServiceError::TaskNotFound`]。
+    async fn cancel(&self, id: &str) -> Result<DownloadTaskInfo, DownloadServiceError>;
 }

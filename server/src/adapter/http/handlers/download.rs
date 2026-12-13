@@ -69,10 +69,16 @@ pub async fn query_download(
         .map(Json)
 }
 
-/// `DELETE /api/downloads/{id}` — 取消下载任务。
+/// `DELETE /api/downloads/{id}` — 取消下载任务，返回任务最终的信息（来不及
+/// 取消时是已完成或失败的任务）。
 pub async fn cancel_download(
     State(state): State<AppState>,
     Path(id): Path<String>,
-) -> Result<(), HttpError> {
-    state.download().cancel(&id).await.map_err(HttpError::from)
+) -> Result<Json<DownloadTaskInfo>, HttpError> {
+    state
+        .download()
+        .cancel(&id)
+        .await
+        .map(Json)
+        .map_err(HttpError::from)
 }

@@ -13,7 +13,9 @@ use sealantern_contract::DownloadServiceError;
 use sealantern_contract::download::{
     DownloadFailureCode, DownloadRequest, DownloadSegment, DownloadTaskInfo, DownloadTaskStatus,
 };
-use sealantern_infra::download::{DownloadFailureKind, DownloadManager, DownloadSpec};
+use sealantern_infra::download::{
+    DownloadFailureKind, DownloadManager, DownloadSnapshot, DownloadSpec,
+};
 use sealantern_infra::net::ClientProvider;
 
 use crate::error::DownloadError;
@@ -86,40 +88,46 @@ impl DownloadService for CoreDownloadService {
 
     async fn poll(&self, id: &str) -> Result<Option<DownloadTaskInfo>, DownloadServiceError> {
         let task_id = parse_task_id(id)?;
-        let Some(snapshot) = self.manager().get_progress(task_id).await else {
-            return Ok(None);
-        };
-
-        Ok(Some(DownloadTaskInfo {
-            id: id.to_string(),
-            total_size: snapshot.total_size,
-            downloaded: snapshot.downloaded,
-            progress: snapshot.progress_percentage,
-            status: to_frontend_status(&snapshot),
-            is_finished: snapshot.is_finished,
-            save_path: snapshot.save_path.to_string_lossy().into_owned(),
-            origin: snapshot.origin.clone(),
-            error_code: snapshot
-                .failure
-                .map(|failure| to_failure_code(failure.kind)),
-            http_status: snapshot.failure.and_then(|failure| failure.http_status),
-            segments: snapshot
-                .segments
-                .iter()
-                .map(|seg| DownloadSegment {
-                    start: seg.start,
-                    end: seg.end,
-                    done: seg.done,
-                    active: seg.active,
-                })
-                .collect(),
-        }))
+        let snapshot = self.manager().get_progress(task_id).await;
+        Ok(snapshot.map(|snapshot| to_task_info(id, &snapshot)))
     }
 
-    async fn cancel(&self, id: &str) -> Result<(), DownloadServiceError> {
+    async fn cancel(&self, id: &str) -> Result<DownloadTaskInfo, DownloadServiceError> {
         let task_id = parse_task_id(id)?;
-        self.manager().cancel(task_id).await;
-        Ok(())
+        let snapshot = self
+            .manager()
+            .cancel(task_id)
+            .await
+            .ok_or(DownloadError::TaskNotFound)?;
+        Ok(to_task_info(id, &snapshot))
+    }
+}
+
+/// 把下载管理器的快照转成对外的任务信息。
+fn to_task_info(id: &str, snapshot: &DownloadSnapshot) -> DownloadTaskInfo {
+    DownloadTaskInfo {
+        id: id.to_string(),
+        total_size: snapshot.total_size,
+        downloaded: snapshot.downloaded,
+        progress: snapshot.progress_percentage,
+        status: to_frontend_status(snapshot),
+        is_finished: snapshot.is_finished,
+        save_path: snapshot.save_path.to_string_lossy().into_owned(),
+        origin: snapshot.origin.clone(),
+        error_code: snapshot
+            .failure
+            .map(|failure| to_failure_code(failure.kind)),
+        http_status: snapshot.failure.and_then(|failure| failure.http_status),
+        segments: snapshot
+            .segments
+            .iter()
+            .map(|seg| DownloadSegment {
+                start: seg.start,
+                end: seg.end,
+                done: seg.done,
+                active: seg.active,
+            })
+            .collect(),
     }
 }
 
@@ -146,9 +154,7 @@ fn to_failure_code(kind: DownloadFailureKind) -> DownloadFailureCode {
 }
 
 /// 将后端下载快照映射为前端任务状态。
-fn to_frontend_status(
-    snapshot: &sealantern_infra::download::DownloadSnapshot,
-) -> DownloadTaskStatus {
+fn to_frontend_status(snapshot: &DownloadSnapshot) -> DownloadTaskStatus {
     if let Some(error) = &snapshot.error {
         DownloadTaskStatus::Error(error.clone())
     } else if snapshot.is_finished {
@@ -209,6 +215,28 @@ mod tests {
         assert!(matches!(info.status, DownloadTaskStatus::Error(_)), "{:?}", info.status);
         assert_eq!(info.origin, "download_view.file");
         assert!(info.save_path.ends_with("file.zip"), "{}", info.save_path);
+    }
+
+    #[tokio::test]
+    async fn cancel_reports_the_final_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let service = CoreDownloadService::with_provider(Box::new(|| {
+            Err(sealantern_infra::net::NetError::Config("模拟获取客户端失败".into()))
+        }));
+        let missing = uuid::Uuid::new_v4().to_string();
+        assert_eq!(service.cancel(&missing).await, Err(DownloadServiceError::TaskNotFound));
+
+        let id = service
+            .create(request(&dir, "https://example.com/file.zip".to_owned(), None))
+            .await
+            .expect("task is created");
+        // 任务开始时获取客户端就失败；之后再取消已经来不及，原样返回失败。
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        let info = service.cancel(&id).await.expect("task exists");
+        assert!(info.is_finished);
+        assert!(matches!(info.status, DownloadTaskStatus::Error(_)), "{:?}", info.status);
+        assert_ne!(info.error_code, Some(DownloadFailureCode::Cancelled));
+        assert_eq!(service.cancel(&id).await, Err(DownloadServiceError::TaskNotFound));
     }
 
     #[tokio::test]

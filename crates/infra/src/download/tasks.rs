@@ -41,6 +41,7 @@ pub(super) async fn finish(
     result: Result<(), DownloadError>,
 ) {
     match result {
+        // 改名成功时任务已经标为完成（见 `multi::settle`）。
         Ok(()) => {
             let elapsed = started.elapsed().as_millis() as u64;
             let total = status
@@ -48,13 +49,12 @@ pub(super) async fn finish(
                 .load(Ordering::Relaxed)
                 .max(status.downloaded.load(Ordering::Relaxed));
             observability::download_completed(url, total, elapsed);
-            status.mark_completed();
         }
         Err(DownloadError::Cancelled(_)) => {}
         Err(err) => {
             if !status.cancelled() {
                 observability::download_failed(url, &err);
-                status.fail(err.failure(), err.to_string()).await;
+                status.fail(err.failure(), err.to_string());
             }
         }
     }

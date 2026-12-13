@@ -559,6 +559,53 @@ async fn cancel_stops_the_download() {
     assert!(!file.path().exists());
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "起本地 HTTP 服务器；手动运行：cargo test -p sealantern-infra download::scenarios -- --ignored"]
+async fn cancel_while_checking_the_hash_keeps_the_old_file() {
+    // 文件较大，下完后核对 sha256 要一段时间；这期间取消，目标文件不动。
+    let data = payload(64 * MIB);
+    let server = TestServer::start(data.clone(), ServerConfig::default()).await;
+    let file = TempFile::new();
+    std::fs::write(file.path(), b"old").unwrap();
+    let mut spec = spec(&server, 4, &file);
+    spec.sha256 = Some(crate::fs::sha256_hex(&data));
+    let manager = manager_with(test_config(), ClientConfig::default());
+    let task = manager.create(spec).await.expect("download should start");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let snap = task.status.snapshot().await;
+        assert!(!snap.is_finished, "核对完之前就结束了，没测到收尾阶段");
+        if snap.total_size > 0 && snap.downloaded == snap.total_size {
+            assert_eq!(snap.progress_percentage, 99.0, "没完成不显示 100%");
+            break;
+        }
+        assert!(Instant::now() < deadline, "下载没有完成");
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    let snap = manager.cancel(task.id).await.expect("任务还在");
+    assert_eq!(snap.failure.map(|f| f.kind), Some(DownloadFailureKind::Cancelled));
+    wait_removed(&file).await;
+    assert_eq!(std::fs::read(file.path()).unwrap(), b"old", "取消后目标文件不动");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "起本地 HTTP 服务器；手动运行：cargo test -p sealantern-infra download::scenarios -- --ignored"]
+async fn cancel_after_completion_returns_the_completed_task() {
+    let data = payload(MIB);
+    let server = TestServer::start(data.clone(), ServerConfig::default()).await;
+    let file = TempFile::new();
+    let manager = manager_with(test_config(), ClientConfig::default());
+    let task = manager
+        .create(spec(&server, 4, &file))
+        .await
+        .expect("download should start");
+    wait_finished(&task.status, Duration::from_secs(10)).await;
+    let snap = manager.cancel(task.id).await.expect("任务还在");
+    assert!(snap.error.is_none() && snap.failure.is_none(), "来不及取消，返回完成");
+    assert_eq!(snap.progress_percentage, 100.0);
+    assert_eq!(std::fs::read(file.path()).unwrap(), data);
+}
+
 #[tokio::test]
 #[ignore = "起本地 HTTP 服务器；手动运行：cargo test -p sealantern-infra download::scenarios -- --ignored"]
 async fn whole_file_after_a_resume_is_skipped_ahead() {

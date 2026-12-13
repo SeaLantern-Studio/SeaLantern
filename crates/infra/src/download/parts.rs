@@ -98,11 +98,21 @@ impl PartFile {
         &self.path
     }
 
-    /// 改名成目标文件（替换已有的同名文件）。文件被占用时等待后重试，
-    /// 最终失败时删除临时文件。
-    pub async fn commit(mut self) -> std::io::Result<()> {
+    /// 改名成目标文件（替换已有的同名文件）。文件被占用时等待后重试。
+    ///
+    /// 每次改名前调用 `guard`，并在这次改名期间持有它的返回值；`guard`
+    /// 返回错误（比如任务已被取消）就不再改名。成功时交回最后一次的返回值；
+    /// 没改成时删除临时文件。
+    pub async fn commit_guarded<G>(
+        mut self,
+        guard: impl FnMut() -> std::io::Result<G>,
+    ) -> std::io::Result<G> {
         let staged = self.staged.take().expect("part file settled once");
-        let result = staged.commit().await;
+        let result = staged.commit_guarded(guard).await;
+        if result.is_err() {
+            // 临时文件只归这个任务，`guard` 拒绝时也由这里删除。
+            let _ = std::fs::remove_file(&self.path);
+        }
         self.forget();
         result
     }
@@ -254,10 +264,26 @@ mod tests {
         let path = part.path().to_path_buf();
         assert!(path.to_string_lossy().ends_with(PART_SUFFIX));
         std::fs::write(&path, b"new").unwrap();
-        part.commit().await.unwrap();
+        part.commit_guarded(|| Ok(())).await.unwrap();
         assert_eq!(std::fs::read(&target).unwrap(), b"new");
         assert!(!path.exists());
         assert!(!load_registry(&registry_path()).contains(&path));
+        std::fs::remove_file(&target).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_refused_commit_keeps_the_target_and_removes_the_part_file() {
+        let target = temp_target();
+        std::fs::write(&target, b"old").unwrap();
+        let part = PartFile::create(&target, None).await.unwrap();
+        let path = part.path().to_path_buf();
+        std::fs::write(&path, b"new").unwrap();
+        let refused = part
+            .commit_guarded(|| Err::<(), _>(std::io::Error::other("cancelled")))
+            .await;
+        assert!(refused.is_err());
+        assert_eq!(std::fs::read(&target).unwrap(), b"old", "没改名，目标文件不动");
+        assert!(!path.exists());
         std::fs::remove_file(&target).unwrap();
     }
 
