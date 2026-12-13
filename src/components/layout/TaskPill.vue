@@ -364,7 +364,7 @@ watch(
             :task="task"
             @cancel="store.cancelEntry(task.id)"
             @clear="clearTasks(task.id)"
-            @open-folder="openFolder(task.savePath)"
+            @open-folder="openFolder(task.save_path)"
           />
         </div>
 

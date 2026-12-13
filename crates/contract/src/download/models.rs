@@ -140,8 +140,9 @@ pub enum DownloadConflict {
     FileExists,
 }
 
-/// 创建下载任务的输入。
-#[derive(Debug, Clone)]
+/// 创建下载任务的输入；Tauri 命令和 HTTP 接口直接收这个类型（字段 snake_case）。
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub struct DownloadRequest {
     /// 下载 URL。
     pub url: String,
@@ -236,5 +237,32 @@ mod tests {
         );
         let policy: DownloadConflictPolicy = serde_json::from_str("\"replace\"").unwrap();
         assert_eq!(policy, DownloadConflictPolicy::Replace);
+    }
+
+    #[test]
+    fn request_parses_from_the_frontend_shape() {
+        // 可选字段省略时当作没给。
+        let request: DownloadRequest = serde_json::from_str(
+            r#"{"url":"https://example.com/a.jar","save_path":"/tmp/a.jar","on_conflict":"ask","origin":"download_view.file"}"#,
+        )
+        .unwrap();
+        assert_eq!(request.thread_count, None);
+        assert_eq!(request.sha256, None);
+        assert_eq!(request.on_conflict, DownloadConflictPolicy::Ask);
+
+        let request: DownloadRequest = serde_json::from_str(
+            r#"{"url":"https://example.com/a.jar","save_path":"/tmp/a.jar","thread_count":4,"on_conflict":"rename","origin":"update","sha256":"ab"}"#,
+        )
+        .unwrap();
+        assert_eq!(request.thread_count, Some(4));
+        assert_eq!(request.sha256.as_deref(), Some("ab"));
+
+        // 冲突参数和发起方必填。
+        assert!(
+            serde_json::from_str::<DownloadRequest>(
+                r#"{"url":"https://example.com/a.jar","save_path":"/tmp/a.jar","origin":"x"}"#
+            )
+            .is_err()
+        );
     }
 }

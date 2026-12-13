@@ -450,7 +450,7 @@ onActivated(() => {
           <cmz-button
             variant="outline"
             :disabled="!canGoCreate"
-            @click="latestServerTask && gotoCreatePage(latestServerTask.savePath)"
+            @click="latestServerTask && gotoCreatePage(latestServerTask.save_path)"
           >
             {{ i18n.t("downloadServerView.actions.goCreatePage") }}
           </cmz-button>

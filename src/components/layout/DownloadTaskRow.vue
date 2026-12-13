@@ -16,7 +16,7 @@ const emit = defineEmits<{
   openFolder: [];
 }>();
 
-/** 字节数转人话（TaskPill 里同样的写法，避免引入 serverUtils 的副作用） */
+/** 字节数转人话（和 utils/serverUtils.ts 里的写法一样，单独写一份是为了不引入那边的副作用） */
 function formatBytes(bytes: number): string {
   if (bytes === 0) return "0 B";
   const k = 1024;
@@ -68,10 +68,6 @@ const statusText = computed(() => {
       return i18n.t("taskPill.cancelledStatus");
   }
 });
-
-const segmentState = computed(() =>
-  state.value === "completed" ? "completed" : state.value === "failed" ? "error" : "downloading",
-);
 </script>
 
 <template>
@@ -89,7 +85,6 @@ const segmentState = computed(() =>
           :segments="task.segments"
           :total="task.total_size"
           :progress="task.progress"
-          :state="segmentState"
         />
         <div v-else-if="state === 'downloading'" class="row-bar indeterminate">
           <div class="row-bar-fill" />

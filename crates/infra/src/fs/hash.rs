@@ -71,7 +71,7 @@ pub fn digest_to_hex(digest: &[u8; 32]) -> String {
     output
 }
 
-/// 检查字符串是否为有效的 SHA256 十六进制值（64 位小写 hex）。
+/// 检查字符串是否为有效的 SHA256 十六进制值（64 位，大小写都接受）。
 pub fn is_sha256_hex(value: &str) -> bool {
     value.len() == 64 && value.chars().all(|ch| ch.is_ascii_hexdigit())
 }
@@ -207,7 +207,11 @@ mod tests {
         assert!(is_sha256_hex(
             "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         ));
+        assert!(is_sha256_hex(&"AbC0".repeat(16)), "大小写都接受");
         assert!(!is_sha256_hex("short"));
+        for hash in ["", "deadbeef", &"a".repeat(63), &"a".repeat(66)] {
+            assert!(!is_sha256_hex(hash), "{hash} should be rejected");
+        }
         assert!(!is_sha256_hex(
             "gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg"
         )); // 'g' not hex

@@ -18,6 +18,7 @@ use sealantern_feature::update::{
     check_pending_update, clear_pending_update, download_update_file_without_events,
     get_pending_update_file, get_update_cache_dir, write_pending_update,
 };
+use sealantern_infra::fs::is_sha256_hex;
 
 use crate::port::UpdateInstallService;
 
@@ -137,11 +138,6 @@ impl UpdateInstallService for CoreUpdateInstallService {
     }
 }
 
-/// 判断是否是 sha256 的十六进制写法（64 位，大小写都可以）。
-fn is_sha256_hex(hash: &str) -> bool {
-    hash.len() == 64 && hash.chars().all(|c| c.is_ascii_hexdigit())
-}
-
 /// 判断地址是否使用应用支持的下载协议，且包含非空主机名。
 ///
 /// 协议名大小写不敏感。主机名为空（如 `http://`、`http:///path`、`http://?q`）
@@ -166,15 +162,6 @@ fn is_supported_download_url(url: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn hash_must_be_sha256_hex() {
-        assert!(is_sha256_hex(&"a".repeat(64)));
-        assert!(is_sha256_hex(&"AbC0".repeat(16)));
-        for hash in ["", "deadbeef", &"a".repeat(63), &"a".repeat(66), &"g".repeat(64)] {
-            assert!(!is_sha256_hex(hash), "{hash} should be rejected");
-        }
-    }
 
     #[test]
     fn download_url_accepts_http_and_https() {

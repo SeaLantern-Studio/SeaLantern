@@ -20,8 +20,6 @@ const POLL_INTERVAL_MS = 800;
 export interface TaskEntry extends DownloadTaskInfo {
   /** 保存路径的最后一段 */
   filename: string;
-  /** 实际保存路径 */
-  savePath: string;
   /** 瞬时速度，字节/秒 */
   speed: number;
   /** 结束后用户打开面板看过 */
@@ -110,7 +108,7 @@ export const useDownloadStore = defineStore("download", () => {
   // ========== 列表和轮询 ==========
   /** 把后端的一份任务信息合进列表项；没有这一项时新建 */
   function toEntry(info: DownloadTaskInfo, existing: TaskEntry | undefined, seen: boolean) {
-    const savePath = info.save_path ?? existing?.savePath ?? "";
+    const filename = fileNameOf(info.save_path);
     const now = Date.now();
     const last = lastSample.get(info.id);
     let speed = 0;
@@ -119,12 +117,11 @@ export const useDownloadStore = defineStore("download", () => {
     }
     lastSample.set(info.id, { downloaded: info.downloaded, time: now });
     if (existing) {
-      return Object.assign(existing, info, { savePath, filename: fileNameOf(savePath), speed });
+      return Object.assign(existing, info, { filename, speed });
     }
     const entry: TaskEntry = {
       ...info,
-      savePath,
-      filename: fileNameOf(savePath),
+      filename,
       speed,
       seen,
       dismissed: seen,

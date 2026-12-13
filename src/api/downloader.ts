@@ -83,15 +83,15 @@ export interface DownloadTaskInfo {
   status: TaskStatus;
   is_finished: boolean;
   /** 实际保存路径；冲突参数为 rename 时可能和请求的不同。 */
-  save_path?: string;
+  save_path: string;
   /** 发起方标识。 */
-  origin?: string;
-  /** 失败类别；前端自己产生的错误（如连接丢失）没有类别。 */
-  error_code?: DownloadFailureCode | null;
-  /** 与失败相关的 HTTP 状态码。 */
-  http_status?: number | null;
+  origin: string;
+  /** 失败类别；没有失败时为 null。 */
+  error_code: DownloadFailureCode | null;
+  /** 与失败相关的 HTTP 状态码；没有时为 null。 */
+  http_status: number | null;
   /** 每一段已下载的部分，按起点排序；文件大小未知时为空。 */
-  segments?: DownloadSegment[];
+  segments: DownloadSegment[];
 }
 
 const KNOWN_FAILURE_CODES: ReadonlySet<string> = new Set<DownloadFailureCode>([

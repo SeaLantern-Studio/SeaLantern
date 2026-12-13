@@ -9,44 +9,19 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 
 use sealantern_application::port::DownloadService;
-use sealantern_contract::download::{DownloadConflictPolicy, DownloadRequest, DownloadTaskInfo};
+use sealantern_contract::download::{DownloadRequest, DownloadTaskInfo};
 
 use super::super::error::HttpError;
 use super::super::state::AppState;
 
-/// 创建下载任务请求体（snake_case 与后端契约一致）。
-#[derive(serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub struct CreateDownloadBody {
-    url: String,
-    save_path: String,
-    /// 这个任务的连接数上限；省略时用设置里的单任务连接数。
-    #[serde(default)]
-    thread_count: Option<usize>,
-    /// 目标路径冲突时的处理方式（必填）。
-    on_conflict: DownloadConflictPolicy,
-    /// 发起方标识（必填），如 `download_view.file`。
-    origin: String,
-    /// 文件的 sha256；省略时不校验。
-    #[serde(default)]
-    sha256: Option<String>,
-}
-
 /// `POST /api/downloads` — 创建下载任务，返回任务信息。
 pub async fn create_download(
     State(state): State<AppState>,
-    Json(body): Json<CreateDownloadBody>,
+    Json(request): Json<DownloadRequest>,
 ) -> Result<Json<DownloadTaskInfo>, HttpError> {
     let id = state
         .download()
-        .create(DownloadRequest {
-            url: body.url,
-            save_path: body.save_path,
-            thread_count: body.thread_count,
-            on_conflict: body.on_conflict,
-            origin: body.origin,
-            sha256: body.sha256,
-        })
+        .create(request)
         .await
         .map_err(HttpError::from)?;
     state

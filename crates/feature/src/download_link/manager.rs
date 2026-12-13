@@ -2,6 +2,7 @@
 
 use super::{BaseDownloadLinks, DownloadLink, TypeDownloadLinks};
 use sealantern_infra::download::fetch_to_bytes;
+use sealantern_infra::fs::is_sha256_hex;
 use serde_json::Value;
 use tokio::sync::{Mutex, OnceCell};
 
@@ -162,7 +163,7 @@ fn lfs_sha256(url: &str) -> Option<String> {
     let path = url.split(['?', '#']).next()?;
     let (_, rest) = path.split_once("/-/lfs/")?;
     let id = rest.split('/').next()?;
-    (id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit())).then(|| id.to_ascii_lowercase())
+    is_sha256_hex(id).then(|| id.to_ascii_lowercase())
 }
 
 #[cfg(test)]
