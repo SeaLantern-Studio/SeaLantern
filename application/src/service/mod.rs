@@ -9,6 +9,8 @@
 mod backup;
 mod catalog;
 mod command_capture;
+mod config_access;
+mod config_store;
 mod console;
 mod cron;
 mod download;
@@ -34,6 +36,8 @@ mod update_install;
 pub use backup::CoreBackupService;
 pub use catalog::CoreServerCatalogService;
 pub use command_capture::{CaptureError, capture_command_output};
+pub use config_access::InstanceRegistryAccess;
+pub use config_store::ConfigStore;
 pub use console::CoreConsoleService;
 pub use cron::CoreCronTaskService;
 pub use download::CoreDownloadService;

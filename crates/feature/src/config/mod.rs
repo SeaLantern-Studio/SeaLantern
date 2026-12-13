@@ -3,7 +3,8 @@ pub mod server;
 pub mod settings;
 
 pub use crate::models::{
-    AppSettings, JavaInfo, NullablePatch, PartialAppSettings, SettingsGroup, UpdateResult,
+    AppPreferences, AppSettings, JavaInfo, NullablePatch, PartialAppPreferences,
+    PartialAppSettings, PreferencesUpdateResult, SettingsGroup, UpdateResult,
 };
 pub use settings::{SettingsError, SettingsManager};
 

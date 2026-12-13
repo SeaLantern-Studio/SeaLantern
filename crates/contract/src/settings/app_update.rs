@@ -5,7 +5,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use crate::java::JavaInfo;
 use crate::proxy::ProxySettings;
 
-use super::{AppSettings, SettingsGroup};
+use super::{AppPreferences, SettingsGroup};
 
 /// 可空设置字段的部分更新值。
 ///
@@ -50,7 +50,7 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for NullablePatch<T> {
 /// 部分更新请求，只合并请求中明确包含的字段。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub struct PartialAppSettings {
+pub struct PartialAppPreferences {
     pub close_servers_on_exit: Option<bool>,
     pub close_servers_on_update: Option<bool>,
     pub auto_accept_eula: Option<bool>,
@@ -115,9 +115,12 @@ pub struct PartialAppSettings {
     pub plugin_blocked_commands: Option<Vec<String>>,
 }
 
-impl PartialAppSettings {
+/// 历史名称别名，迁移调用方后可删除。
+pub type PartialAppSettings = PartialAppPreferences;
+
+impl PartialAppPreferences {
     /// 将部分更新合并到 `target`。
-    pub fn merge_into(&self, target: &mut AppSettings) {
+    pub fn merge_into(&self, target: &mut AppPreferences) {
         if let Some(value) = self.close_servers_on_exit {
             target.close_servers_on_exit = value;
         }
@@ -257,20 +260,74 @@ impl PartialAppSettings {
             target.plugin_blocked_commands.clone_from(value);
         }
     }
+
+    /// 请求是否未指定任何可更新字段。
+    pub fn is_empty(&self) -> bool {
+        self.close_servers_on_exit.is_none()
+            && self.close_servers_on_update.is_none()
+            && self.auto_accept_eula.is_none()
+            && self.close_action.is_none()
+            && self.auto_lightweight_minutes.is_unchanged()
+            && self.proxy.is_none()
+            && self.default_max_memory.is_none()
+            && self.default_min_memory.is_none()
+            && self.default_port.is_none()
+            && self.default_java_path.is_none()
+            && self.default_jvm_args.is_none()
+            && self.cached_java_list.is_none()
+            && self.console_font_size.is_none()
+            && self.console_font_family.is_none()
+            && self.console_letter_spacing.is_none()
+            && self.max_log_lines.is_none()
+            && self.console_drop_empty_line.is_none()
+            && self.background_image.is_none()
+            && self.background_opacity.is_none()
+            && self.background_blur.is_none()
+            && self.background_brightness.is_none()
+            && self.background_size.is_none()
+            && self.acrylic_enabled.is_none()
+            && self.acrylic_blur_level.is_none()
+            && self.theme.is_none()
+            && self.color.is_none()
+            && self.font_size.is_none()
+            && self.font_family.is_none()
+            && self.minimal_mode.is_none()
+            && self.window_width.is_unchanged()
+            && self.window_height.is_unchanged()
+            && self.window_x.is_unchanged()
+            && self.window_y.is_unchanged()
+            && self.window_maximized.is_unchanged()
+            && self.language.is_none()
+            && self.locales_base_url.is_unchanged()
+            && self.developer_mode.is_none()
+            && self.last_run_path.is_none()
+            && self.agreed_to_terms.is_none()
+            && self.tunnel_relay_url.is_none()
+            && self.tunnel_join_port.is_none()
+            && self.tunnel_join_uri.is_none()
+            && self.tunnel_host_link_lifetime.is_none()
+            && self.tunnel_host_max_players.is_unchanged()
+            && self.plugin_allowed_commands.is_none()
+            && self.plugin_blocked_commands.is_none()
+    }
 }
 
 /// 设置更新结果，包含更新后的设置和变更分组。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UpdateResult {
-    pub settings: AppSettings,
+    pub settings: AppPreferences,
     pub changed_groups: Vec<SettingsGroup>,
 }
+
+/// 基础偏好更新结果，不包含实例注册表或文件版本。
+pub type PreferencesUpdateResult = UpdateResult;
 
 #[cfg(test)]
 mod tests {
     use crate::proxy::{ProxyMode, ProxySettings};
 
-    use super::{AppSettings, NullablePatch, PartialAppSettings};
+    use super::{AppPreferences, NullablePatch, PartialAppPreferences, PartialAppSettings};
+    use crate::settings::AppSettings;
 
     #[test]
     fn nullable_patch_distinguishes_missing_null_and_value() {
@@ -302,12 +359,12 @@ mod tests {
 
     #[test]
     fn nullable_patch_can_clear_existing_values() {
-        let mut settings = AppSettings {
+        let mut settings = AppPreferences::from_settings(&AppSettings {
             window_x: Some(120),
             locales_base_url: Some("https://example.invalid/locales".to_string()),
             auto_lightweight_minutes: Some(3),
             ..AppSettings::default()
-        };
+        });
         let partial: PartialAppSettings = serde_json::from_str(
             r#"{"window_x":null,"locales_base_url":null,"auto_lightweight_minutes":null}"#,
         )
@@ -332,14 +389,14 @@ mod tests {
 
     #[test]
     fn partial_settings_can_replace_proxy_strategy() {
-        let mut settings = AppSettings::default();
-        let partial = PartialAppSettings {
+        let mut settings = AppPreferences::default();
+        let partial = PartialAppPreferences {
             proxy: Some(ProxySettings {
                 mode: ProxyMode::Manual {
                     proxy_url: "http://127.0.0.1:7890".into(),
                 },
             }),
-            ..PartialAppSettings::default()
+            ..PartialAppPreferences::default()
         };
 
         partial.merge_into(&mut settings);

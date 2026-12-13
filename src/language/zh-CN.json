@@ -48,6 +48,7 @@
       "error": {
         "absolute_path_required": "请输入绝对路径。",
         "add_extra_dir": "添加路径失败：{reason}",
+        "discovery_incompatible": "实例管理接口版本不兼容，请更新应用。",
         "load_discovery": "读取实例发现信息失败：{reason}",
         "load_extra_dirs": "读取额外路径失败：{reason}",
         "operation_failed": "操作失败：{reason}",

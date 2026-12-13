@@ -150,7 +150,7 @@ fn main() {
 
                 tauri::async_runtime::spawn(async move {
                     let close_action = match settings {
-                        Some(settings) => match settings.get().await {
+                        Some(settings) => match settings.preferences().await {
                             Ok(settings) => settings.close_action,
                             Err(error) => {
                                 tracing::error!(
@@ -397,7 +397,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
                 "failed to initialize persisted network settings; continuing with direct network"
             );
         }
-        match services.settings().get().await {
+        match services.settings().preferences().await {
             Ok(settings) => app_handle
                 .state::<AutoLightweightState>()
                 .configure(settings.auto_lightweight_minutes),

@@ -47,6 +47,7 @@
     "error": {
       "absolute_path_required": "절대 경로를 입력하세요.",
       "add_extra_dir": "경로를 추가하지 못했습니다: {reason}",
+      "discovery_incompatible": "인스턴스 관리 인터페이스 버전이 호환되지 않습니다. 앱을 업데이트하세요.",
       "load_discovery": "인스턴스 검색 정보를 불러오지 못했습니다: {reason}",
       "load_extra_dirs": "추가 경로를 불러오지 못했습니다: {reason}",
       "operation_failed": "작업에 실패했습니다: {reason}",

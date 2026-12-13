@@ -48,6 +48,7 @@
       "error": {
         "absolute_path_required": "Enter an absolute path.",
         "add_extra_dir": "Failed to add path: {reason}",
+        "discovery_incompatible": "The instance management interface is incompatible. Please update the app.",
         "load_discovery": "Failed to load instance discovery: {reason}",
         "load_extra_dirs": "Failed to load extra paths: {reason}",
         "operation_failed": "Operation failed: {reason}",

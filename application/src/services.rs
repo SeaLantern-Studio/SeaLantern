@@ -18,7 +18,7 @@ use crate::service::{
     CorePlayerService, CoreProvisioningService, CoreServerCatalogService, CoreServerConfigService,
     CoreServerPluginService, CoreServerService, CoreServerStartupService, CoreSettingsService,
     CoreSystemService, CoreUpdateCheckService, CoreUpdateInstallService, CoreWorldMapService,
-    ProxyMonitoringService,
+    InstanceRegistryAccess, ProxyMonitoringService,
 };
 
 /// 应用服务聚合句柄；由宿主 composition root 创建并显式传递。
@@ -86,7 +86,8 @@ impl AppServices {
     /// 实例服务依赖设置服务提供目录布局与名单，必须由同一份 `settings`
     /// 派生；服务器进程服务共享同一实例服务句柄。
     pub fn from_inner(settings: Arc<CoreSettingsService>) -> Self {
-        let instance = Arc::new(CoreInstanceService::new(settings.clone()));
+        let registry = Arc::new(InstanceRegistryAccess::new(settings.config_store()));
+        let instance = Arc::new(CoreInstanceService::with_registry_access(registry));
         let server = Arc::new(CoreServerService::new(instance.clone(), settings.clone()));
         Self {
             inner: Arc::new(AppServicesInner {

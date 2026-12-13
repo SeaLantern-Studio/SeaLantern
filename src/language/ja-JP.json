@@ -47,6 +47,7 @@
     "error": {
       "absolute_path_required": "絶対パスを入力してください。",
       "add_extra_dir": "パスを追加できませんでした: {reason}",
+      "discovery_incompatible": "インスタンス管理インターフェースのバージョンが互換性がありません。アプリを更新してください。",
       "load_discovery": "インスタンスの検出情報を読み込めませんでした: {reason}",
       "load_extra_dirs": "追加パスを読み込めませんでした: {reason}",
       "operation_failed": "操作に失敗しました: {reason}",

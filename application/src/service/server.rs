@@ -555,9 +555,9 @@ impl CoreServerService {
         // 控制台空行策略来自全局设置（读取失败时回落到默认丢弃）。
         let drop_empty_line = self
             .settings_service
-            .get()
+            .preferences()
             .await
-            .map(|settings| settings.console_drop_empty_line)
+            .map(|preferences| preferences.console_drop_empty_line)
             .unwrap_or(true);
         let recorder = LogRecorder::start(
             id_str.clone(),
@@ -662,9 +662,9 @@ impl CoreServerService {
     async fn write_eula_if_enabled(&self, instance: &Instance) -> Result<(), ServerServiceError> {
         let enabled = self
             .settings_service
-            .get()
+            .preferences()
             .await
-            .map(|settings| settings.auto_accept_eula)
+            .map(|preferences| preferences.auto_accept_eula)
             .unwrap_or(true);
         if !enabled {
             return Ok(());
@@ -931,7 +931,7 @@ mod tests {
         let (instances, settings) = test_services(&root).await;
         crate::port::SettingsService::update_partial(
             settings.as_ref(),
-            sealantern_contract::settings::PartialAppSettings {
+            sealantern_contract::settings::PartialAppPreferences {
                 auto_accept_eula: Some(false),
                 ..Default::default()
             },

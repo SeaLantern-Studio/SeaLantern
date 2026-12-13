@@ -281,23 +281,26 @@ mod tests {
                 .expect("build directory request");
             router.clone().oneshot(request)
         };
+        // 注册表不再由 `/settings/all` 暴露，改从实例发现视图读取（同一次扫描快照）。
         let read_registry = || async {
             let response = router
                 .clone()
                 .oneshot(
-                    Request::get("/api/settings/all")
+                    Request::get("/api/instances/discovery")
                         .body(Body::empty())
-                        .expect("build settings request"),
+                        .expect("build discovery request"),
                 )
                 .await
-                .expect("read settings");
+                .expect("read discovery");
             assert_eq!(response.status(), StatusCode::OK);
             let bytes = axum::body::to_bytes(response.into_body(), 32 * 1024)
                 .await
-                .expect("read settings body");
-            let settings: serde_json::Value =
-                serde_json::from_slice(&bytes).expect("parse settings");
-            settings["registry"].clone()
+                .expect("read discovery body");
+            let view: serde_json::Value = serde_json::from_slice(&bytes).expect("parse discovery");
+            serde_json::json!({
+                "extra_server_dirs": view["extra_server_dirs"].clone(),
+                "ignored_dirs": view["ignored_dirs"].clone(),
+            })
         };
 
         let original = read_registry().await;

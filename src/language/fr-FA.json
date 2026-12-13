@@ -47,6 +47,7 @@
     "error": {
       "absolute_path_required": "Saisissez un chemin absolu.",
       "add_extra_dir": "Impossible d’ajouter le chemin : {reason}",
+      "discovery_incompatible": "L'interface de gestion des instances est incompatible. Veuillez mettre à jour l'application.",
       "load_discovery": "Impossible de charger la découverte des instances : {reason}",
       "load_extra_dirs": "Impossible de charger les chemins supplémentaires : {reason}",
       "operation_failed": "L’opération a échoué : {reason}",

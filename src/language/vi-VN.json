@@ -47,6 +47,7 @@
     "error": {
       "absolute_path_required": "Vui lòng nhập đường dẫn tuyệt đối.",
       "add_extra_dir": "Không thể thêm đường dẫn: {reason}",
+      "discovery_incompatible": "Giao diện quản lý phiên bản không tương thích. Vui lòng cập nhật ứng dụng.",
       "load_discovery": "Không thể tải dữ liệu khám phá phiên bản: {reason}",
       "load_extra_dirs": "Không thể tải các đường dẫn bổ sung: {reason}",
       "operation_failed": "Thao tác thất bại: {reason}",

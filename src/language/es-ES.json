@@ -47,6 +47,7 @@
     "error": {
       "absolute_path_required": "Introduce una ruta absoluta.",
       "add_extra_dir": "No se pudo añadir la ruta: {reason}",
+      "discovery_incompatible": "La interfaz de gestión de instancias no es compatible. Actualiza la aplicación.",
       "load_discovery": "No se pudo cargar el descubrimiento de instancias: {reason}",
       "load_extra_dirs": "No se pudieron cargar las rutas adicionales: {reason}",
       "operation_failed": "La operación ha fallado: {reason}",

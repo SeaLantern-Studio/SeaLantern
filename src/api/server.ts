@@ -234,6 +234,8 @@ export interface InstanceDiscoveryView {
   pending: PendingInstance[];
   problems: ClassifiedProblemEntry[];
   orphan_trusted_ids: string[];
+  extra_server_dirs: string[];
+  ignored_dirs: string[];
 }
 
 export interface ImportExistingServerRequest {

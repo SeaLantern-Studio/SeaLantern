@@ -17,7 +17,9 @@ pub use document::{
 };
 pub use error::DocumentError;
 pub use trust::{
-    ClassifiedInstance, ClassifiedProblem, TrustReport, TrustState, classify, ignore_dir,
-    orphan_trusted_ids, register_extra_dir, trust_and_unignore, trust_instance, unignore_dir,
-    unregister_extra_dir, untrust_instance,
+    ClassifiedInstance, ClassifiedProblem, TrustReport, TrustState, apply_ignore_dir,
+    apply_register_extra_dir, apply_trust, apply_trust_and_unignore, apply_unignore_dir,
+    apply_unregister_extra_dir, apply_untrust, classify, ignore_dir, orphan_trusted_ids,
+    register_extra_dir, trust_and_unignore, trust_instance, unignore_dir, unregister_extra_dir,
+    untrust_instance,
 };

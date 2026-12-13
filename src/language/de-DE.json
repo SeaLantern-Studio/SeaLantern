@@ -47,6 +47,7 @@
     "error": {
       "absolute_path_required": "Geben Sie einen absoluten Pfad ein.",
       "add_extra_dir": "Pfad konnte nicht hinzugefügt werden: {reason}",
+      "discovery_incompatible": "Die Instanzverwaltungsschnittstelle ist nicht kompatibel. Bitte aktualisieren Sie die App.",
       "load_discovery": "Instanzerkennung konnte nicht geladen werden: {reason}",
       "load_extra_dirs": "Zusätzliche Pfade konnten nicht geladen werden: {reason}",
       "operation_failed": "Aktion fehlgeschlagen: {reason}",

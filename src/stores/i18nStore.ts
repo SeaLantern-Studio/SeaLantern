@@ -39,9 +39,7 @@ export const useI18nStore = defineStore("i18n", () => {
     if (i18n.isSupportedLocale(nextLocale)) {
       i18n.setLocale(nextLocale);
       try {
-        const settings = await settingsApi.get();
-        settings.language = nextLocale;
-        await settingsApi.save(settings);
+        await settingsApi.updatePartial({ language: nextLocale });
       } catch (error) {
         console.error("Failed to save language setting:", error);
       }

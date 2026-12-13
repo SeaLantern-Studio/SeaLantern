@@ -47,6 +47,7 @@
     "error": {
       "absolute_path_required": "請輸入絕對路徑。",
       "add_extra_dir": "新增路徑失敗：{reason}",
+      "discovery_incompatible": "執行個體管理介面版本不相容，請更新應用程式。",
       "load_discovery": "讀取執行個體探索資訊失敗：{reason}",
       "load_extra_dirs": "讀取額外路徑失敗：{reason}",
       "operation_failed": "操作失敗：{reason}",

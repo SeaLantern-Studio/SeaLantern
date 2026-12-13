@@ -2,7 +2,6 @@
 import { computed, onMounted, ref } from "vue";
 import { ChevronDown, FolderOpen, Search } from "lucide-vue-next";
 import { serverApi, type ClassifiedProblemEntry, type InstanceDiscoveryView } from "@api/server";
-import { settingsApi } from "@api/settings";
 import { systemApi } from "@api/system";
 import { isBrowserEnv } from "@api/tauri";
 import { i18n } from "@language";
@@ -26,7 +25,8 @@ interface ProblemView {
 }
 
 const discovery = ref<InstanceDiscoveryView | null>(null);
-const ignoredDirs = ref<string[]>([]);
+const extraDirs = computed(() => discovery.value?.extra_server_dirs ?? []);
+const ignoredDirs = computed(() => discovery.value?.ignored_dirs ?? []);
 const discoveryLoading = ref(false);
 const discoveryError = ref("");
 const actionError = ref("");
@@ -34,7 +34,7 @@ const serverRefreshError = ref("");
 const actionBusy = ref("");
 const searchQuery = ref("");
 const scanning = ref(false);
-const filteredExtraDirs = computed(() => filterItems(extraDirs.value ?? [], (path) => [path]));
+const filteredExtraDirs = computed(() => filterItems(extraDirs.value, (path) => [path]));
 
 const trustedInstances = computed(() => discovery.value?.trusted ?? []);
 const pendingInstances = computed(() => discovery.value?.pending ?? []);
@@ -175,7 +175,11 @@ async function loadDiscovery() {
   discoveryLoading.value = true;
   discoveryError.value = "";
   try {
-    discovery.value = await serverApi.discoverInstances();
+    const view = await serverApi.discoverInstances();
+    if (!Array.isArray(view.extra_server_dirs) || !Array.isArray(view.ignored_dirs)) {
+      throw new Error("The instance discovery response is missing registry fields.");
+    }
+    discovery.value = view;
   } catch (error) {
     discoveryError.value = i18n.t("instance_management_page.error.load_discovery", {
       reason: handleError(error, i18n.t("instance_management_page.error_context.load_discovery")),
@@ -189,19 +193,19 @@ async function rescan() {
   if (pageBusy.value) return;
   scanning.value = true;
   try {
-    await Promise.all([loadDiscovery(), loadExtraDirs(), refreshServerList(false)]);
+    await Promise.all([loadDiscovery(), refreshServerList(false)]);
   } finally {
     scanning.value = false;
   }
 }
 
-async function runAction(key: string, action: () => Promise<unknown>, refreshSettings = false) {
+async function runAction(key: string, action: () => Promise<unknown>) {
   if (pageBusy.value) return;
   actionBusy.value = key;
   actionError.value = "";
   try {
     await action();
-    await refreshAfterChange(refreshSettings);
+    await refreshAfterChange();
   } catch (error) {
     actionError.value = i18n.t("instance_management_page.error.operation_failed", {
       reason: handleError(error, i18n.t("instance_management_page.error_context.operation")),
@@ -220,11 +224,11 @@ async function untrustInstance(instanceId: string) {
 }
 
 async function ignoreDirectory(path: string) {
-  await runAction(`ignore:${path}`, () => serverApi.ignoreInstanceDir(path), true);
+  await runAction(`ignore:${path}`, () => serverApi.ignoreInstanceDir(path));
 }
 
 async function unignoreDirectory(path: string) {
-  await runAction(`unignore:${path}`, () => serverApi.unignoreInstanceDir(path), true);
+  await runAction(`unignore:${path}`, () => serverApi.unignoreInstanceDir(path));
 }
 
 async function reassignDirectory(path: string) {
@@ -232,10 +236,8 @@ async function reassignDirectory(path: string) {
 }
 
 async function importDirectory(path: string) {
-  await runAction(
-    `import:${path}`,
-    () => serverApi.importExistingServer({ source_directory: path }),
-    true,
+  await runAction(`import:${path}`, () =>
+    serverApi.importExistingServer({ source_directory: path }),
   );
 }
 
@@ -249,21 +251,13 @@ function getDirectoryName(path: string) {
 
 const serverStore = useServerStore();
 const showDirectoryPicker = !isBrowserEnv();
-const extraDirs = ref<string[] | null>(null);
-const loadingExtraDirs = ref(false);
-const extraDirError = ref("");
 const extraDirBusy = ref(false);
 const showAddExtraDir = ref(false);
 const extraDirDraft = ref("");
 const addExtraDirError = ref("");
 const pickingExtraDir = ref(false);
 const pageBusy = computed(
-  () =>
-    Boolean(actionBusy.value) ||
-    discoveryLoading.value ||
-    scanning.value ||
-    loadingExtraDirs.value ||
-    extraDirBusy.value,
+  () => Boolean(actionBusy.value) || discoveryLoading.value || scanning.value || extraDirBusy.value,
 );
 const normalizedExtraDirDraft = computed(() => extraDirDraft.value.trim());
 const extraDirPathIsAbsolute = computed(() => {
@@ -277,23 +271,6 @@ const extraDirPathError = computed(() => {
   if (!normalizedExtraDirDraft.value || extraDirPathIsAbsolute.value) return "";
   return i18n.t("instance_management_page.error.absolute_path_required");
 });
-
-async function loadExtraDirs() {
-  if (loadingExtraDirs.value) return;
-  loadingExtraDirs.value = true;
-  extraDirError.value = "";
-  try {
-    const settings = await settingsApi.get();
-    extraDirs.value = settings.registry?.extra_server_dirs ?? [];
-    ignoredDirs.value = settings.registry?.ignored_dirs ?? [];
-  } catch (error) {
-    extraDirError.value = i18n.t("instance_management_page.error.load_extra_dirs", {
-      reason: handleError(error, i18n.t("instance_management_page.error_context.load_extra_dirs")),
-    });
-  } finally {
-    loadingExtraDirs.value = false;
-  }
-}
 
 function openAddExtraDir() {
   extraDirDraft.value = "";
@@ -338,9 +315,9 @@ async function refreshServerList(afterChange: boolean) {
   }
 }
 
-async function refreshAfterChange(refreshSettings: boolean) {
+async function refreshAfterChange() {
   // 先更新当前页，再同步全局服务器列表；刷新失败不等于写操作失败。
-  await Promise.all([loadDiscovery(), refreshSettings ? loadExtraDirs() : undefined]);
+  await loadDiscovery();
   await refreshServerList(true);
 }
 
@@ -351,7 +328,7 @@ async function addExtraDir() {
   try {
     await serverApi.addExtraInstanceDir(normalizedExtraDirDraft.value);
     showAddExtraDir.value = false;
-    await refreshAfterChange(true);
+    await refreshAfterChange();
   } catch (error) {
     addExtraDirError.value = i18n.t("instance_management_page.error.add_extra_dir", {
       reason: handleError(error, i18n.t("instance_management_page.error_context.add_extra_dir")),
@@ -364,12 +341,12 @@ async function addExtraDir() {
 async function removeExtraDir(path: string) {
   if (pageBusy.value) return;
   extraDirBusy.value = true;
-  extraDirError.value = "";
+  actionError.value = "";
   try {
     await serverApi.removeExtraInstanceDir(path);
-    await refreshAfterChange(true);
+    await refreshAfterChange();
   } catch (error) {
-    extraDirError.value = i18n.t("instance_management_page.error.remove_extra_dir", {
+    actionError.value = i18n.t("instance_management_page.error.remove_extra_dir", {
       reason: handleError(error, i18n.t("instance_management_page.error_context.remove_extra_dir")),
     });
   } finally {
@@ -378,7 +355,7 @@ async function removeExtraDir(path: string) {
 }
 
 onMounted(() => {
-  void Promise.all([loadDiscovery(), loadExtraDirs()]);
+  void loadDiscovery();
 });
 </script>
 
@@ -635,7 +612,7 @@ onMounted(() => {
             <span class="instance-card__heading">
               {{ i18n.t("instance_management_page.section.extra_dirs") }}
               <cmz-badge
-                v-if="extraDirs !== null"
+                v-if="discovery"
                 :text="String(extraDirs.length)"
                 size="small"
                 color="var(--sl-text-secondary)"
@@ -644,16 +621,7 @@ onMounted(() => {
             <ChevronDown class="instance-card__chevron" :size="18" aria-hidden="true" />
           </summary>
           <div class="instance-card__content">
-            <div v-if="extraDirError" class="instance-row">
-              <p class="instance-path-error" role="alert">{{ extraDirError }}</p>
-              <cmz-button variant="outline" size="sm" :disabled="pageBusy" @click="loadExtraDirs">
-                {{ i18n.t("instance_management_page.action.retry_load") }}
-              </cmz-button>
-            </div>
-            <p v-else-if="loadingExtraDirs" role="status">
-              {{ i18n.t("instance_management_page.loading_extra_dirs") }}
-            </p>
-            <p v-else-if="extraDirs?.length === 0">
+            <p v-if="discovery && extraDirs.length === 0">
               {{ i18n.t("instance_management_page.empty.extra_dirs") }}
             </p>
             <div
@@ -672,7 +640,7 @@ onMounted(() => {
               </cmz-button>
             </div>
             <p
-              v-if="extraDirs?.length && filteredExtraDirs.length === 0"
+              v-if="discovery && extraDirs.length && filteredExtraDirs.length === 0"
               class="instance-empty-state"
             >
               {{ i18n.t("instance_management_page.empty.extra_dirs_search") }}
@@ -687,7 +655,7 @@ onMounted(() => {
             <span class="instance-card__heading">
               {{ i18n.t("instance_management_page.section.ignored") }}
               <cmz-badge
-                v-if="extraDirs !== null"
+                v-if="discovery"
                 :text="String(filteredIgnoredDirs.length)"
                 size="small"
                 color="var(--sl-text-secondary)"
@@ -716,10 +684,7 @@ onMounted(() => {
                 {{ i18n.t("instance_management_page.action.unignore") }}
               </cmz-button>
             </div>
-            <p
-              v-if="extraDirs !== null && filteredIgnoredDirs.length === 0"
-              class="instance-empty-state"
-            >
+            <p v-if="discovery && filteredIgnoredDirs.length === 0" class="instance-empty-state">
               {{
                 i18n.t(
                   isSearching

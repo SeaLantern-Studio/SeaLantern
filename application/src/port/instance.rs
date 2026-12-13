@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use async_trait::async_trait;
 use sealantern_contract::InstanceServiceError;
 use sealantern_contract::instance::{ClassifiedProblemEntry, PendingInstance};
@@ -20,6 +22,10 @@ pub struct InstanceDiscoveryView {
     pub problems: Vec<ClassifiedProblemEntry>,
     /// 登记为受信任、但磁盘上已不存在对应实例的 id。
     pub orphan_trusted_ids: Vec<String>,
+    /// 本次扫描快照中的附加服务器目录登记。
+    pub extra_server_dirs: Vec<PathBuf>,
+    /// 本次扫描快照中的忽略目录登记，包含当前不存在的目录。
+    pub ignored_dirs: Vec<PathBuf>,
 }
 
 /// 管理服务器实例记录的宿主能力端口。

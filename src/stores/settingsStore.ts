@@ -60,6 +60,7 @@ const defaultSettings: AppSettings = {
   console_font_family: "",
   console_letter_spacing: 0,
   max_log_lines: 5000,
+  console_drop_empty_line: true,
   cached_java_list: [],
   background_image: "",
   background_opacity: 0.3,
@@ -67,6 +68,7 @@ const defaultSettings: AppSettings = {
   background_brightness: 1.0,
   background_size: "cover",
   acrylic_enabled: false,
+  acrylic_blur_level: "medium",
   theme: "auto",
   font_size: 14,
   font_family: "",
@@ -144,32 +146,20 @@ export const useSettingsStore = defineStore("settings", () => {
     }
   }
 
-  async function saveSettings(newSettings: AppSettings): Promise<void> {
-    await settingsApi.save(newSettings);
-    settings.value = newSettings;
-    saveThemeCache(newSettings.theme || "auto", newSettings.font_size || 14);
-  }
-
-  async function saveSettingsWithDiff(newSettings: AppSettings): Promise<SettingsGroup[]> {
-    const result = await settingsApi.saveWithDiff(newSettings);
-    settings.value = result.settings;
-    saveThemeCache(result.settings.theme || "auto", result.settings.font_size || 14);
-    return result.changed_groups;
-  }
-
   async function updatePartial(partial: PartialSettings): Promise<SettingsGroup[]> {
     const result = await settingsApi.updatePartial(partial);
     settings.value = result.settings;
-    if (partial.theme || partial.font_size) {
+    if (partial.theme !== undefined || partial.font_size !== undefined) {
       saveThemeCache(result.settings.theme || "auto", result.settings.font_size || 14);
     }
     return result.changed_groups;
   }
 
-  async function resetSettings(): Promise<void> {
-    const defaultSettingsResult = await settingsApi.reset();
-    settings.value = defaultSettingsResult;
-    saveThemeCache(defaultSettingsResult.theme || "auto", defaultSettingsResult.font_size || 14);
+  async function resetPreferences(): Promise<SettingsGroup[]> {
+    const result = await settingsApi.resetPreferences();
+    settings.value = result.settings;
+    saveThemeCache(result.settings.theme || "auto", result.settings.font_size || 14);
+    return result.changed_groups;
   }
 
   function updateSettings(partial: Partial<AppSettings>): void {
@@ -200,10 +190,8 @@ export const useSettingsStore = defineStore("settings", () => {
     backgroundBrightness,
     backgroundSize,
     loadSettings,
-    saveSettings,
-    saveSettingsWithDiff,
     updatePartial,
-    resetSettings,
+    resetPreferences,
     updateSettings,
     getEffectiveTheme,
   };

@@ -146,175 +146,166 @@ pub fn orphan_trusted_ids(
         .collect()
 }
 
-/// 把实例登记为受信任。幂等：已登记时不写回。
-///
-/// 由 `create_instance` / `import_modpack` 成功后调用（登记动作本身即导入），
-/// 也供用户对未标记实例做显式信任。
+/// 纯内存操作：把实例登记为受信任。幂等。
+pub fn apply_trust(registry: &mut InstanceRegistrySection, id: &str) -> bool {
+    let id = id.trim();
+    if registry
+        .trusted_instances
+        .iter()
+        .any(|existing| existing == id)
+    {
+        return false;
+    }
+    registry.trusted_instances.push(id.to_string());
+    true
+}
+
+/// 纯内存操作：撤销实例的信任登记。幂等。
+pub fn apply_untrust(registry: &mut InstanceRegistrySection, id: &str) -> bool {
+    let id = id.trim();
+    let len = registry.trusted_instances.len();
+    registry.trusted_instances.retain(|existing| existing != id);
+    registry.trusted_instances.len() != len
+}
+
+/// 纯内存操作：单次改动内同时解除忽略并登记信任。
+pub fn apply_trust_and_unignore(
+    registry: &mut InstanceRegistrySection,
+    id: &str,
+    dir: &Path,
+) -> bool {
+    let id = id.trim();
+    let normalized = normalize_dir(dir);
+    let key = dir_key(&normalized);
+    let ignored_len = registry.ignored_dirs.len();
+    registry
+        .ignored_dirs
+        .retain(|existing| dir_key(existing) != key);
+    let mut changed = ignored_len != registry.ignored_dirs.len();
+    if !registry
+        .trusted_instances
+        .iter()
+        .any(|existing| existing == id)
+    {
+        registry.trusted_instances.push(id.to_string());
+        changed = true;
+    }
+    changed
+}
+
+/// 纯内存操作：把目录加入忽略名单。幂等并先做路径规范化。
+pub fn apply_ignore_dir(registry: &mut InstanceRegistrySection, dir: &Path) -> bool {
+    let normalized = normalize_dir(dir);
+    let key = dir_key(&normalized);
+    if registry
+        .ignored_dirs
+        .iter()
+        .any(|existing| dir_key(existing) == key)
+    {
+        return false;
+    }
+    registry.ignored_dirs.push(normalized);
+    true
+}
+
+/// 纯内存操作：把目录移出忽略名单。幂等。
+pub fn apply_unignore_dir(registry: &mut InstanceRegistrySection, dir: &Path) -> bool {
+    let key = dir_key(&normalize_dir(dir));
+    let len = registry.ignored_dirs.len();
+    registry
+        .ignored_dirs
+        .retain(|existing| dir_key(existing) != key);
+    registry.ignored_dirs.len() != len
+}
+
+/// 纯内存操作：登记附加扫描目录。幂等。
+pub fn apply_register_extra_dir(registry: &mut InstanceRegistrySection, dir: &Path) -> bool {
+    let normalized = normalize_dir(dir);
+    let key = dir_key(&normalized);
+    if registry
+        .extra_server_dirs
+        .iter()
+        .any(|existing| dir_key(existing) == key)
+    {
+        return false;
+    }
+    registry.extra_server_dirs.push(normalized);
+    true
+}
+
+/// 纯内存操作：移除附加扫描目录登记。幂等。
+pub fn apply_unregister_extra_dir(registry: &mut InstanceRegistrySection, dir: &Path) -> bool {
+    let key = dir_key(&normalize_dir(dir));
+    let len = registry.extra_server_dirs.len();
+    registry
+        .extra_server_dirs
+        .retain(|existing| dir_key(existing) != key);
+    registry.extra_server_dirs.len() != len
+}
+
+/// 以下异步包装保留给现有 feature 层调用与测试；实际文件事务由 SettingsManager 提供。
+
 pub async fn trust_instance(
     settings: &mut SettingsManager,
     id: &str,
 ) -> Result<InstanceRegistrySection, SettingsError> {
-    // 与 `InstanceId::new` 同款去空白：否则 `" a "` 存下的条目永远匹配不上
-    // 规范化后的实例 id `"a"`，且无法被 `untrust_instance` 清除。
-    let id = id.trim();
     settings
-        .update_registry(|registry| {
-            if registry
-                .trusted_instances
-                .iter()
-                .any(|existing| existing == id)
-            {
-                return false;
-            }
-            registry.trusted_instances.push(id.to_string());
-            true
-        })
+        .update_registry(|registry| apply_trust(registry, id))
         .await
 }
 
-/// 撤销实例的信任登记。幂等。
-///
-/// 删除实例与「移除但保留目录」的调用方都应经此清理名单——名单中的孤儿
-/// 条目会让后来拷贝来的同 id 目录静默继承信任（见决策文档 D15）。
 pub async fn untrust_instance(
     settings: &mut SettingsManager,
     id: &str,
 ) -> Result<InstanceRegistrySection, SettingsError> {
-    let id = id.trim();
     settings
-        .update_registry(|registry| {
-            let len = registry.trusted_instances.len();
-            registry.trusted_instances.retain(|existing| existing != id);
-            registry.trusted_instances.len() != len
-        })
+        .update_registry(|registry| apply_untrust(registry, id))
         .await
 }
 
-/// 单次写入内同时「解除忽略 + 登记信任」（原子）。
-///
-/// 供显式信任已忽略目录的场景使用：分两次调用（先 `unignore_dir` 再
-/// `trust_instance`）时，若第二次失败或进程在中途停止，会留下「已解除忽略
-/// 但仍未信任」的中间态——目录从忽略名单消失却仍不受管理。合并为一次
-/// `update_registry` 可消除该窗口。
 pub async fn trust_and_unignore(
     settings: &mut SettingsManager,
     id: &str,
     dir: &Path,
 ) -> Result<InstanceRegistrySection, SettingsError> {
-    let id = id.trim();
-    let normalized = normalize_dir(dir);
-    let key = dir_key(&normalized);
     settings
-        .update_registry(|registry| {
-            let mut changed = false;
-            let before = registry.ignored_dirs.len();
-            registry
-                .ignored_dirs
-                .retain(|existing| dir_key(existing) != key);
-            if registry.ignored_dirs.len() != before {
-                changed = true;
-            }
-            if !registry
-                .trusted_instances
-                .iter()
-                .any(|existing| existing == id)
-            {
-                registry.trusted_instances.push(id.to_string());
-                changed = true;
-            }
-            changed
-        })
+        .update_registry(|registry| apply_trust_and_unignore(registry, id, dir))
         .await
 }
 
-/// 把目录加入忽略名单（词法规范化后存储）。幂等。
-///
-/// 匹配用 [`dir_key`]（大小写折叠/分隔符统一）与 `extra_server_dirs`
-/// 保持一致——否则 Windows 上忽略 `C:\Srv\A` 后用 `c:\srv\a` 重复忽略
-/// 会造出语义重复条目，`validate` 的重复检查也拦不住。
 pub async fn ignore_dir(
     settings: &mut SettingsManager,
     dir: &Path,
 ) -> Result<InstanceRegistrySection, SettingsError> {
-    let normalized = normalize_dir(dir);
-    let key = dir_key(&normalized);
     settings
-        .update_registry(|registry| {
-            if registry
-                .ignored_dirs
-                .iter()
-                .any(|existing| dir_key(existing) == key)
-            {
-                return false;
-            }
-            registry.ignored_dirs.push(normalized.clone());
-            true
-        })
+        .update_registry(|registry| apply_ignore_dir(registry, dir))
         .await
 }
 
-/// 把目录移出忽略名单（按 [`dir_key`] 匹配）。幂等。
 pub async fn unignore_dir(
     settings: &mut SettingsManager,
     dir: &Path,
 ) -> Result<InstanceRegistrySection, SettingsError> {
-    let normalized = normalize_dir(dir);
-    let key = dir_key(&normalized);
     settings
-        .update_registry(|registry| {
-            let len = registry.ignored_dirs.len();
-            registry
-                .ignored_dirs
-                .retain(|existing| dir_key(existing) != key);
-            registry.ignored_dirs.len() != len
-        })
+        .update_registry(|registry| apply_unignore_dir(registry, dir))
         .await
 }
 
-/// 把目录登记为附加服务器目录（词法规范化后存储）。幂等。
-///
-/// 当实例位于主资源目录 `instances/` 之外时，由 `create`/`import` 的
-/// 调用方在信任登记前调用，使该目录在后续发现中被扫描。已在名单内
-/// （含不同写法）时不写回；不做文件系统 IO，纯名单维护。
 pub async fn register_extra_dir(
     settings: &mut SettingsManager,
     dir: &Path,
 ) -> Result<InstanceRegistrySection, SettingsError> {
-    let normalized = normalize_dir(dir);
-    let key = dir_key(&normalized);
     settings
-        .update_registry(|registry| {
-            if registry
-                .extra_server_dirs
-                .iter()
-                .any(|existing| dir_key(existing) == key)
-            {
-                return false;
-            }
-            registry.extra_server_dirs.push(normalized.clone());
-            true
-        })
+        .update_registry(|registry| apply_register_extra_dir(registry, dir))
         .await
 }
 
-/// 把目录移出附加服务器名单（按规范化路径匹配）。幂等。
-///
-/// 供 `update_path` 在实例目录迁移后收回旧位置的登记；主资源目录
-/// `instances/` 下的实例从不登记，调用方无须为它们调用本原语。
 pub async fn unregister_extra_dir(
     settings: &mut SettingsManager,
     dir: &Path,
 ) -> Result<InstanceRegistrySection, SettingsError> {
-    let normalized = normalize_dir(dir);
-    let key = dir_key(&normalized);
     settings
-        .update_registry(|registry| {
-            let len = registry.extra_server_dirs.len();
-            registry
-                .extra_server_dirs
-                .retain(|existing| dir_key(existing) != key);
-            registry.extra_server_dirs.len() != len
-        })
+        .update_registry(|registry| apply_unregister_extra_dir(registry, dir))
         .await
 }
 
