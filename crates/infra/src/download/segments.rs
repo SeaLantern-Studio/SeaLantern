@@ -98,6 +98,21 @@ impl SegmentPlan {
         }
     }
 
+    /// 把一个 `Idle` 段交给新连接，返回它的起始位置。
+    pub fn start(&mut self, id: SegmentId) -> u64 {
+        let seg = &mut self.segments[id];
+        seg.state = SegmentState::Running { connected: false };
+        seg.not_before = None;
+        seg.pos
+    }
+
+    /// 标记连接已开始传输。
+    pub fn mark_connected(&mut self, id: SegmentId) {
+        if let SegmentState::Running { .. } = self.segments[id].state {
+            self.segments[id].state = SegmentState::Running { connected: true };
+        }
+    }
+
     /// 连接收到 `len` 字节后认领其中可写的部分。
     ///
     /// 认领在写文件之前完成：切分只会以 `pos` 为界，所以已认领的字节
@@ -143,33 +158,6 @@ impl SegmentPlan {
     pub fn mark_flushed(&mut self, id: SegmentId, upto: u64) {
         let seg = &mut self.segments[id];
         seg.flushed = seg.flushed.max(upto);
-    }
-
-    /// 已确认落盘的区间 `[start, end)`，按起点排序。
-    pub fn flushed_ranges(&self) -> Vec<(u64, u64)> {
-        let mut ranges: Vec<(u64, u64)> = self
-            .segments
-            .iter()
-            .filter(|s| s.flushed > s.start)
-            .map(|s| (s.start, s.flushed))
-            .collect();
-        ranges.sort_unstable();
-        ranges
-    }
-
-    /// 标记连接已开始传输。
-    pub fn mark_connected(&mut self, id: SegmentId) {
-        if let SegmentState::Running { .. } = self.segments[id].state {
-            self.segments[id].state = SegmentState::Running { connected: true };
-        }
-    }
-
-    /// 把一个 `Idle` 段交给新连接，返回它的起始位置。
-    pub fn start(&mut self, id: SegmentId) -> u64 {
-        let seg = &mut self.segments[id];
-        seg.state = SegmentState::Running { connected: false };
-        seg.not_before = None;
-        seg.pos
     }
 
     /// 剩余最多的已连接段，以及它的剩余字节数。
@@ -253,6 +241,18 @@ impl SegmentPlan {
         seg.pos = 0;
         seg.flushed = 0;
         discarded
+    }
+
+    /// 已确认落盘的区间 `[start, end)`，按起点排序。
+    pub fn flushed_ranges(&self) -> Vec<(u64, u64)> {
+        let mut ranges: Vec<(u64, u64)> = self
+            .segments
+            .iter()
+            .filter(|s| s.flushed > s.start)
+            .map(|s| (s.start, s.flushed))
+            .collect();
+        ranges.sort_unstable();
+        ranges
     }
 
     /// 已经可以重新分配的 `Idle` 段（按起点排序，最靠前的先下）。

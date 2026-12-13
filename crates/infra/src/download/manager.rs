@@ -90,6 +90,8 @@ struct Checked {
     sha256: Option<[u8; 32]>,
 }
 
+static GLOBAL_DOWNLOAD_MANAGER: OnceLock<DownloadManager> = OnceLock::new();
+
 /// 下载任务管理器。
 pub struct DownloadManager {
     downloader: Arc<Downloader>,
@@ -120,6 +122,21 @@ pub enum ClearError {
 }
 
 impl DownloadManager {
+    /// 获取全局下载管理器（懒加载），整个软件共用这一个。
+    ///
+    /// 每次发请求前取当前的全局客户端，与代理设置同步（改了代理之后，正在
+    /// 传的连接照旧传完，之后的请求和重试走新代理）；连接数上限使用
+    /// [`crate::download::apply_connection_limits`] 下发的设置。
+    pub fn instance() -> &'static Self {
+        GLOBAL_DOWNLOAD_MANAGER.get_or_init(|| {
+            DownloadManager::with_parts(
+                global_client_provider(),
+                SegmentConfig::default(),
+                global_limiter(),
+            )
+        })
+    }
+
     /// 从既有客户端构造一个独立的管理器（测试用）。
     pub fn new(client: NetClient) -> Self {
         Self::with_provider(Box::new(move || Ok(client.clone())))
@@ -455,25 +472,6 @@ fn parse_sha256(hex: &str) -> Option<[u8; 32]> {
         *byte = u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()?;
     }
     Some(digest)
-}
-
-static GLOBAL_DOWNLOAD_MANAGER: OnceLock<DownloadManager> = OnceLock::new();
-
-impl DownloadManager {
-    /// 获取全局下载管理器（懒加载），整个软件共用这一个。
-    ///
-    /// 每次发请求前取当前的全局客户端，与代理设置同步（改了代理之后，正在
-    /// 传的连接照旧传完，之后的请求和重试走新代理）；连接数上限使用
-    /// [`crate::download::apply_connection_limits`] 下发的设置。
-    pub fn instance() -> &'static Self {
-        GLOBAL_DOWNLOAD_MANAGER.get_or_init(|| {
-            DownloadManager::with_parts(
-                global_client_provider(),
-                SegmentConfig::default(),
-                global_limiter(),
-            )
-        })
-    }
 }
 
 #[cfg(test)]
