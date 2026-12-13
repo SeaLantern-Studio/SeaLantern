@@ -251,6 +251,24 @@ async fn serve(
     }
     stats.max_served.fetch_max(active, Ordering::SeqCst);
 
+    let (head, body, full) = response_head(&request, data, &etag, config, stats);
+    socket.write_all(head.as_bytes()).await?;
+    let (cut_at, stall) = plan_fault(config, index, body.len(), full);
+    if cut_at.is_some() {
+        stats.faults.fetch_add(1, Ordering::SeqCst);
+    }
+    write_body(&mut socket, body, cut_at, stall, config).await
+}
+
+/// 拼响应头：按配置和请求决定回 206（只给请求的范围）、分块传输还是 200 全文。
+/// 返回响应头、要发的内容，以及发的是不是完整内容。
+fn response_head<'a>(
+    request: &Request,
+    data: &'a [u8],
+    etag: &str,
+    config: &ServerConfig,
+    stats: &Stats,
+) -> (String, &'a [u8], bool) {
     let total = data.len();
     let honor_range = config.supports_range
         && !config.chunked
@@ -308,27 +326,43 @@ async fn serve(
             true,
         ),
     };
-    socket.write_all(head.as_bytes()).await?;
+    (head, body, full)
+}
 
+/// 决定这次响应要不要注入故障：返回从第几个字节起停止发送，以及停下后是
+/// 卡住（保持连接不再发送）还是直接断开。
+fn plan_fault(
+    config: &ServerConfig,
+    index: usize,
+    body_len: usize,
+    full: bool,
+) -> (Option<usize>, bool) {
     // 很小的响应不注入故障。
     let mut rng = Rng::new(config.seed ^ (index as u64).wrapping_mul(0x2545_F491_4F6C_DD1D));
     let mut cut_at = None;
     let mut stall = false;
-    if body.len() > 1 {
+    if body_len > 1 {
         if index < config.disconnect_first
             || (full && config.cut_full_responses)
             || rng.chance(config.disconnect_rate)
         {
-            cut_at = Some(1 + rng.below(body.len() - 1));
+            cut_at = Some(1 + rng.below(body_len - 1));
         } else if index < config.stall_first || rng.chance(config.stall_rate) {
-            cut_at = Some(rng.below(body.len()));
+            cut_at = Some(rng.below(body_len));
             stall = true;
         }
     }
-    if cut_at.is_some() {
-        stats.faults.fetch_add(1, Ordering::SeqCst);
-    }
+    (cut_at, stall)
+}
 
+/// 按块写响应体：写到 `cut_at`（没有就写完）为止，`stall` 时之后卡住不动。
+async fn write_body(
+    socket: &mut TcpStream,
+    body: &[u8],
+    cut_at: Option<usize>,
+    stall: bool,
+    config: &ServerConfig,
+) -> std::io::Result<()> {
     let limit = cut_at.unwrap_or(body.len());
     let mut peek = [0u8; 1];
     for piece in body[..limit].chunks(config.chunk_size.max(1)) {
