@@ -1322,7 +1322,6 @@
       }
     },
     "taskPill": {
-      "completed": "下载完成",
       "failed": "下载失败",
       "progress": "进度",
       "size": "大小",
@@ -1333,7 +1332,14 @@
       "gotoDownload": "前往下载页",
       "cancel": "取消",
       "close": "关闭",
-      "copied": "已复制到剪贴板"
+      "copied": "已复制到剪贴板",
+      "title": "下载",
+      "clearFinished": "清除已结束",
+      "clear": "清除",
+      "waiting": "等待中",
+      "cancelledStatus": "已取消",
+      "done": "已完成",
+      "failedShort": "失败"
     },
     "downloadServerView": {
       "title": "下载服务端",

@@ -1355,7 +1355,6 @@
     }
   },
   "taskPill": {
-    "completed": "Download finished",
     "failed": "Download failed",
     "progress": "Progress",
     "size": "Size",
@@ -1366,7 +1365,14 @@
     "gotoDownload": "Go to download",
     "cancel": "Cancel",
     "close": "Close",
-    "copied": "Copied to clipboard"
+    "copied": "Copied to clipboard",
+    "title": "Tải xuống",
+    "clearFinished": "Xóa mục đã xong",
+    "clear": "Xóa",
+    "waiting": "Đang chờ",
+    "cancelledStatus": "Đã hủy",
+    "done": "Đã xong",
+    "failedShort": "Thất bại"
   },
   "backup": {
     "title": "Server Backup",

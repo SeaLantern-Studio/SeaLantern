@@ -1355,7 +1355,6 @@
     }
   },
   "taskPill": {
-    "completed": "Download finished",
     "failed": "Download failed",
     "progress": "Progress",
     "size": "Size",
@@ -1366,7 +1365,14 @@
     "gotoDownload": "Go to download",
     "cancel": "Cancel",
     "close": "Close",
-    "copied": "Copied to clipboard"
+    "copied": "Copied to clipboard",
+    "title": "다운로드",
+    "clearFinished": "끝난 항목 지우기",
+    "clear": "지우기",
+    "waiting": "대기 중",
+    "cancelledStatus": "취소됨",
+    "done": "완료",
+    "failedShort": "실패"
   },
   "backup": {
     "title": "Server Backup",

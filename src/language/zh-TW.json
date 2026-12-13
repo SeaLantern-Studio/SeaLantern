@@ -1355,7 +1355,6 @@
     }
   },
   "taskPill": {
-    "completed": "Download finished",
     "failed": "Download failed",
     "progress": "Progress",
     "size": "Size",
@@ -1366,7 +1365,14 @@
     "gotoDownload": "Go to download",
     "cancel": "Cancel",
     "close": "Close",
-    "copied": "Copied to clipboard"
+    "copied": "Copied to clipboard",
+    "title": "下載",
+    "clearFinished": "清除已結束",
+    "clear": "清除",
+    "waiting": "等待中",
+    "cancelledStatus": "已取消",
+    "done": "已完成",
+    "failedShort": "失敗"
   },
   "backup": {
     "title": "Server Backup",
