@@ -62,7 +62,6 @@ impl ConfigStore {
         Ok(guard.layout_and_registry())
     }
 
-    /// 读取当前注册表快照。
     /// 在文件事务锁内修改注册表；布局从本次磁盘最新注册表推导。
     pub(super) async fn update_registry<T: Send>(
         &self,
