@@ -188,9 +188,10 @@ function validateThreadCount(value: string): ThreadCountValidationResult {
   return { valid: true, value: parsed };
 }
 
-function checkThreadCount(value = threadCount.value) {
+/** 检查连接数输入，合法时返回数字，否则提示并返回 null。 */
+function checkThreadCount(value = threadCount.value): number | null {
   const result = validateThreadCount(value);
-  if (result.valid) return true;
+  if (result.valid) return result.value;
 
   const messageKey = {
     empty: "download-file.thread_count_empty",
@@ -199,7 +200,7 @@ function checkThreadCount(value = threadCount.value) {
     too_large: "download-file.thread_count_too_big",
   }[result.error];
   toast.error(i18n.t(messageKey, { max: maxThreads.value }));
-  return false;
+  return null;
 }
 
 /** 读取设置里的连接数：输入框初始值取单任务连接数，上限取总连接数。 */
@@ -228,11 +229,11 @@ function handleServerThreadCountChange(value: string) {
 }
 
 function validateFileThreadCount() {
-  threadCountInvalid.value = !checkThreadCount(threadCount.value);
+  threadCountInvalid.value = checkThreadCount(threadCount.value) === null;
 }
 
 function validateServerThreadCount() {
-  serverThreadCountInvalid.value = !checkThreadCount(serverThreadCount.value);
+  serverThreadCountInvalid.value = checkThreadCount(serverThreadCount.value) === null;
 }
 
 // Server download methods
@@ -347,9 +348,8 @@ function chooseConflict(policy: DownloadConflictPolicy | null) {
 async function handleFileDownload() {
   if (combinedLoading.value) return;
 
-  if (!checkThreadCount()) return;
-  const threadCountValue = threadCount.value.trim();
-  const threadCountInt = parseInt(threadCountValue, 10);
+  const threadCountInt = checkThreadCount();
+  if (threadCountInt === null) return;
 
   startLoading();
 
@@ -369,7 +369,9 @@ async function handleFileDownload() {
 }
 
 async function handleServerDownload() {
-  if (!info.value || !checkThreadCount(serverThreadCount.value)) return;
+  if (!info.value) return;
+  const threadCountInt = checkThreadCount(serverThreadCount.value);
+  if (threadCountInt === null) return;
   if (!canServerDownload.value) return;
 
   startLoading();
@@ -381,7 +383,7 @@ async function handleServerDownload() {
       {
         url: info.value.url,
         save_path: targetPath,
-        thread_count: parseInt(serverThreadCount.value, 10),
+        thread_count: threadCountInt,
         sha256: info.value.sha256,
       },
       "server",

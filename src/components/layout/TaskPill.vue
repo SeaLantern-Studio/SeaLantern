@@ -9,10 +9,19 @@
  * 有多个任务时，任务球显示最新的在下载的那个；没有进行中的任务时显示最近结束的结果。
  * 有失败的任务没看过、别的还在下时，右上角加红点。点一下展开任务列表面板。
  */
-import { ref, reactive, computed, watch, nextTick, onMounted, onUnmounted } from "vue";
+import {
+  ref,
+  reactive,
+  computed,
+  watch,
+  nextTick,
+  onMounted,
+  onUnmounted,
+  type Component,
+} from "vue";
 import { useRouter } from "vue-router";
 import { Download, Check, AlertCircle, Clock, Ban, ExternalLink } from "lucide-vue-next";
-import { useDownloadStore, isFailedEntry, isWaitingEntry } from "@stores/downloadStore";
+import { useDownloadStore, taskStateOf, type TaskState } from "@stores/downloadStore";
 import DownloadTaskRow from "@components/layout/DownloadTaskRow.vue";
 import { useToast } from "cmzya-modern-ui";
 import { systemApi } from "@api/system";
@@ -35,16 +44,13 @@ const hasTask = computed(() => !!shown.value);
 /** 空闲时列表里还有任务，也能点开面板 */
 const idleClickable = computed(() => !hasTask.value && store.tasks.length > 0);
 
-type PillState = "waiting" | "downloading" | "unknown" | "completed" | "error" | "cancelled";
+/** 任务的状态，再加上“下载中但大小未知” */
+type PillState = TaskState | "unknown";
 const pillState = computed<PillState>(() => {
   const t = shown.value;
   if (!t) return "downloading";
-  if (!t.is_finished) {
-    if (isWaitingEntry(t)) return "waiting";
-    return t.total_size === 0 ? "unknown" : "downloading";
-  }
-  if (t.status === "Completed") return "completed";
-  return isFailedEntry(t) ? "error" : "cancelled";
+  const state = taskStateOf(t);
+  return state === "downloading" && t.total_size === 0 ? "unknown" : state;
 });
 
 const showRedDot = computed(() => !!store.focusTask && store.hasUnseenFailure);
@@ -52,13 +58,13 @@ const showRedDot = computed(() => !!store.focusTask && store.hasUnseenFailure);
 // 闲着的时候显示的品牌名
 const appName = computed(() => i18n.t("common.app_name"));
 
-// 胶囊的 class 绑定
+// 胶囊的 class 绑定（没有任务时 pillState 是 downloading，下面几项都为假）
 const capsuleClass = computed(() => ({
   "has-task": hasTask.value,
-  completed: hasTask.value && pillState.value === "completed",
-  error: hasTask.value && pillState.value === "error",
-  waiting: hasTask.value && pillState.value === "waiting",
-  cancelled: hasTask.value && pillState.value === "cancelled",
+  completed: pillState.value === "completed",
+  error: pillState.value === "failed",
+  waiting: pillState.value === "waiting",
+  cancelled: pillState.value === "cancelled",
   expanded: store.panelOpen,
 }));
 
@@ -116,33 +122,22 @@ const dashOffset = computed(() => {
   return p * (1 - prog / 100);
 });
 
-// 完成/出错时改成实心描边，不然 dash 浮点缝隙看着膈应
-const isSolidRing = computed(() => ["completed", "error", "cancelled"].includes(pillState.value));
-
-const ringColor = computed(() => {
-  if (pillState.value === "error") return "var(--sl-error)";
-  if (pillState.value === "cancelled") return "var(--sl-text-tertiary)";
-  if (pillState.value === "completed") return "var(--sl-success)";
-  return "var(--sl-primary)";
-});
-
-// 状态图标：下载中是下载图标，等待中是时钟，完成是 ✓，出错是 ⚠
-const statusIcon = computed(
-  () =>
-    ({
-      waiting: Clock,
-      downloading: Download,
-      unknown: Download,
-      completed: Check,
-      error: AlertCircle,
-      cancelled: Ban,
-    })[pillState.value],
-);
-
-/** 百分比：等待中、大小未知、已取消和失败时不显示 */
-const showPercent = computed(
-  () => !["waiting", "unknown", "cancelled", "error"].includes(pillState.value),
-);
+/**
+ * 每种状态的样子：左边小胶囊的图标、进度环颜色、环是不是实心
+ * （结束后改成实心描边，不然 dash 浮点缝隙看着膈应）、显不显示百分比。
+ */
+const PILL_LOOKS: Record<
+  PillState,
+  { icon: Component; color: string; solid: boolean; percent: boolean }
+> = {
+  waiting: { icon: Clock, color: "var(--sl-primary)", solid: false, percent: false },
+  downloading: { icon: Download, color: "var(--sl-primary)", solid: false, percent: true },
+  unknown: { icon: Download, color: "var(--sl-primary)", solid: false, percent: false },
+  completed: { icon: Check, color: "var(--sl-success)", solid: true, percent: true },
+  failed: { icon: AlertCircle, color: "var(--sl-error)", solid: true, percent: false },
+  cancelled: { icon: Ban, color: "var(--sl-text-tertiary)", solid: true, percent: false },
+};
+const look = computed(() => PILL_LOOKS[pillState.value]);
 
 // 胶囊右边显示的文本
 const displayName = computed(() => {
@@ -153,11 +148,7 @@ const hasFinished = computed(() => store.tasks.some((t) => t.is_finished));
 
 /** 点一下开/关面板 */
 function togglePanel() {
-  if (store.panelOpen) {
-    store.setPanelOpen(false);
-    return;
-  }
-  store.setPanelOpen(true);
+  store.setPanelOpen(!store.panelOpen);
 }
 
 /** 清除任务；出错时弹提示（任务已经不在的 store 当清除成功） */
@@ -265,7 +256,7 @@ watch(
 
 // 文件名、百分比位数变了，重测
 watch(
-  () => `${displayName.value}:${Math.round(targetProgress.value)}:${showPercent.value}`,
+  () => `${displayName.value}:${Math.round(targetProgress.value)}:${look.value.percent}`,
   () =>
     nextTick(() => {
       measureCapsule();
@@ -300,23 +291,23 @@ watch(
         :rx="ringRadius"
         :ry="ringRadius"
         fill="none"
-        :stroke="ringColor"
+        :stroke="look.color"
         :stroke-width="STROKE_W"
         :stroke-dasharray="
-          isSolidRing
+          look.solid
             ? undefined
             : pillState === 'unknown'
               ? `${perimeter * 0.25} ${perimeter * 0.75}`
               : perimeter
         "
-        :stroke-dashoffset="isSolidRing ? 0 : pillState === 'unknown' ? undefined : dashOffset"
+        :stroke-dashoffset="look.solid ? 0 : pillState === 'unknown' ? undefined : dashOffset"
         :style="{ '--ring-perimeter': `${perimeter}px` }"
         stroke-linecap="round"
       />
     </svg>
 
     <!-- 有任务没看过就失败了、别的还在下：红点 -->
-    <span v-if="hasTask && showRedDot" class="failure-dot" aria-hidden="true"></span>
+    <span v-if="showRedDot" class="failure-dot" aria-hidden="true"></span>
 
     <!-- 没活儿：绿点脉冲 + SeaLantern；列表里还有任务时可以点开面板 -->
     <component
@@ -333,12 +324,12 @@ watch(
     <!-- 来活儿了：左小胶囊放图标和百分比，右边放文件名 -->
     <button v-else class="capsule-task" :aria-expanded="store.panelOpen" @click="togglePanel">
       <div class="task-badge">
-        <component :is="statusIcon" :size="12" class="badge-icon" :stroke-width="2.2" />
-        <span v-if="showPercent" class="badge-percent">{{ Math.round(displayProgress) }}%</span>
+        <component :is="look.icon" :size="12" class="badge-icon" :stroke-width="2.2" />
+        <span v-if="look.percent" class="badge-percent">{{ Math.round(displayProgress) }}%</span>
         <span v-else-if="pillState === 'cancelled'" class="badge-percent">
           {{ i18n.t("taskPill.cancelledStatus") }}
         </span>
-        <span v-else-if="pillState === 'error'" class="badge-percent">
+        <span v-else-if="pillState === 'failed'" class="badge-percent">
           {{ i18n.t("taskPill.failedShort") }}
         </span>
       </div>

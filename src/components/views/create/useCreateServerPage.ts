@@ -65,6 +65,9 @@ function logCreateServerDnd(message: string, payload?: unknown) {
   console.debug(message, payload);
 }
 
+// 不提示、直接停止创建流程：离开了页面，或自己的下载失败、被取消、从列表里没了（失败看任务球）
+class StopQuietly extends Error {}
+
 export function useCreateServerPage() {
   const router = useRouter();
   const serverstore = useServerStore();
@@ -112,9 +115,6 @@ export function useCreateServerPage() {
   let ownDownloadId: string | null = null;
   // 离开页面时中止等待下载
   const leavePage = new AbortController();
-
-  // 不提示、直接停止创建流程：离开了页面，或自己的下载失败、被取消、从列表里没了（失败看任务球）
-  class StopQuietly extends Error {}
 
   // 离开页面:取消这个页面发起、还没结束的下载，中止等待
   function abandonDownload() {

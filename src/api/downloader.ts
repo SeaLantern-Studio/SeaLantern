@@ -1,21 +1,24 @@
-import { invoke } from "./invoke";
+import { invoke, isServiceError } from "./invoke";
 import { i18n } from "@language";
 
 export type TaskStatus = "Pending" | "Downloading" | "Completed" | { Error: string };
 
 /** 后端给出的下载失败类别，见契约 `DownloadFailureCode`。 */
-export type DownloadFailureCode =
-  | "rate_limited"
-  | "not_found"
-  | "access_denied"
-  | "server_error"
-  | "range_unsupported"
-  | "file_changed"
-  | "network"
-  | "file_write"
-  | "checksum_mismatch"
-  | "cancelled"
-  | "other";
+const FAILURE_CODES = [
+  "rate_limited",
+  "not_found",
+  "access_denied",
+  "server_error",
+  "range_unsupported",
+  "file_changed",
+  "network",
+  "file_write",
+  "checksum_mismatch",
+  "cancelled",
+  "other",
+] as const;
+
+export type DownloadFailureCode = (typeof FAILURE_CODES)[number];
 
 /**
  * 目标路径冲突时的处理方式，见契约 `DownloadConflictPolicy`：
@@ -37,31 +40,20 @@ export class DownloadConflictError extends Error {
   }
 }
 
-/**
- * 认出后端返回的冲突错误：Tauri 下是错误码，HTTP 下是错误说明。
- */
+/** 认出后端返回的冲突错误。 */
 function conflictOf(error: unknown): DownloadConflict | null {
-  const text =
-    typeof error === "string" ? error : error instanceof Error ? error.message : String(error);
-  switch (text) {
-    case "path_in_use":
-    case "another download is using this path":
-      return "in_use";
-    case "file_exists":
-    case "a file with this name already exists":
-      return "file_exists";
-    default:
-      return null;
+  if (isServiceError(error, "path_in_use", "another download is using this path")) {
+    return "in_use";
   }
+  if (isServiceError(error, "file_exists", "a file with this name already exists")) {
+    return "file_exists";
+  }
+  return null;
 }
 
-/**
- * 认出后端返回的“找不到任务”：Tauri 下是错误码，HTTP 下是错误说明。
- */
+/** 认出后端返回的“找不到任务”。 */
 export function isTaskNotFound(error: unknown): boolean {
-  const text =
-    typeof error === "string" ? error : error instanceof Error ? error.message : String(error);
-  return text === "task_not_found" || text === "download task not found";
+  return isServiceError(error, "task_not_found", "download task not found");
 }
 
 /** 一段已下载的部分 `[start, end)`；`start` 是这一段的起点，创建后不变。 */
@@ -94,25 +86,13 @@ export interface DownloadTaskInfo {
   segments: DownloadSegment[];
 }
 
-const KNOWN_FAILURE_CODES: ReadonlySet<string> = new Set<DownloadFailureCode>([
-  "rate_limited",
-  "not_found",
-  "access_denied",
-  "server_error",
-  "range_unsupported",
-  "file_changed",
-  "network",
-  "file_write",
-  "checksum_mismatch",
-  "cancelled",
-  "other",
-]);
+const KNOWN_FAILURE_CODES: ReadonlySet<string> = new Set(FAILURE_CODES);
 
 /**
  * 生成面向用户的下载错误文案；没有出错时返回 null。
  *
- * 后端只提供失败类别和英文诊断文本，这里按类别取本地化文案。
- * 没有类别的错误由前端自己产生，文本本身就是给用户看的，原样返回。
+ * 后端只提供失败类别和英文诊断文本，这里按类别取本地化文案。后端给出的
+ * 每个失败都带类别；万一没有，原样显示后端的诊断文本。
  */
 export function describeDownloadError(
   task: Pick<DownloadTaskInfo, "status" | "error_code" | "http_status">,

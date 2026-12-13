@@ -6,7 +6,7 @@ import { computed } from "vue";
 import { Download, Clock, Check, AlertCircle, Ban, FolderOpen, X, CircleX } from "lucide-vue-next";
 import SegmentedProgressBar from "@components/common/SegmentedProgressBar.vue";
 import { describeDownloadError } from "@api/downloader";
-import { isFailedEntry, isWaitingEntry, type TaskEntry } from "@stores/downloadStore";
+import { taskStateOf, type TaskEntry } from "@stores/downloadStore";
 import { i18n } from "@language";
 
 const props = defineProps<{ task: TaskEntry }>();
@@ -25,15 +25,7 @@ function formatBytes(bytes: number): string {
   return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + " " + sizes[i];
 }
 
-type RowState = "waiting" | "downloading" | "completed" | "failed" | "cancelled";
-
-const state = computed<RowState>(() => {
-  const t = props.task;
-  if (!t.is_finished) return isWaitingEntry(t) ? "waiting" : "downloading";
-  if (t.status === "Completed") return "completed";
-  if (isFailedEntry(t)) return "failed";
-  return "cancelled";
-});
+const state = computed(() => taskStateOf(props.task));
 
 /** 文件大小未知：没有百分比，进度条来回滚动 */
 const sizeUnknown = computed(() => state.value === "downloading" && props.task.total_size === 0);

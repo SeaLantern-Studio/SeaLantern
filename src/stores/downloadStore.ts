@@ -36,24 +36,34 @@ export type TaskWaitResult =
   /** 任务从列表里没了（被清除，或后端重启） */
   | { kind: "gone" };
 
+/** 任务的状态：等待中（还没收到服务器的第一条响应）、下载中、已完成、失败、已取消 */
+export type TaskState = "waiting" | "downloading" | "completed" | "failed" | "cancelled";
+
+export function taskStateOf(t: DownloadTaskInfo): TaskState {
+  if (!t.is_finished) return t.status === "Pending" ? "waiting" : "downloading";
+  if (t.status === "Completed") return "completed";
+  return t.error_code === "cancelled" ? "cancelled" : "failed";
+}
+
 /** 失败（不含取消） */
 export function isFailedEntry(t: DownloadTaskInfo): boolean {
-  return t.is_finished && t.status !== "Completed" && t.error_code !== "cancelled";
+  return taskStateOf(t) === "failed";
 }
 
 /** 等待中：还没收到服务器的第一条响应 */
 export function isWaitingEntry(t: DownloadTaskInfo): boolean {
-  return !t.is_finished && t.status === "Pending";
+  return taskStateOf(t) === "waiting";
 }
 
 function fileNameOf(path: string): string {
   return path.split(/[\\/]/).pop() || path;
 }
 
-/** 一个任务结束了，按结果分类 */
+/** 一个已结束的任务，按结果分类 */
 function resultOf(entry: TaskEntry): TaskWaitResult {
-  if (entry.status === "Completed") return { kind: "completed", task: entry };
-  if (entry.error_code === "cancelled") return { kind: "cancelled", task: entry };
+  const state = taskStateOf(entry);
+  if (state === "completed") return { kind: "completed", task: entry };
+  if (state === "cancelled") return { kind: "cancelled", task: entry };
   return { kind: "failed", task: entry, message: describeDownloadError(entry) ?? "" };
 }
 
@@ -106,9 +116,8 @@ export const useDownloadStore = defineStore("download", () => {
   }
 
   // ========== 列表和轮询 ==========
-  /** 把后端的一份任务信息合进列表项；没有这一项时新建 */
-  function toEntry(info: DownloadTaskInfo, existing: TaskEntry | undefined, seen: boolean) {
-    const filename = fileNameOf(info.save_path);
+  /** 按上一次记下的已下载量算出速度（字节/秒），并记下这一次的 */
+  function sampleSpeed(info: DownloadTaskInfo): number {
     const now = Date.now();
     const last = lastSample.get(info.id);
     let speed = 0;
@@ -116,6 +125,13 @@ export const useDownloadStore = defineStore("download", () => {
       speed = Math.max(0, (info.downloaded - last.downloaded) / ((now - last.time) / 1000));
     }
     lastSample.set(info.id, { downloaded: info.downloaded, time: now });
+    return speed;
+  }
+
+  /** 把后端的一份任务信息合进已有的列表项（就地修改）；没有这一项时新建 */
+  function mergeEntry(info: DownloadTaskInfo, existing: TaskEntry | undefined, seen: boolean) {
+    const filename = fileNameOf(info.save_path);
+    const speed = sampleSpeed(info);
     if (existing) {
       return Object.assign(existing, info, { filename, speed });
     }
@@ -137,7 +153,7 @@ export const useDownloadStore = defineStore("download", () => {
     // 软件启动（含前端重新加载）时已经结束的任务算看过：不弹结果、不亮红点
     tasks.value = [
       ...newer,
-      ...list.map((info) => toEntry(info, byId.get(info.id), initial && info.is_finished)),
+      ...list.map((info) => mergeEntry(info, byId.get(info.id), initial && info.is_finished)),
     ];
     for (const t of newer) ids.add(t.id);
     for (const id of lastSample.keys()) if (!ids.has(id)) lastSample.delete(id);
@@ -220,7 +236,7 @@ export const useDownloadStore = defineStore("download", () => {
    */
   async function startTask(opts: DownloadOptions): Promise<TaskEntry> {
     const created = await downloadApi.downloadFile(opts);
-    const entry = toEntry(created, undefined, false);
+    const entry = mergeEntry(created, undefined, false);
     if (refreshing) createdDuringRefresh.add(created.id);
     tasks.value = [entry, ...tasks.value.filter((t) => t.id !== created.id)];
     void refresh();
@@ -283,7 +299,7 @@ export const useDownloadStore = defineStore("download", () => {
     try {
       const result = await downloadApi.cancelDownloadTask(id);
       const entry = tasks.value.find((t) => t.id === id);
-      if (entry) toEntry(result, entry, false);
+      if (entry) mergeEntry(result, entry, false);
       settleWaiters();
     } catch (e) {
       // 任务已经不在（比如被别处清除了）：重新查一次列表，不提示
