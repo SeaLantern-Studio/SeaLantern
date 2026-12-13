@@ -111,38 +111,56 @@ fn new() -> Self {
 ### infra layer: `DownloadManager`
 
 ```rust
-use sealantern_infra::download::DownloadManager;
+use sealantern_infra::download::{DownloadManager, DownloadSpec};
+use sealantern_contract::download::DownloadConflictPolicy;
 
-// production: process-level singleton (uses the global client provider internally,
-// re-fetching the client for each download)
+// production: the one process-wide manager. Every task fetches the current global
+// client when it starts (follows proxy changes), and all tasks share the connection
+// limits from the settings (`apply_connection_limits`).
 let manager = DownloadManager::instance();
 
-// production (application composition): custom provider
-let manager = DownloadManager::with_provider(global_client_provider());
-
-// tests: hold a fixed client
+// tests only: a separate manager with its own connection limiter (default limits)
+let manager = DownloadManager::with_provider(provider);
 let manager = DownloadManager::new(client);
 ```
 
 Task lifecycle:
 
 ```rust
-let id = manager.create("https://example.com/file.zip", "./download/file.zip", 8).await?;
-// or also grab the status handle:
-let (id, status) = manager.create_with_handle(url, path, thread_count).await?;
+let task = manager.create(DownloadSpec {
+    url: "https://example.com/file.zip".into(),
+    save_path: "./download/file.zip".into(),
+    connections: None,                          // None: per-task limit from the settings
+    on_conflict: DownloadConflictPolicy::Ask,   // what to do when the target path is taken
+    origin: "my_feature".into(),                // who started it; lowercase, digits, `_` `.` `-`
+    sha256: None,                               // Some(hex): verify, reuse a matching file
+}).await?;                                      // Result<CreatedTask, CreateError>
+// task.id: Uuid; task.status: Arc<DownloadStatus> (snapshot(), finished(), save_path())
 
-let snapshot = manager.get_progress(id).await;      // query one task; auto-cleanup when finished
-let all = manager.get_all_progress().await;          // query all tasks
-manager.cancel(id).await;                            // cancel and remove
-let count = manager.task_count().await;              // current task count
+let snapshot = manager.get_progress(task.id).await;  // Option<DownloadSnapshot>
+let all = manager.list(Some("my_feature")).await?;   // newest first; None = all origins
+let last = manager.cancel(task.id).await;            // final snapshot; the task stays listed
+manager.clear(task.id).await?;                       // remove a finished task (file untouched)
+task.status.finished().await;                        // wait until completed/failed/cancelled
 ```
 
 Notes:
 
-- `create` / `create_with_handle`: url, output path, thread count; thread count must be > 0.
-- When the server does not support Range or provides no Content-Length, the manager falls back to
-  single-threaded streaming download automatically.
-- Finished or canceled tasks are removed from the manager to avoid unbounded growth.
+- `create` returns at once; the download runs in the background and starts as "waiting". Only
+  invalid input (`CreateError::InvalidInput`) and a path conflict (`CreateError::Conflict`) are
+  returned here; every other failure (404, network, checksum, ...) shows up as a failed task with
+  a failure category (`DownloadSnapshot::failure`).
+- Conflict policies: `Ask` returns the conflict; `Rename` picks a free name like
+  `file (1).zip` (the real path is in the snapshot); `Overwrite` replaces an existing file but
+  still returns a conflict if another task is using the path; `Replace` also cancels that task and
+  waits for it to clean up.
+- `connections` must be 1..=`MAX_TASK_CONNECTIONS` (64, in the contract) and not above the total
+  limit; otherwise `InvalidInput`.
+- Finished tasks (completed, failed, cancelled) stay in the manager until `clear` or restart;
+  `clear` on an unfinished task returns `ClearError::NotFinished`.
+- When the server does not support Range, gives no validator (ETag / old enough
+  Last-Modified) and the task has no sha256, or gives no Content-Length, the manager uses a
+  single connection and restarts from the beginning after an interruption.
 - `Downloader` is `pub(crate)`; business code only talks to `DownloadManager`.
 
 ### application layer: `CoreDownloadService`
@@ -150,7 +168,7 @@ Notes:
 ```rust
 use sealantern_application::service::CoreDownloadService;
 
-// production: uses the global client provider by default
+// production: wraps the global download manager
 let service = CoreDownloadService::new();
 
 // test injection:
@@ -164,15 +182,22 @@ It implements the `sealantern_application::port::DownloadService` contract:
 let id = service.create(DownloadRequest {
     url: "...".into(),
     save_path: "...".into(),
-    thread_count: Some(8),          // max connections; None uses the default (8)
-}).await?;                       // Result<String, DownloadServiceError>
+    thread_count: None,                         // None: per-task limit from the settings (default 8)
+    on_conflict: DownloadConflictPolicy::Ask,
+    origin: "my_feature".into(),
+    sha256: None,
+}).await?;                                      // Result<String, DownloadServiceError>
 
-let info = service.poll(&id).await?;   // Result<Option<DownloadTaskInfo>, ...>
-service.cancel(&id).await?;
+let info = service.poll(&id).await?;             // Result<Option<DownloadTaskInfo>, ...>
+let tasks = service.list(Some("my_feature")).await?; // newest first, finished ones included
+let last = service.cancel(&id).await?;           // final DownloadTaskInfo; stays listed
+service.clear(&id).await?;                       // remove a finished task
 ```
 
-Note: the thread-count limit is validated at the application layer
-(`MAX_DOWNLOAD_THREAD_COUNT = 64`); 0 or values above the limit return `InvalidInput`.
+Note: `thread_count` is checked by the download manager: 0, values above `MAX_TASK_CONNECTIONS`
+(64) or above the total connection limit return `InvalidInput`. Path conflicts return
+`PathInUse` / `FileExists`; clearing an unfinished task returns `TaskNotFinished`; an unknown id
+returns `TaskNotFound`.
 
 ## 3. Usage Conventions (Checklist)
 
