@@ -129,11 +129,8 @@ async fn download_from_sources(
         }
     }
 
-    let message = if failures.is_empty() {
-        "no download source available".to_string()
-    } else {
-        failures.join("; ")
-    };
+    // 来源总以主地址开头，每个来源要么直接返回、要么记下一条失败，这里不会为空。
+    let message = failures.join("; ");
     observability::update_download_failed(url, &message);
     Err(message)
 }
@@ -206,8 +203,18 @@ async fn try_source(
     }
 
     status.finished().await;
-    let snapshot = status.snapshot().await;
-    if is_completed(&snapshot) {
+    attempt_from(&status.snapshot().await, id, file_path, expected_hash)
+}
+
+/// 任务结束后，按它的结果归类：完成、被取消，或失败（本地写文件失败时
+/// 换来源没有意义，其他失败都换下一个来源）。
+fn attempt_from(
+    snapshot: &DownloadSnapshot,
+    id: Uuid,
+    file_path: &Path,
+    expected_hash: Option<&str>,
+) -> Attempt {
+    if is_completed(snapshot) {
         return Attempt::Completed;
     }
     let reason = snapshot
@@ -215,21 +222,19 @@ async fn try_source(
         .clone()
         .unwrap_or_else(|| "download failed".to_string());
     let kind = snapshot.failure.map(|failure| failure.kind);
+    if kind == Some(DownloadFailureKind::ChecksumMismatch) {
+        observability::update_hash_mismatch(
+            &file_path.to_string_lossy(),
+            expected_hash.unwrap_or_default(),
+            &reason,
+        );
+    }
     match kind {
         Some(DownloadFailureKind::Cancelled) => Attempt::Cancelled,
         Some(DownloadFailureKind::FileWrite) => {
             Attempt::Failed { reason, try_next: false, task: Some(id) }
         }
-        _ => {
-            if kind == Some(DownloadFailureKind::ChecksumMismatch) {
-                observability::update_hash_mismatch(
-                    &file_path.to_string_lossy(),
-                    expected_hash.unwrap_or_default(),
-                    &reason,
-                );
-            }
-            Attempt::Failed { reason, try_next: true, task: Some(id) }
-        }
+        _ => Attempt::Failed { reason, try_next: true, task: Some(id) },
     }
 }
 

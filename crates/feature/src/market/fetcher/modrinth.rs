@@ -12,6 +12,8 @@
 //! 同名 Rust 字段，无需 `#[serde(rename_all)]` 转换。
 
 use async_trait::async_trait;
+use sealantern_contract::download::DownloadConflictPolicy;
+use sealantern_infra::download::CreatedTask;
 use serde::Deserialize;
 
 use sealantern_infra::net::{ClientProvider, NetClient};
@@ -321,9 +323,9 @@ impl Fetcher for ModrinthFetcher {
         &self,
         url: &str,
         destination: &str,
-        on_conflict: sealantern_contract::download::DownloadConflictPolicy,
+        on_conflict: DownloadConflictPolicy,
         origin: &str,
-    ) -> Result<sealantern_infra::download::CreatedTask, MarketError> {
+    ) -> Result<CreatedTask, MarketError> {
         fetcher::download_file(url, destination, on_conflict, origin).await
     }
 

@@ -3,6 +3,8 @@
 //! 定义 [`Fetcher`] trait，作为不同资源平台的统一数据获取接口。
 
 use async_trait::async_trait;
+use sealantern_contract::download::DownloadConflictPolicy;
+use sealantern_infra::download::CreatedTask;
 
 use crate::market::error::MarketError;
 use crate::market::models::{MarketResource, ResourceInfo, SearchResult, Version};
@@ -61,9 +63,9 @@ pub trait Fetcher: Send + Sync {
         &self,
         url: &str,
         destination: &str,
-        on_conflict: sealantern_contract::download::DownloadConflictPolicy,
+        on_conflict: DownloadConflictPolicy,
         origin: &str,
-    ) -> Result<sealantern_infra::download::CreatedTask, MarketError>;
+    ) -> Result<CreatedTask, MarketError>;
 
     /// 获取随机资源列表，适用于"发现"或"推荐"场景。
     ///

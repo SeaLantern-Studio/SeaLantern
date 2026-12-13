@@ -5,6 +5,8 @@
 //! 注意：Spiget API 有速率限制，生产环境中建议配合缓存使用。
 
 use async_trait::async_trait;
+use sealantern_contract::download::DownloadConflictPolicy;
+use sealantern_infra::download::CreatedTask;
 use serde::Deserialize;
 
 use sealantern_infra::net::{ClientProvider, NetClient};
@@ -292,9 +294,9 @@ impl Fetcher for SpigetFetcher {
         &self,
         url: &str,
         destination: &str,
-        on_conflict: sealantern_contract::download::DownloadConflictPolicy,
+        on_conflict: DownloadConflictPolicy,
         origin: &str,
-    ) -> Result<sealantern_infra::download::CreatedTask, MarketError> {
+    ) -> Result<CreatedTask, MarketError> {
         observability::market_download_started(url, "spiget");
         fetcher::download_file(url, destination, on_conflict, origin).await
     }
