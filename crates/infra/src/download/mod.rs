@@ -6,6 +6,7 @@
 //! `create()` 启动下载任务。
 
 pub(crate) mod chunk;
+pub(crate) mod config;
 pub mod failure;
 pub(crate) mod limits;
 pub mod manager;
@@ -22,11 +23,11 @@ pub(crate) mod tasks;
 #[cfg(test)]
 mod test_server;
 
-pub use failure::{DownloadFailure, DownloadFailureKind};
+pub use failure::{DownloadError, DownloadFailure, DownloadFailureKind};
 pub use limits::{apply_connection_limits, connection_limits};
 pub use manager::{
     ClearError, CreateError, CreatedTask, DownloadManager, DownloadSpec, InvalidOrigin,
 };
 pub use parts::cleanup_stale_parts;
 pub use single::{fetch_to_bytes, fetch_to_string};
-pub use status::{DownloadError, DownloadSegment, DownloadSnapshot, DownloadStatus};
+pub use status::{DownloadSegment, DownloadSnapshot, DownloadStatus};

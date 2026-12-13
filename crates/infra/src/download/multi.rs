@@ -23,15 +23,16 @@ use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
 
 use crate::download::chunk::{
-    Clients, DownloadContext, Failure, OpenResponse, SegmentConfig, StreamContext, retry_uncounted,
-    send, stream_whole, uncounted_retry_delay,
+    Clients, DownloadContext, OpenResponse, StreamContext, retry_uncounted, send, stream_whole,
+    uncounted_retry_delay,
 };
-use crate::download::failure::{DownloadFailure, DownloadFailureKind};
+use crate::download::config::{SegmentConfig, backoff};
+use crate::download::failure::{DownloadError, DownloadFailure, DownloadFailureKind, Failure};
 use crate::download::limits::{ConnectionLimiter, ConnectionPermit};
 use crate::download::parts::PartFile;
 use crate::download::response::{RangeSupport, RemoteInfo, Validator, check_response};
-use crate::download::status::{DownloadError, DownloadStatus};
-use crate::download::tasks::{Scheduler, backoff};
+use crate::download::status::DownloadStatus;
+use crate::download::tasks::Scheduler;
 use crate::net::ClientProvider;
 use crate::net::client::NetClient;
 use crate::observability;

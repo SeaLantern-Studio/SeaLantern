@@ -20,7 +20,8 @@ use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt, BufWriter, SeekFrom};
 use tokio::sync::mpsc::UnboundedSender;
 use tokio_util::sync::CancellationToken;
 
-use crate::download::failure::{DownloadFailure, DownloadFailureKind};
+use crate::download::config::SegmentConfig;
+use crate::download::failure::Failure;
 use crate::download::limits::ConnectionPermit;
 use crate::download::response::{Accepted, Validator, check_response};
 use crate::download::segments::{SegmentId, SegmentPlan};
@@ -39,42 +40,6 @@ const PROGRESS_FLUSH_BYTES: u64 = 256 * 1024;
 /// 下不完）。卡住由 `stall_timeout` 和客户端的读超时判断，这里只防止
 /// 请求无限期挂着。
 pub(crate) const DOWNLOAD_REQUEST_TIMEOUT: Duration = Duration::from_secs(24 * 60 * 60);
-
-/// 分段下载的调度参数。
-#[derive(Debug, Clone)]
-pub(crate) struct SegmentConfig {
-    /// 切分后每段的最小字节数；剩余不足两倍时不再切分。
-    pub min_segment_size: u64,
-    /// 同一区间连续失败（且没有任何进展）多少次后放弃整个任务。
-    pub max_attempts: u32,
-    /// 重试退避的基础延迟，每次失败翻倍。
-    pub retry_base_delay: Duration,
-    /// 重试退避的上限。
-    pub retry_max_delay: Duration,
-    /// 新连接被拒绝后暂停增加连接的基础时长，每次被拒翻倍。
-    pub growth_cooldown: Duration,
-    /// 暂停增加连接的上限。
-    pub max_growth_cooldown: Duration,
-    /// 新连接被拒绝几次后，不再尝试提高并发上限。
-    pub max_growth_probes: u32,
-    /// 连接多久没有收到数据就视为卡住。
-    pub stall_timeout: Duration,
-}
-
-impl Default for SegmentConfig {
-    fn default() -> Self {
-        Self {
-            min_segment_size: 1024 * 1024,
-            max_attempts: 8,
-            retry_base_delay: Duration::from_millis(500),
-            retry_max_delay: Duration::from_secs(15),
-            growth_cooldown: Duration::from_secs(2),
-            max_growth_cooldown: Duration::from_secs(30),
-            max_growth_probes: 3,
-            stall_timeout: Duration::from_secs(30),
-        }
-    }
-}
 
 /// 取当前客户端的函数，每次发请求前调用（跟随代理设置的变化）。
 pub(crate) type Clients = Arc<dyn Fn() -> Result<NetClient, NetError> + Send + Sync>;
@@ -192,109 +157,6 @@ pub(super) enum WorkerEvent {
     },
 }
 
-/// 连接失败的原因。
-#[derive(Debug)]
-pub(super) enum Failure {
-    /// 服务器限流或暂时不可用（429 / 503），可能带有 `Retry-After`。
-    Throttled {
-        status: u16,
-        retry_after: Option<Duration>,
-    },
-    /// 服务器返回了其他错误状态码。
-    Http(u16),
-    /// 服务器没有按 Range 返回所请求的区间。
-    RangeIgnored { status: u16 },
-    /// 网络错误：无法连接、连接中断、请求超时等。
-    Network(String),
-    /// 连接在一段时间内没有收到任何数据。
-    Stalled(Duration),
-    /// 响应在段写完之前就结束了。
-    EarlyEof,
-    /// 本地文件读写失败。
-    Io(std::io::Error),
-    /// 服务器上的文件和这一轮开始时不是同一份（大小、ETag 或内容对不上，
-    /// 或者服务器回了 412 / 416）。
-    Changed(String),
-    /// 这一轮已停止，连接落盘后退出。
-    Stopped,
-}
-
-impl Failure {
-    /// 服务器要求的等待时间。
-    pub fn retry_after(&self) -> Option<Duration> {
-        match self {
-            Failure::Throttled { retry_after, .. } => *retry_after,
-            _ => None,
-        }
-    }
-
-    /// 归类为面向宿主的失败原因。
-    pub fn to_failure(&self) -> DownloadFailure {
-        match self {
-            Failure::Throttled { status, .. } | Failure::Http(status) => {
-                DownloadFailure::from_http_status(*status)
-            }
-            Failure::RangeIgnored { status } => DownloadFailure {
-                kind: DownloadFailureKind::RangeUnsupported,
-                http_status: Some(*status),
-            },
-            Failure::Network(_) | Failure::Stalled(_) | Failure::EarlyEof => {
-                DownloadFailure::new(DownloadFailureKind::Network)
-            }
-            Failure::Io(_) => DownloadFailure::new(DownloadFailureKind::FileWrite),
-            Failure::Changed(_) => DownloadFailure::new(DownloadFailureKind::FileChanged),
-            Failure::Stopped => DownloadFailure::new(DownloadFailureKind::Cancelled),
-        }
-    }
-
-    /// 服务器忽略 Range、返回了完整文件（而不是起点不对的 206）。
-    pub fn is_full_response(&self) -> bool {
-        matches!(self, Failure::RangeIgnored { status } if *status != 206)
-    }
-
-    /// 重试也无法恢复的错误（文件不存在、无权访问等）。
-    pub fn is_permanent(&self) -> bool {
-        match self {
-            Failure::Http(status) => (400..500).contains(status) && !matches!(status, 408 | 425),
-            Failure::Io(_) => true,
-            _ => false,
-        }
-    }
-}
-
-/// 英文诊断文本，写入日志和 `DownloadSnapshot.error`。
-///
-/// infra 不决定用户语言：这里只负责准确描述原因（含真实状态码），
-/// 面向用户的文案由宿主按 locale 处理。
-impl std::fmt::Display for Failure {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Failure::Throttled { status: 429, .. } => {
-                write!(f, "rate limited by server (HTTP 429)")
-            }
-            Failure::Throttled { status, .. } => {
-                write!(f, "server temporarily unavailable (HTTP {status})")
-            }
-            Failure::Http(404) => write!(f, "file not found on server (HTTP 404)"),
-            Failure::Http(status @ (401 | 403)) => {
-                write!(f, "access denied by server (HTTP {status})")
-            }
-            Failure::Http(status) => write!(f, "server returned an error (HTTP {status})"),
-            Failure::RangeIgnored { status } => {
-                write!(f, "server did not honor the Range request (HTTP {status})")
-            }
-            Failure::Network(detail) => write!(f, "network error: {detail}"),
-            Failure::Stalled(timeout) => {
-                write!(f, "no data received for {}s", timeout.as_secs().max(1))
-            }
-            Failure::EarlyEof => write!(f, "connection closed before the transfer completed"),
-            Failure::Io(err) => write!(f, "failed to write file: {err}"),
-            Failure::Changed(detail) => write!(f, "file on server changed: {detail}"),
-            Failure::Stopped => write!(f, "download stopped"),
-        }
-    }
-}
-
 /// 已经检查过、可以直接读的响应（这一轮的第一条响应）。
 pub(super) struct OpenResponse {
     pub response: reqwest::Response,
@@ -353,23 +215,6 @@ pub(super) async fn run_segment(
     };
     // 调度器已退出（任务结束或取消）时发送失败，忽略即可。
     let _ = events.send(event);
-}
-
-/// 等待一个网络操作；卡住超时或这一轮停止时提前返回。
-async fn network<T>(
-    stop: &CancellationToken,
-    stall: Duration,
-    future: impl Future<Output = Result<T, reqwest::Error>>,
-) -> Result<T, Failure> {
-    tokio::select! {
-        biased;
-        _ = stop.cancelled() => Err(Failure::Stopped),
-        result = tokio::time::timeout(stall, future) => match result {
-            Err(_) => Err(Failure::Stalled(stall)),
-            Ok(Err(err)) => Err(Failure::Network(describe_reqwest_error(&err))),
-            Ok(Ok(value)) => Ok(value),
-        },
-    }
 }
 
 /// 一次响应读到哪里结束。
@@ -559,6 +404,16 @@ async fn verify_skipped(
     Ok(())
 }
 
+/// 文件大小未知时，单连接整份下载共享的上下文。
+pub(crate) struct StreamContext {
+    /// 这一轮独占的临时文件。
+    pub path: PathBuf,
+    pub status: Arc<DownloadStatus>,
+    pub config: SegmentConfig,
+    /// 任务取消时触发。
+    pub stop: CancellationToken,
+}
+
 /// 文件大小未知时整份下载一次：从头写到响应结束为止。
 ///
 /// 没有总大小就无法分段，也无法续传；失败后由调用方决定是否从头重来。
@@ -602,19 +457,26 @@ pub(super) async fn stream_whole(
     }
 }
 
-/// 文件大小未知时，单连接整份下载共享的上下文。
-pub(crate) struct StreamContext {
-    /// 这一轮独占的临时文件。
-    pub path: PathBuf,
-    pub status: Arc<DownloadStatus>,
-    pub config: SegmentConfig,
-    /// 任务取消时触发。
-    pub stop: CancellationToken,
-}
-
 fn add_progress(status: &DownloadStatus, bytes: u64) {
     if bytes > 0 {
         status.downloaded.fetch_add(bytes, Ordering::Relaxed);
+    }
+}
+
+/// 等待一个网络操作；卡住超时或这一轮停止时提前返回。
+async fn network<T>(
+    stop: &CancellationToken,
+    stall: Duration,
+    future: impl Future<Output = Result<T, reqwest::Error>>,
+) -> Result<T, Failure> {
+    tokio::select! {
+        biased;
+        _ = stop.cancelled() => Err(Failure::Stopped),
+        result = tokio::time::timeout(stall, future) => match result {
+            Err(_) => Err(Failure::Stalled(stall)),
+            Ok(Err(err)) => Err(Failure::Network(describe_reqwest_error(&err))),
+            Ok(Ok(value)) => Ok(value),
+        },
     }
 }
 

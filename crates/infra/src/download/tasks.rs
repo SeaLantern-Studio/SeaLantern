@@ -23,17 +23,19 @@
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
 
 use crate::download::chunk::{
-    DownloadContext, Failure, OpenResponse, WorkerEvent, run_segment, uncounted_retry_delay,
+    DownloadContext, OpenResponse, WorkerEvent, run_segment, uncounted_retry_delay,
 };
+use crate::download::config::backoff;
+use crate::download::failure::{DownloadError, Failure};
 use crate::download::limits::{ConnectionLimiter, ConnectionPermit, FirstConnectionWait};
 use crate::download::segments::{Release, SegmentId, SegmentState};
-use crate::download::status::{DownloadError, DownloadStatus};
+use crate::download::status::DownloadStatus;
 use crate::observability;
 
 /// 把下载结果写入状态。取消状态由 `DownloadStatus::snapshot` 统一呈现。
@@ -424,12 +426,6 @@ impl Scheduler {
     }
 }
 
-/// 指数退避：`base * 2^(attempt-1)`，不超过 `max`。
-pub(super) fn backoff(base: Duration, max: Duration, attempt: u32) -> Duration {
-    let exponent = attempt.saturating_sub(1).min(16);
-    base.saturating_mul(1 << exponent).min(max)
-}
-
 async fn sleep_until(deadline: Option<Instant>) {
     if let Some(deadline) = deadline {
         tokio::time::sleep_until(deadline.into()).await;
@@ -440,7 +436,7 @@ async fn sleep_until(deadline: Option<Instant>) {
 mod tests {
     use super::*;
     use crate::download::DownloadFailureKind;
-    use crate::download::chunk::SegmentConfig;
+    use crate::download::config::SegmentConfig;
     use crate::download::response::Validator;
     use crate::net::NetClient;
     use sealantern_contract::download::DownloadConnectionLimits;
@@ -630,15 +626,5 @@ mod tests {
         assert!(scheduler.handle(event).is_ok());
         assert_eq!(scheduler.ctx.plan().segments[0].end, 10 * MB - 1);
         assert!(!scheduler.ctx.accept_full_response.load(Ordering::Relaxed));
-    }
-
-    #[test]
-    fn backoff_doubles_and_caps() {
-        let base = Duration::from_millis(500);
-        let max = Duration::from_secs(4);
-        assert_eq!(backoff(base, max, 1), Duration::from_millis(500));
-        assert_eq!(backoff(base, max, 2), Duration::from_secs(1));
-        assert_eq!(backoff(base, max, 4), Duration::from_secs(4));
-        assert_eq!(backoff(base, max, 40), Duration::from_secs(4));
     }
 }

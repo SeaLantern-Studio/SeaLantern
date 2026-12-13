@@ -9,7 +9,7 @@ use reqwest::header::{
     LAST_MODIFIED, RETRY_AFTER,
 };
 
-use crate::download::chunk::Failure;
+use crate::download::failure::Failure;
 
 /// `Retry-After` 最多等待多久，避免服务器给出过长的等待时间。
 const MAX_RETRY_AFTER: Duration = Duration::from_secs(60);

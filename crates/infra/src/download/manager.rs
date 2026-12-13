@@ -18,7 +18,7 @@ use sealantern_contract::download::{
 use tokio::sync::RwLock;
 use uuid::Uuid;
 
-use crate::download::chunk::SegmentConfig;
+use crate::download::config::SegmentConfig;
 use crate::download::limits::{ConnectionLimiter, global_limiter, server_key};
 use crate::download::multi::{Downloader, TaskJob, file_matches};
 use crate::download::paths::{self, Paths, Reservation, path_key};
