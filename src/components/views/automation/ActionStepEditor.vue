@@ -7,6 +7,7 @@ import type { BackupContent, ConditionGroup } from "@api/automation";
 import EventMatcherFields from "./EventMatcherFields.vue";
 import ConditionEditorDialog from "./ConditionEditorDialog.vue";
 import NumberField from "./NumberField.vue";
+import FieldLabel from "./FieldLabel.vue";
 import { ACTION_ICONS, actionKindLabel, describeConditions } from "./automationText";
 import { emptyConditionGroup, flatten, type ActionLocation, type StepErrors } from "./actionTree";
 
@@ -218,7 +219,10 @@ const loopWithoutWait = computed(
           </div>
         </div>
         <div class="auto-field">
-          <span class="auto-field-label">{{ i18n.t("automation.unmet_command") }}</span>
+          <FieldLabel
+            :label="i18n.t('automation.unmet_command')"
+            :tip="i18n.t('automation.unmet_command_tip')"
+          />
           <div class="auto-field-control">
             <cmz-select
               v-model="action.when_unmet"
@@ -271,7 +275,10 @@ const loopWithoutWait = computed(
           </div>
         </div>
         <div v-if="action.kind === 'start'" class="auto-field">
-          <span class="auto-field-label">{{ i18n.t("automation.unmet_start") }}</span>
+          <FieldLabel
+            :label="i18n.t('automation.unmet_start')"
+            :tip="i18n.t('automation.unmet_start_tip')"
+          />
           <div class="auto-field-control">
             <cmz-select
               v-model="action.when_unmet"
@@ -309,7 +316,10 @@ const loopWithoutWait = computed(
           </div>
         </div>
         <div class="auto-field">
-          <span class="auto-field-label">{{ i18n.t("automation.unmet_stop") }}</span>
+          <FieldLabel
+            :label="i18n.t('automation.unmet_stop')"
+            :tip="i18n.t('automation.unmet_stop_tip')"
+          />
           <div class="auto-field-control">
             <cmz-select
               v-model="action.when_unmet"
@@ -340,7 +350,10 @@ const loopWithoutWait = computed(
           </div>
         </div>
         <div class="auto-field">
-          <span class="auto-field-label">{{ i18n.t("automation.field_backup_running") }}</span>
+          <FieldLabel
+            :label="i18n.t('automation.field_backup_running')"
+            :tip="i18n.t('automation.field_backup_running_tip')"
+          />
           <div class="auto-field-control">
             <cmz-select
               v-model="action.when_running"

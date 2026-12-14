@@ -1626,6 +1626,18 @@ button.auto-subrow {
   color: var(--sl-text-secondary);
 }
 
+/* 标签后的说明图标，悬停显示解释 */
+.auto-label-info {
+  display: inline-flex;
+  margin-left: 2px;
+  vertical-align: -2px;
+  color: var(--sl-text-tertiary);
+}
+
+.auto-label-info:hover {
+  color: var(--sl-primary);
+}
+
 /* 右边比输入框矮（如可用变量那一排）时，标签和内容上下居中；换成多行时标签在中间 */
 .auto-field-label.is-centered {
   align-self: center;
@@ -1657,6 +1669,13 @@ button.auto-subrow {
 .auto-inline > span {
   flex-shrink: 0;
   white-space: nowrap;
+}
+
+/* 行内的说明文字（如可用变量后面那句）放得下就跟在后面，放不下就换到下一行并自动折行 */
+.auto-inline > .auto-hint {
+  flex: 1 1 auto;
+  min-width: 0;
+  white-space: normal;
 }
 
 /* 有的语言把输入框前后的文字放在一边，另一边留空；空的不占间距 */

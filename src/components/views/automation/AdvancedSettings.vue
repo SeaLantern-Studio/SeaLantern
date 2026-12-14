@@ -4,6 +4,7 @@ import { computed } from "vue";
 import { i18n } from "@language";
 import type { AutomationSettings } from "@api/automation";
 import NumberField from "./NumberField.vue";
+import FieldLabel from "./FieldLabel.vue";
 
 const props = defineProps<{
   settings: AutomationSettings;
@@ -44,7 +45,10 @@ const keepLimited = computed({
 <template>
   <div class="auto-form">
     <div class="auto-field">
-      <span class="auto-field-label">{{ i18n.t("automation.field_when_running") }}</span>
+      <FieldLabel
+        :label="i18n.t('automation.field_when_running')"
+        :tip="i18n.t('automation.field_when_running_tip')"
+      />
       <div class="auto-field-control">
         <div class="auto-inline">
           <cmz-select
@@ -81,7 +85,10 @@ const keepLimited = computed({
     </div>
 
     <div class="auto-field">
-      <span class="auto-field-label">{{ i18n.t("automation.field_notice") }}</span>
+      <FieldLabel
+        :label="i18n.t('automation.field_notice')"
+        :tip="i18n.t('automation.field_notice_tip')"
+      />
       <div class="auto-field-control">
         <cmz-select
           v-model="settings.skip_notice"
@@ -92,7 +99,10 @@ const keepLimited = computed({
     </div>
 
     <div class="auto-field">
-      <span class="auto-field-label">{{ i18n.t("automation.field_failure_notice") }}</span>
+      <FieldLabel
+        :label="i18n.t('automation.field_failure_notice')"
+        :tip="i18n.t('automation.field_failure_notice_tip')"
+      />
       <div class="auto-field-control">
         <cmz-select
           v-model="settings.failure_notice"
@@ -151,7 +161,10 @@ const keepLimited = computed({
     </div>
 
     <div class="auto-field">
-      <span class="auto-field-label">{{ i18n.t("automation.field_listen_max") }}</span>
+      <FieldLabel
+        :label="i18n.t('automation.field_listen_max')"
+        :tip="i18n.t('automation.field_listen_max_tip')"
+      />
       <div class="auto-field-control auto-inline">
         <NumberField v-model="settings.listen_max_seconds" :invalid="!!errors.listen_max_seconds" />
         <span>{{ i18n.t("automation.unit_seconds") }}</span>
