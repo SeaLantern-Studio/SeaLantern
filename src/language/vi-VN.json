@@ -845,6 +845,16 @@
     "proxy_url_desc": "Supports http/https/socks5 protocols",
     "proxy_url_placeholder": "e.g. http://127.0.0.1:7890",
     "proxy_apply": "Apply Proxy",
+    "download_connections_total": "Tổng số kết nối",
+    "download_connections_total_desc": "Số kết nối tối đa của tất cả lượt tải cộng lại, từ 1 đến {max}",
+    "download_connections_per_task": "Kết nối mỗi lượt tải",
+    "download_connections_per_task_desc": "Số kết nối tối đa của mỗi lượt tải, từ 1 đến {max}",
+    "download_connections_per_server": "Kết nối mỗi máy chủ",
+    "download_connections_per_server_desc": "Số kết nối tối đa tới cùng một máy chủ tải xuống, từ 1 đến {max}",
+    "download_connections_range": "Số kết nối phải từ 1 đến {max}",
+    "download_connections_task_over_server": "Kết nối mỗi lượt tải không được lớn hơn kết nối mỗi máy chủ",
+    "download_connections_server_over_total": "Kết nối mỗi máy chủ không được lớn hơn tổng số kết nối",
+    "download_connections_rejected": "Cài đặt kết nối không hợp lệ: kết nối mỗi lượt tải không lớn hơn kết nối mỗi máy chủ, và kết nối mỗi máy chủ không lớn hơn tổng số kết nối",
     "proxy_applying": "Applying...",
     "proxy_applied": "Proxy settings applied"
   },
@@ -1118,13 +1128,18 @@
     "thread_count_empty": "Số luồng không được để trống",
     "thread_count_invalid": "Số luồng chứa ký tự không hợp lệ",
     "thread_count_positive": "Số luồng phải là số nguyên dương",
-    "thread_count_too_big": "Số luồng không được vượt quá 64",
+    "thread_count_too_big": "Số luồng không được vượt quá {max}",
+    "conflict_exists_title": "Tệp đã tồn tại",
+    "conflict_exists_desc": "{path} đã tồn tại.",
+    "conflict_in_use_title": "Tệp này đang được tải xuống",
+    "conflict_in_use_desc": "{path} đang được một lượt tải khác sử dụng.",
+    "conflict_overwrite": "Ghi đè",
+    "conflict_rename": "Đổi tên",
     "cancel": "Hủy",
     "download": "Tải xuống",
     "browse": "Duyệt",
     "downloading": "Đang tải xuống tài nguyên...",
     "status-finished": "Tải xuống hoàn tất",
-    "failed": "Tải xuống thất bại",
     "completed": "Đã hoàn thành",
     "filename_placeholder": "请输入文件名（如 server.jar）"
   },
@@ -1137,13 +1152,24 @@
     "error_unsupported_type": "Loại tệp không được hỗ trợ"
   },
   "downloader": {
-    "connection_lost": "Mất kết nối tác vụ"
+    "connection_lost": "Mất kết nối tác vụ",
+    "error": {
+      "rate_limited": "Máy chủ tải xuống đang bận hoặc giới hạn yêu cầu (HTTP {status}) và vẫn thất bại sau nhiều lần thử lại. Vui lòng thử lại sau.",
+      "not_found": "Không tìm thấy tệp trên máy chủ tải xuống (HTTP {status}).",
+      "access_denied": "Máy chủ tải xuống từ chối truy cập (HTTP {status}).",
+      "server_error": "Máy chủ tải xuống trả về lỗi (HTTP {status}).",
+      "range_unsupported": "Máy chủ tải xuống không hỗ trợ tải tiếp, nên không thể hoàn tất việc tải xuống.",
+      "file_changed": "Tệp trên máy chủ tải xuống đã thay đổi trong khi tải và vẫn không khớp sau khi tải lại. Vui lòng thử lại sau.",
+      "network": "Kết nối mạng thất bại hoặc bị gián đoạn và vẫn thất bại sau nhiều lần thử lại. Vui lòng kiểm tra mạng hoặc cài đặt proxy.",
+      "file_write": "Không thể ghi tệp cục bộ. Vui lòng kiểm tra đường dẫn lưu và dung lượng đĩa còn trống.",
+      "checksum_mismatch": "Tệp đã tải không vượt qua kiểm tra toàn vẹn và đã bị xóa. Vui lòng thử lại.",
+      "cancelled": "Đã hủy tải xuống",
+      "other": "Tải xuống thất bại: {detail}"
+    }
   },
   "downloadServerView": {
     "title": "Tải xuống máy chủ",
     "status": {
-      "failed": "Tải xuống thất bại",
-      "finished": "Tải xuống hoàn tất",
       "downloading": "Đang tải xuống",
       "cancelled": "Đã hủy"
     },
@@ -1167,7 +1193,6 @@
       "pickFolder": "Chọn thư mục",
       "cancel": "Hủy",
       "startDownload": "Bắt đầu tải xuống",
-      "downloading": "Đang tải xuống",
       "goCreatePage": "Đi tới tạo máy chủ"
     }
   },
@@ -1326,7 +1351,6 @@
     }
   },
   "taskPill": {
-    "completed": "Download finished",
     "failed": "Download failed",
     "progress": "Progress",
     "size": "Size",
@@ -1337,7 +1361,14 @@
     "gotoDownload": "Go to download",
     "cancel": "Cancel",
     "close": "Close",
-    "copied": "Copied to clipboard"
+    "copied": "Copied to clipboard",
+    "title": "Tải xuống",
+    "clearFinished": "Xóa mục đã xong",
+    "clear": "Xóa",
+    "waiting": "Đang chờ",
+    "cancelledStatus": "Đã hủy",
+    "done": "Đã xong",
+    "failedShort": "Thất bại"
   },
   "backup": {
     "title": "Server Backup",

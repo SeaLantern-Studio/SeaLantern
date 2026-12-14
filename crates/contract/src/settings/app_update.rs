@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+use crate::download::DownloadConnectionLimits;
 use crate::java::JavaInfo;
 use crate::proxy::ProxySettings;
 
@@ -59,6 +60,7 @@ pub struct PartialAppSettings {
     pub auto_lightweight_minutes: NullablePatch<u32>,
 
     pub proxy: Option<ProxySettings>,
+    pub download_connections: Option<DownloadConnectionLimits>,
 
     pub default_max_memory: Option<u32>,
     pub default_min_memory: Option<u32>,
@@ -135,6 +137,9 @@ impl PartialAppSettings {
         }
         if let Some(value) = &self.proxy {
             target.proxy.clone_from(value);
+        }
+        if let Some(value) = self.download_connections {
+            target.download_connections = value;
         }
         if let Some(value) = self.default_max_memory {
             target.default_max_memory = value;

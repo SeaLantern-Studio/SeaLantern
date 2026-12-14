@@ -13,11 +13,12 @@
 
 use async_trait::async_trait;
 use sealantern_contract::UpdateInstallServiceError;
-use sealantern_contract::update::PendingUpdate;
+use sealantern_contract::update::{PendingUpdate, UpdateDownloadOutcome};
 use sealantern_feature::update::{
     check_pending_update, clear_pending_update, download_update_file_without_events,
     get_pending_update_file, get_update_cache_dir, write_pending_update,
 };
+use sealantern_infra::fs::is_sha256_hex;
 
 use crate::port::UpdateInstallService;
 
@@ -31,9 +32,10 @@ impl UpdateInstallService for CoreUpdateInstallService {
     ///
     /// 参数校验：`url` 必须非空且为 http / https 协议（协议名大小写不敏感），
     /// `mirror_url` 若存在也必须使用同样的协议，`version` 不能为空，
-    /// `expected_hash` 若存在必须是偶数长度的十六进制字符串，不满足时视为
-    /// 非法输入；下载成功后把文件路径与版本写入待安装记录，供应用重启后的
-    /// 安装流程读取。校验与持久化统一使用去除首尾空白后的值。
+    /// `expected_hash` 若存在必须是 sha256（64 位十六进制，和下载引擎的要求
+    /// 一致），不满足时视为非法输入；下载成功后把文件路径与版本写入待安装
+    /// 记录，供应用重启后的安装流程读取。用户取消时不写记录，返回已取消。
+    /// 校验与持久化统一使用去除首尾空白后的值。
     ///
     /// 主地址不可用时会回退到 `mirror_url`，两者指向同一个发布产物。
     async fn download(
@@ -42,7 +44,7 @@ impl UpdateInstallService for CoreUpdateInstallService {
         mirror_url: Option<String>,
         expected_hash: Option<String>,
         version: String,
-    ) -> Result<String, UpdateInstallServiceError> {
+    ) -> Result<UpdateDownloadOutcome, UpdateInstallServiceError> {
         // URL 基本校验：非空 + 基础协议检查（协议名大小写不敏感）。
         let trimmed_url = url.trim();
         if trimmed_url.is_empty() || !is_supported_download_url(trimmed_url) {
@@ -63,16 +65,14 @@ impl UpdateInstallService for CoreUpdateInstallService {
         if trimmed_version.is_empty() {
             return Err(UpdateInstallServiceError::InvalidInput);
         }
-        // 期望哈希格式校验：必须是偶数长度的十六进制字符串。
+        // 期望哈希格式校验：必须是 sha256（64 位十六进制）。
         let trimmed_hash = expected_hash.as_deref().map(str::trim);
         if let Some(hash) = trimmed_hash
-            && (hash.is_empty()
-                || !hash.chars().all(|c| c.is_ascii_hexdigit())
-                || hash.len() % 2 != 0)
+            && !is_sha256_hex(hash)
         {
             return Err(UpdateInstallServiceError::InvalidInput);
         }
-        let path = download_update_file_without_events(
+        let outcome = download_update_file_without_events(
             trimmed_url.to_string(),
             trimmed_mirror.map(str::to_string),
             trimmed_hash.map(str::to_string),
@@ -80,10 +80,16 @@ impl UpdateInstallService for CoreUpdateInstallService {
         )
         .await
         .map_err(|_| UpdateInstallServiceError::OperationFailed)?;
-        // 持久化使用去除首尾空白后的版本号，与 URL / 哈希的处理保持一致。
-        write_pending_update(&get_pending_update_file(), &path, trimmed_version.to_string())
+        if let UpdateDownloadOutcome::Downloaded { file_path } = &outcome {
+            // 持久化使用去除首尾空白后的版本号，与 URL / 哈希的处理保持一致。
+            write_pending_update(
+                &get_pending_update_file(),
+                file_path,
+                trimmed_version.to_string(),
+            )
             .map_err(|_| UpdateInstallServiceError::OperationFailed)?;
-        Ok(path)
+        }
+        Ok(outcome)
     }
 
     /// 查询是否存在待安装更新（下载完成但尚未安装）。

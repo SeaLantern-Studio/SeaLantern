@@ -9,10 +9,10 @@
 use sealantern_application::port::UpdateInstallService;
 use sealantern_application::services::AppServices;
 use sealantern_contract::UpdateInstallServiceError;
-use sealantern_contract::update::PendingUpdate;
+use sealantern_contract::update::{PendingUpdate, UpdateDownloadOutcome};
 use tauri::State;
 
-/// 下载更新文件并登记为待安装，返回本地文件路径。
+/// 下载更新文件并登记为待安装，返回已下载（本地文件路径）或已取消。
 ///
 /// `mirror_url` 为主地址不可用时的回退来源，两者指向同一个发布产物。
 #[tauri::command(rename_all = "snake_case")]
@@ -22,7 +22,7 @@ pub async fn update_download(
     mirror_url: Option<String>,
     expected_hash: Option<String>,
     version: String,
-) -> Result<String, UpdateInstallServiceError> {
+) -> Result<UpdateDownloadOutcome, UpdateInstallServiceError> {
     services
         .update_install()
         .download(url, mirror_url, expected_hash, version)

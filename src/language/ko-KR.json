@@ -845,6 +845,16 @@
     "proxy_url_desc": "Supports http/https/socks5 protocols",
     "proxy_url_placeholder": "e.g. http://127.0.0.1:7890",
     "proxy_apply": "Apply Proxy",
+    "download_connections_total": "전체 연결 수",
+    "download_connections_total_desc": "모든 다운로드가 동시에 사용할 수 있는 최대 연결 수, 1~{max}",
+    "download_connections_per_task": "다운로드당 연결 수",
+    "download_connections_per_task_desc": "각 다운로드가 사용할 수 있는 최대 연결 수, 1~{max}",
+    "download_connections_per_server": "서버당 연결 수",
+    "download_connections_per_server_desc": "같은 다운로드 서버에 동시에 연결할 수 있는 최대 연결 수, 1~{max}",
+    "download_connections_range": "연결 수는 1~{max} 사이여야 합니다",
+    "download_connections_task_over_server": "다운로드당 연결 수는 서버당 연결 수보다 클 수 없습니다",
+    "download_connections_server_over_total": "서버당 연결 수는 전체 연결 수보다 클 수 없습니다",
+    "download_connections_rejected": "연결 수 설정이 올바르지 않습니다: 다운로드당 연결 수는 서버당 연결 수보다, 서버당 연결 수는 전체 연결 수보다 클 수 없습니다",
     "proxy_applying": "Applying...",
     "proxy_applied": "Proxy settings applied"
   },
@@ -1118,13 +1128,18 @@
     "thread_count_empty": "스레드 수를 입력하세요",
     "thread_count_invalid": "스레드 수에 잘못된 문자가 포함되어 있습니다",
     "thread_count_positive": "스레드 수는 양의 정수여야 합니다",
-    "thread_count_too_big": "스레드 수는 64를 초과할 수 없습니다",
+    "thread_count_too_big": "스레드 수는 {max}를 초과할 수 없습니다",
+    "conflict_exists_title": "같은 이름의 파일이 있습니다",
+    "conflict_exists_desc": "{path} 파일이 이미 있습니다.",
+    "conflict_in_use_title": "이 파일은 다운로드 중입니다",
+    "conflict_in_use_desc": "{path} 파일을 다른 다운로드가 사용하고 있습니다.",
+    "conflict_overwrite": "덮어쓰기",
+    "conflict_rename": "이름 바꾸기",
     "cancel": "취소",
     "download": "다운로드",
     "browse": "찾아보기",
     "downloading": "리소스 다운로드 중...",
     "status-finished": "다운로드 완료",
-    "failed": "다운로드 실패",
     "completed": "완료",
     "filename_placeholder": "请输入文件名（如 server.jar）"
   },
@@ -1137,13 +1152,24 @@
     "error_unsupported_type": "지원하지 않는 파일 형식입니다"
   },
   "downloader": {
-    "connection_lost": "작업 연결이 끊어졌습니다"
+    "connection_lost": "작업 연결이 끊어졌습니다",
+    "error": {
+      "rate_limited": "다운로드 서버가 혼잡하거나 요청을 제한하고 있습니다(HTTP {status}). 여러 번 다시 시도했지만 실패했습니다. 잠시 후 다시 시도해주세요.",
+      "not_found": "다운로드 서버에서 파일을 찾을 수 없습니다(HTTP {status}).",
+      "access_denied": "다운로드 서버가 접근을 거부했습니다(HTTP {status}).",
+      "server_error": "다운로드 서버가 오류를 반환했습니다(HTTP {status}).",
+      "range_unsupported": "다운로드 서버가 이어받기를 지원하지 않아 다운로드를 완료하지 못했습니다.",
+      "file_changed": "다운로드 중 서버의 파일이 변경되었고, 다시 다운로드한 뒤에도 일치하지 않습니다. 잠시 후 다시 시도해주세요.",
+      "network": "네트워크 연결에 실패했거나 중단되었고, 여러 번 다시 시도했지만 실패했습니다. 네트워크 또는 프록시 설정을 확인해주세요.",
+      "file_write": "로컬 파일을 쓸 수 없습니다. 저장 경로와 디스크 여유 공간을 확인해주세요.",
+      "checksum_mismatch": "다운로드한 파일이 무결성 검사를 통과하지 못해 삭제했습니다. 다시 시도해 주세요",
+      "cancelled": "다운로드가 취소되었습니다",
+      "other": "다운로드 실패: {detail}"
+    }
   },
   "downloadServerView": {
     "title": "서버 다운로드",
     "status": {
-      "failed": "다운로드 실패",
-      "finished": "다운로드 완료",
       "downloading": "다운로드 중",
       "cancelled": "취소됨"
     },
@@ -1167,7 +1193,6 @@
       "pickFolder": "폴더 선택",
       "cancel": "취소",
       "startDownload": "다운로드 시작",
-      "downloading": "다운로드 중",
       "goCreatePage": "서버 생성으로 이동"
     }
   },
@@ -1326,7 +1351,6 @@
     }
   },
   "taskPill": {
-    "completed": "Download finished",
     "failed": "Download failed",
     "progress": "Progress",
     "size": "Size",
@@ -1337,7 +1361,14 @@
     "gotoDownload": "Go to download",
     "cancel": "Cancel",
     "close": "Close",
-    "copied": "Copied to clipboard"
+    "copied": "Copied to clipboard",
+    "title": "다운로드",
+    "clearFinished": "끝난 항목 지우기",
+    "clear": "지우기",
+    "waiting": "대기 중",
+    "cancelledStatus": "취소됨",
+    "done": "완료",
+    "failedShort": "실패"
   },
   "backup": {
     "title": "Server Backup",

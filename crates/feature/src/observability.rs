@@ -573,14 +573,14 @@ pub fn update_hash_verified(file_path: &str) {
     );
 }
 
-/// 记录更新校验和不匹配——文件可能损坏或被篡改。
-pub fn update_hash_mismatch(file_path: &str, expected: &str, got: &str) {
+/// 记录更新校验和不匹配——文件可能损坏或被篡改。`reason` 是下载引擎的诊断文本。
+pub fn update_hash_mismatch(file_path: &str, expected: &str, reason: &str) {
     tracing::error!(
         target: UPDATE_TARGET,
         event_name = EVENT_UPDATE_HASH_MISMATCH,
         file_path,
         expected,
-        got,
+        reason,
         "update hash mismatch"
     );
 }

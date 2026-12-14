@@ -1,6 +1,6 @@
 //! 更新模块的公共类型定义。
 //!
-//! 包含更新信息、下载进度、发布响应、资源文件等数据结构的定义，
+//! 包含更新信息、发布响应、资源文件等数据结构的定义，
 //! 以及 GitHub 仓库配置的获取函数。
 
 use serde::{Deserialize, Serialize};
@@ -22,14 +22,6 @@ pub struct UpdateInfo {
     pub published_at: Option<String>,
     pub source: Option<String>,
     pub sha256: Option<String>,
-}
-
-/// 下载进度结构体
-#[derive(Debug, Serialize, Clone)]
-pub struct DownloadProgress {
-    pub downloaded: u64,
-    pub total: u64,
-    pub percent: f64,
 }
 
 /// 发布响应结构体

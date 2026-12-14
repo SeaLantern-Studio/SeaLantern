@@ -845,6 +845,16 @@
     "proxy_url_desc": "Supports http/https/socks5 protocols",
     "proxy_url_placeholder": "e.g. http://127.0.0.1:7890",
     "proxy_apply": "Apply Proxy",
+    "download_connections_total": "Verbindungen insgesamt",
+    "download_connections_total_desc": "Maximale Verbindungen aller Downloads zusammen, 1 bis {max}",
+    "download_connections_per_task": "Verbindungen pro Download",
+    "download_connections_per_task_desc": "Maximale Verbindungen je Download, 1 bis {max}",
+    "download_connections_per_server": "Verbindungen pro Server",
+    "download_connections_per_server_desc": "Maximale Verbindungen zum selben Download-Server, 1 bis {max}",
+    "download_connections_range": "Die Anzahl der Verbindungen muss zwischen 1 und {max} liegen",
+    "download_connections_task_over_server": "Verbindungen pro Download dürfen Verbindungen pro Server nicht überschreiten",
+    "download_connections_server_over_total": "Verbindungen pro Server dürfen Verbindungen insgesamt nicht überschreiten",
+    "download_connections_rejected": "Ungültige Verbindungseinstellungen: Verbindungen pro Download dürfen Verbindungen pro Server und Verbindungen pro Server dürfen Verbindungen insgesamt nicht überschreiten",
     "proxy_applying": "Applying...",
     "proxy_applied": "Proxy settings applied"
   },
@@ -1118,13 +1128,18 @@
     "thread_count_empty": "Thread-Anzahl darf nicht leer sein",
     "thread_count_invalid": "Die Thread-Anzahl enthält ungültige Zeichen",
     "thread_count_positive": "Thread-Anzahl muss eine positive ganze Zahl sein",
-    "thread_count_too_big": "Die Anzahl der Threads darf 64 nicht überschreiten",
+    "thread_count_too_big": "Die Anzahl der Threads darf {max} nicht überschreiten",
+    "conflict_exists_title": "Datei existiert bereits",
+    "conflict_exists_desc": "{path} existiert bereits.",
+    "conflict_in_use_title": "Diese Datei wird bereits heruntergeladen",
+    "conflict_in_use_desc": "{path} wird von einem anderen Download verwendet.",
+    "conflict_overwrite": "Überschreiben",
+    "conflict_rename": "Umbenennen",
     "cancel": "Abbrechen",
     "download": "Herunterladen",
     "browse": "Durchsuchen",
     "downloading": "Ressource wird heruntergeladen...",
     "status-finished": "Download abgeschlossen",
-    "failed": "Download fehlgeschlagen",
     "completed": "Fertiggestellt",
     "filename_placeholder": "请输入文件名（如 server.jar）"
   },
@@ -1137,13 +1152,24 @@
     "error_unsupported_type": "Nicht unterstützter Dateityp"
   },
   "downloader": {
-    "connection_lost": "Verbindung zum Task verloren"
+    "connection_lost": "Verbindung zum Task verloren",
+    "error": {
+      "rate_limited": "Der Download-Server ist ausgelastet oder begrenzt Anfragen (HTTP {status}) und auch nach mehreren Versuchen ist der Download fehlgeschlagen. Bitte versuche es später erneut.",
+      "not_found": "Die Datei wurde auf dem Download-Server nicht gefunden (HTTP {status}).",
+      "access_denied": "Der Download-Server hat den Zugriff verweigert (HTTP {status}).",
+      "server_error": "Der Download-Server hat einen Fehler zurückgegeben (HTTP {status}).",
+      "range_unsupported": "Der Download-Server unterstützt kein Fortsetzen, daher konnte der Download nicht abgeschlossen werden.",
+      "file_changed": "Die Datei auf dem Download-Server hat sich während des Downloads geändert und war auch nach einem erneuten Download nicht konsistent. Bitte versuche es später erneut.",
+      "network": "Die Netzwerkverbindung ist fehlgeschlagen oder wurde unterbrochen, auch nach mehreren Versuchen. Bitte prüfe dein Netzwerk oder deine Proxy-Einstellungen.",
+      "file_write": "Die lokale Datei konnte nicht geschrieben werden. Bitte prüfe den Speicherpfad und den freien Speicherplatz.",
+      "checksum_mismatch": "Die heruntergeladene Datei hat die Integritätsprüfung nicht bestanden und wurde entfernt. Bitte erneut versuchen.",
+      "cancelled": "Download abgebrochen",
+      "other": "Download fehlgeschlagen: {detail}"
+    }
   },
   "downloadServerView": {
     "title": "Server herunterladen",
     "status": {
-      "failed": "Download fehlgeschlagen",
-      "finished": "Download abgeschlossen",
       "downloading": "Wird heruntergeladen",
       "cancelled": "Abgebrochen"
     },
@@ -1167,7 +1193,6 @@
       "pickFolder": "Ordner auswählen",
       "cancel": "Abbrechen",
       "startDownload": "Download starten",
-      "downloading": "Wird heruntergeladen",
       "goCreatePage": "Zur Servererstellung"
     }
   },
@@ -1326,7 +1351,6 @@
     }
   },
   "taskPill": {
-    "completed": "Download finished",
     "failed": "Download failed",
     "progress": "Progress",
     "size": "Size",
@@ -1337,7 +1361,14 @@
     "gotoDownload": "Go to download",
     "cancel": "Cancel",
     "close": "Close",
-    "copied": "Copied to clipboard"
+    "copied": "Copied to clipboard",
+    "title": "Downloads",
+    "clearFinished": "Beendete entfernen",
+    "clear": "Entfernen",
+    "waiting": "Wartet",
+    "cancelledStatus": "Abgebrochen",
+    "done": "Fertig",
+    "failedShort": "Fehlgeschlagen"
   },
   "backup": {
     "title": "Server Backup",
