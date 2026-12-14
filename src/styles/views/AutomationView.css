@@ -2708,12 +2708,20 @@ button.auto-subrow {
   gap: var(--sl-space-sm);
 }
 
+/* 宽度随连接词变化（日文「または」、韩文「그리고」比「且」宽）；第一项也放同一个词但隐藏，
+   同一组里每项的连接词列一样宽，条件才对得齐 */
 .auto-cond-joiner {
-  flex: 0 0 20px;
+  flex: 0 0 auto;
+  min-width: 20px;
   padding-top: 9px;
   font-size: var(--sl-font-size-xs);
+  white-space: nowrap;
   text-align: center;
   color: var(--sl-text-tertiary);
+}
+
+.auto-cond-joiner.is-first {
+  visibility: hidden;
 }
 
 .auto-cond-row {

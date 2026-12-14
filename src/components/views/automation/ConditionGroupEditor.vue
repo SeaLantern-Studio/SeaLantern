@@ -95,7 +95,7 @@ function removeItem(index: number) {
 
     <template v-if="!collapsed">
       <div v-for="(item, index) in group.items" :key="index" class="auto-cond-item">
-        <span class="auto-cond-joiner">{{ index === 0 ? "" : joiner }}</span>
+        <span class="auto-cond-joiner" :class="{ 'is-first': index === 0 }">{{ joiner }}</span>
         <div v-if="item.kind === 'condition'" class="auto-cond-row">
           <cmz-input
             v-model="item.left"
