@@ -1659,6 +1659,11 @@ button.auto-subrow {
   white-space: nowrap;
 }
 
+/* 有的语言把输入框前后的文字放在一边，另一边留空；空的不占间距 */
+.auto-inline > span:empty {
+  display: none;
+}
+
 .auto-field-control.auto-inline {
   flex-direction: row;
 }
