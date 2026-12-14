@@ -1947,14 +1947,14 @@ button.auto-subrow {
   gap: var(--sl-space-sm);
 }
 
+/* 分组名在按钮上面一行，按钮占满整行，长事件名的语言也放得下 */
 .auto-event-group {
   display: flex;
-  align-items: baseline;
-  gap: var(--sl-space-sm);
+  flex-direction: column;
+  gap: 4px;
 }
 
 .auto-event-group-label {
-  flex: 0 0 56px;
   font-size: var(--sl-font-size-xs);
   color: var(--sl-text-tertiary);
 }
