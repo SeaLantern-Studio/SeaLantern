@@ -1638,10 +1638,20 @@ button.auto-subrow {
   color: var(--sl-primary);
 }
 
-/* 右边比输入框矮（如可用变量那一排）时，标签和内容上下居中；换成多行时标签在中间 */
+/* 右边比输入框矮时，标签和内容上下居中；换成多行时标签在中间 */
 .auto-field-label.is-centered {
   align-self: center;
   padding-top: 0;
+}
+
+/* 自己排的一行（如可用变量）：跨两列，标签不参与标签列定宽；标签到内容的距离和其他行一样 */
+.auto-field-wide {
+  grid-column: 1 / -1;
+}
+
+.auto-field-wide > .auto-field-label {
+  padding-top: 0;
+  margin-right: calc(var(--sl-space-lg) - var(--sl-space-sm));
 }
 
 .auto-required {

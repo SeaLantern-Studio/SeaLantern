@@ -175,14 +175,15 @@ const loopWithoutWait = computed(
 
     <p v-if="errors.step" class="auto-error auto-step-editor-error">{{ errors.step }}</p>
     <div class="auto-form auto-form-compact">
-      <!-- 能用的变量（发送命令另有可点击插入的一行） -->
-      <div v-if="variables.length > 0 && usesVariables" class="auto-field">
-        <span class="auto-field-label is-centered">{{ i18n.t("automation.field_variables") }}</span>
-        <div class="auto-field-control auto-inline auto-wrap">
-          <code v-for="name in variables" :key="name" class="auto-var-chip">{{
-            varToken(name)
-          }}</code>
-        </div>
+      <!-- 能用的变量（发送命令另有可点击插入的一行）；不进标签列，免得长译名把整列撑宽 -->
+      <div
+        v-if="variables.length > 0 && usesVariables"
+        class="auto-field-wide auto-inline auto-wrap"
+      >
+        <span class="auto-field-label">{{ i18n.t("automation.field_variables") }}</span>
+        <code v-for="name in variables" :key="name" class="auto-var-chip">{{
+          varToken(name)
+        }}</code>
       </div>
 
       <!-- 发送命令 -->
