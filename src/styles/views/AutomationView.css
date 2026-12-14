@@ -2408,15 +2408,23 @@ button.auto-subrow {
   color: var(--sl-primary);
 }
 
+/* 命令文字放在灰色圆角底上，一眼看出是命令 */
 .auto-step-command {
   min-width: 0;
+  padding: 1px 6px;
+  border-radius: var(--sl-radius-sm);
+  /* 用文字色调出的淡灰：主题里的背景色有半透明的，放在白底或选中的蓝底上看不出来 */
+  background: color-mix(in srgb, var(--sl-text-primary) 8%, transparent);
   overflow: hidden;
   font-family: var(--sl-font-mono);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
+/* 还没填命令时是提示字，不是命令，不加底色 */
 .auto-step-command.is-empty {
+  padding: 0;
+  background: none;
   font-family: inherit;
   color: var(--sl-text-tertiary);
 }
