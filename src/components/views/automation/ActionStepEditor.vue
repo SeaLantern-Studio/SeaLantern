@@ -301,17 +301,22 @@ const loopWithoutWait = computed(
                   action.kind === 'stop' && (action.force_after_seconds = v ? 120 : null)
               "
             />
-            <template v-if="action.force_after_seconds !== null">
-              <span>{{ i18n.t("automation.force_prefix") }}</span>
-              <NumberField
-                :model-value="action.force_after_seconds ?? 0"
-                :invalid="!!errors.timeout"
-                @update:model-value="
-                  (v: number) => action.kind === 'stop' && (action.force_after_seconds = v)
-                "
-              />
-              <span>{{ i18n.t("automation.force_suffix") }}</span>
-            </template>
+          </div>
+        </div>
+        <div v-if="action.force_after_seconds !== null" class="auto-field">
+          <FieldLabel
+            :label="i18n.t('automation.field_force_wait')"
+            :tip="i18n.t('automation.field_force_wait_tip')"
+          />
+          <div class="auto-field-control auto-inline">
+            <NumberField
+              :model-value="action.force_after_seconds"
+              :invalid="!!errors.timeout"
+              @update:model-value="
+                (v: number) => action.kind === 'stop' && (action.force_after_seconds = v)
+              "
+            />
+            <span>{{ i18n.t("automation.unit_seconds") }}</span>
             <p v-if="errors.timeout" class="auto-error">{{ errors.timeout }}</p>
           </div>
         </div>
@@ -391,7 +396,6 @@ const loopWithoutWait = computed(
           <span class="auto-field-label">{{ i18n.t("automation.field_timeout") }}</span>
           <div class="auto-field-control">
             <div class="auto-inline">
-              <span>{{ i18n.t("automation.listen_within") }}</span>
               <NumberField
                 :model-value="action.timeout_seconds"
                 :invalid="!!errors.timeout"
@@ -399,9 +403,12 @@ const loopWithoutWait = computed(
                   (v: number) => action.kind === 'listen' && (action.timeout_seconds = v)
                 "
               />
-              <span>{{ i18n.t("automation.listen_within_suffix") }}</span>
+              <span>{{ i18n.t("automation.unit_seconds") }}</span>
             </div>
             <p v-if="errors.timeout" class="auto-error">{{ errors.timeout }}</p>
+            <p class="auto-hint">
+              {{ i18n.t("automation.listen_timeout_hint", { n: action.timeout_seconds }) }}
+            </p>
             <p v-if="listensEarly" class="auto-hint">
               {{ i18n.t("automation.listen_early_hint") }}
             </p>
