@@ -429,9 +429,14 @@ const loopWithoutWait = computed(
             <div class="auto-cond-summary auto-mono" :class="{ 'is-invalid': !!errors.condition }">
               {{ describeConditions(action.condition) }}
             </div>
-            <cmz-button variant="outline" size="sm" @click="editingCondition = true">
+            <cmz-button
+              variant="outline"
+              size="sm"
+              icon-only
+              :aria-label="i18n.t('automation.condition_edit')"
+              @click="editingCondition = true"
+            >
               <Pencil :size="14" />
-              {{ i18n.t("automation.condition_edit") }}
             </cmz-button>
           </div>
           <p v-if="errors.condition" class="auto-error">{{ errors.condition }}</p>
@@ -484,9 +489,14 @@ const loopWithoutWait = computed(
                 >
                   {{ describeConditions(action.exit.condition) }}
                 </div>
-                <cmz-button variant="outline" size="sm" @click="editingCondition = true">
+                <cmz-button
+                  variant="outline"
+                  size="sm"
+                  icon-only
+                  :aria-label="i18n.t('automation.condition_edit')"
+                  @click="editingCondition = true"
+                >
                   <Pencil :size="14" />
-                  {{ i18n.t("automation.condition_edit") }}
                 </cmz-button>
               </div>
               <p v-if="errors.condition" class="auto-error">{{ errors.condition }}</p>
