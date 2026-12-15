@@ -35,6 +35,20 @@ manifest 和能力声明拒绝未知字段；未知的能力 ID、旧 API 版本
 
 从[可运行的示例插件](../../examples/README.md)开始。引擎注入 `sl.plugin` 元数据和 `sl.log` 日志方法。[SDK](../../crates/feature/src/app_plugin/engine/sdk.rs) 的状态读取和市场搜索与底层 `sl.capabilities.invoke` 共用同一分发路径。SDK 将宿主业务错误转换为 Lua 返回值，底层入口保留抛错语义。修改 Lua 元数据或声明列表副本不会改变宿主保存的身份与清单。
 
+### 服务器事件
+
+[服务器进程服务](../../application/src/service/server.rs)在进程注册完成时发布 `server.started`，在移除已注册进程时发布 `server.stopped`。这两个信号描述进程管理状态。意外退出需要现有状态检查等流程观察到后才会通知，当前没有独立的崩溃事件。载荷只有 `name` 和 `server_id`。
+
+[应用装配](../../application/src/services.rs)在初始化插件服务时接入容量为 128 的广播。每个启用周期有独立游标，[事件任务](../../crates/feature/src/app_plugin/engine/worker.rs)顺序执行同一插件的回调，不持有全局管理器锁。积压时跳过最旧的事件并记录数量。禁用或卸载会取消接收任务，等待已执行的回调结束并清理订阅。未注入事件源时订阅返回 `unavailable`。
+
+订阅和交付均检查 `server.lifecycle.subscribe` 的实例绑定与当前持久授权。拒绝时不交付，已开始执行的回调不会被强行中断。同一插件对同一实例及事件只保留最后注册的处理函数。没有事件重放或可靠送达保证。
+
+### 私有存储
+
+[SQLite 存储处理器](../../application/src/plugin/storage.rs)使用插件策略库的第 3 版迁移。读写分别声明 `plugin.storage.read`、`plugin.storage.write`，两者均为 M1，需要显式信任和持久授权，免除逐会话确认。`plugin_data` 的绑定必须等于调用插件 ID。Lua SDK 由宿主填写该绑定，实际 SQL 查询按执行主体隔离。插件包指纹变化会撤销信任和授权，已存数据保留在原插件 ID 下。
+
+键长为 1 至 256 个 UTF-8 字节，禁止控制字符和纯空白键。单值 JSON 不超过 256 KiB，每个插件最多 1024 条，键及 JSON 总量不超过 1 MiB。写入在同一事务中检查配额并更新记录。数据按普通 JSON 保存，不提供密钥保管功能。
+
 ## 一次能力调用
 
 ```text
@@ -61,8 +75,8 @@ manifest 和能力声明拒绝未知字段；未知的能力 ID、旧 API 版本
 
 ## 当前可用范围
 
-- [Lua 引擎](../../crates/feature/src/app_plugin/engine/mod.rs)使用 Lua 5.4，提供加载、启用、禁用和卸载回调。每个 Lua 实例限制为 8 MiB，入口脚本和每次生命周期回调分别设置 100 万条指令预算。宿主调用的耗时不由 Lua 指令计数衡量。
-- [能力目录](../../crates/core/src/app_plugin/catalog.rs)定义权限策略。实际支持还取决于 [Dispatcher](../../application/src/plugin/dispatcher.rs) 和宿主实现。例如服务器状态读取已接通，指标读取和配置补丁仍返回 `Unavailable`。引擎的直接私有存储仅供测试，生产路径尚未接通存储处理器。
+- [Lua 引擎](../../crates/feature/src/app_plugin/engine/mod.rs)使用 Lua 5.4，提供加载、启用、禁用和卸载回调。每个 Lua 实例限制为 8 MiB，入口脚本、每次生命周期和服务器事件回调分别设置 100 万条指令预算。宿主调用的耗时不由 Lua 指令计数衡量。
+- [能力目录](../../crates/core/src/app_plugin/catalog.rs)定义权限策略。实际支持还取决于 [Dispatcher](../../application/src/plugin/dispatcher.rs) 和宿主实现。例如服务器状态读取已接通，指标读取和配置补丁仍返回 `Unavailable`。
 - [前端 RPC 映射](../../src/api/rpc.ts)已有 v2 命令名，[插件管理 API](../../src/api/plugin.ts)仍调用 `list_plugins`、`enable_plugin` 等旧命令。Web 的能力调用入口不提供生命周期管理。
 - [执行主体类型](../../crates/core/src/app_plugin/types.rs)包含 Agent 会话和内置宿主。当前[应用服务](../../application/src/plugin/service.rs)和 Dispatcher 只接受插件主体。
 

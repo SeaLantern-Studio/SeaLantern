@@ -48,10 +48,16 @@
 ---@field offset integer
 ---@field limit integer
 
+---@alias SLServerEventName 'server.started'|'server.stopped'
+
+---@class SLServerEvent
+---@field name SLServerEventName
+---@field server_id string
+
 ---@class SeaLantern
 ---@field plugin SLPlugin
 ---@field log SLLog
-sl = { server = {}, market = {} }
+sl = { server = {}, market = {}, events = {}, storage = {} }
 
 ---列出清单为 server.status.read 声明的实例，实际授权在读取时检查。
 ---@return string[]
@@ -66,3 +72,38 @@ function sl.server.status(id) end
 ---@return SLMarketResult? result
 ---@return SLError? err
 function sl.market.search(request) end
+
+---同一实例同一事件只保留最后一个回调。禁用后需要重新订阅。
+---@param name SLServerEventName
+---@param id string
+---@param callback fun(event: SLServerEvent)
+---@return boolean? subscribed
+---@return SLError? err
+function sl.events.on(name, id, callback) end
+
+---@param name SLServerEventName
+---@param id string
+---@return boolean? ok
+---@return SLError? err
+function sl.events.off(name, id) end
+
+---键不存在时返回 nil, nil。
+---@param key string
+---@return any value
+---@return SLError? err
+function sl.storage.get(key) end
+
+---@param key string
+---@param value string|boolean|number|table
+---@return boolean? saved
+---@return SLError? err
+function sl.storage.set(key, value) end
+
+---@param key string
+---@return boolean? ok
+---@return SLError? err
+function sl.storage.remove(key) end
+
+---@return string[]? keys
+---@return SLError? err
+function sl.storage.keys() end

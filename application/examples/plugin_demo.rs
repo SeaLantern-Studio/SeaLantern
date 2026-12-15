@@ -5,6 +5,7 @@ use std::error::Error;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use sealantern_application::plugin::{
@@ -12,14 +13,17 @@ use sealantern_application::plugin::{
 };
 use sealantern_contract::server::{ServerSnapshot, ServerState};
 use sealantern_core::app_plugin::{
-    CapabilityDispatchError, PolicyDenialReason, ScopeBinding, ScopeKind,
+    CapabilityDispatchError, CapabilityId, CapabilityInvocation, ExecutionPrincipal,
+    PolicyDenialReason, ScopeBinding, ScopeKind, TrustSource,
 };
-use sealantern_feature::app_plugin::{AsyncPluginManager, PluginLoader, PluginManagerConfig};
+use sealantern_feature::app_plugin::{
+    AsyncPluginManager, PluginLoader, PluginManagerConfig, ServerLifecycleEvent,
+};
 use sealantern_feature::market::{
     MarketError, MarketResource, MarketSource, ResourceInfo, SearchResult, Version,
 };
 use sealantern_feature::observability::APP_PLUGIN_TARGET;
-use serde_json::Value;
+use serde_json::{Value, json};
 use tracing_subscriber::prelude::*;
 
 #[tokio::main(flavor = "current_thread")]
@@ -78,7 +82,79 @@ async fn main() -> Result<(), Box<dyn Error>> {
         runtime.unload(&id).await?;
     }
     assert_eq!(market.searches.load(Ordering::Relaxed), 1);
-    println!("\n三个插件均已卸载，离线验证通过。");
+    demo_history(&examples.join("server-history"), &runtime, &policy).await?;
+    println!("\n四个插件均已卸载，离线验证通过。");
+    Ok(())
+}
+
+async fn demo_history(
+    dir: &Path,
+    runtime: &AsyncPluginManager,
+    policy: &PluginPolicyStore,
+) -> Result<(), Box<dyn Error>> {
+    let id = "example.server-history";
+    let manifest = PluginLoader::load_manifest(dir)?;
+    assert_eq!(manifest.id, id);
+    let data = ScopeBinding::new(ScopeKind::PluginData, id)?;
+    let server = ScopeBinding::new(ScopeKind::ServerInstance, "survival")?;
+    let read = CapabilityId::new("plugin.storage.read")?;
+    println!("\n加载 {id}");
+    policy
+        .reconcile_bundle(id, &PluginLoader::bundle_fingerprint(dir)?)
+        .await?;
+    policy.set_trust(id, TrustSource::LocallyTrusted).await?;
+    policy
+        .grant_persistent(id, "server.lifecycle.subscribe", Some(&server))
+        .await?;
+    for capability in [read.as_str(), "plugin.storage.write"] {
+        policy.grant_persistent(id, capability, Some(&data)).await?;
+    }
+
+    let (tx, _) = tokio::sync::broadcast::channel(16);
+    for (transitions, count, last) in
+        [(&[true, false][..], 2, "server.stopped"), (&[true][..], 3, "server.started")]
+    {
+        if count == 3 {
+            println!("  重新加载，验证新的 Lua 实例能从私有存储恢复计数");
+        }
+        runtime.load(dir).await?;
+        policy.set_enabled(id, true).await?;
+        runtime.enable_with_events(id, tx.subscribe()).await?;
+        for &running in transitions {
+            tx.send(ServerLifecycleEvent {
+                instance_id: server.value.clone(),
+                running,
+            })?;
+        }
+
+        // 回调异步执行。通过同一授权入口确认写入完成后再卸载。
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let history = runtime
+                    .invoke(CapabilityInvocation {
+                        principal: ExecutionPrincipal::Plugin(id.into()),
+                        trust_source: TrustSource::LocallyTrusted,
+                        capability: read.clone(),
+                        scope: Some(data.clone()),
+                        declared: manifest.declares(read.as_str(), Some(&data)),
+                        session_id: None,
+                        payload: json!({"op":"get","key":"history"}),
+                        approval_token: None,
+                        request_id: uuid::Uuid::new_v4().to_string(),
+                    })
+                    .await?;
+                if history["count"] == count {
+                    assert_eq!(history["last"], last);
+                    return Ok::<_, CapabilityDispatchError>(());
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await??;
+        policy.set_enabled(id, false).await?;
+        runtime.disable(id).await?;
+        runtime.unload(id).await?;
+    }
     Ok(())
 }
 

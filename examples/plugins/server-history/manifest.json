@@ -1,0 +1,22 @@
+{
+  "apiVersion": 2,
+  "id": "example.server-history",
+  "name": "服务器启停记录",
+  "version": "1.0.0",
+  "main": "main.lua",
+  "capabilities": [
+    { "id": "plugin.log.emit" },
+    {
+      "id": "server.lifecycle.subscribe",
+      "scope": { "kind": "server_instance", "value": "survival" }
+    },
+    {
+      "id": "plugin.storage.read",
+      "scope": { "kind": "plugin_data", "value": "example.server-history" }
+    },
+    {
+      "id": "plugin.storage.write",
+      "scope": { "kind": "plugin_data", "value": "example.server-history" }
+    }
+  ]
+}
