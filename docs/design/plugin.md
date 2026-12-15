@@ -25,11 +25,15 @@
   "name": "Example Plugin",
   "version": "1.0.0",
   "main": "main.lua",
-  "capabilities": [{ "id": "plugin.log.emit" }, { "id": "plugin.storage.read" }]
+  "capabilities": [{ "id": "plugin.log.emit" }]
 }
 ```
 
 manifest 和能力声明拒绝未知字段；未知的能力 ID、旧 API 版本和已删除的 `permissions` 形状都应在脚本执行前失败。插件 bundle 指纹会在加载时与策略状态协调，不能从 HTTP 请求中接受“我声明过这个能力”的信任。
+
+## 实验性 Lua SDK
+
+从[可运行的示例插件](../../examples/README.md)开始。引擎注入 `sl.plugin` 元数据和 `sl.log` 日志方法。[SDK](../../crates/feature/src/app_plugin/engine/sdk.rs) 的状态读取和市场搜索与底层 `sl.capabilities.invoke` 共用同一分发路径。SDK 将宿主业务错误转换为 Lua 返回值，底层入口保留抛错语义。修改 Lua 元数据或声明列表副本不会改变宿主保存的身份与清单。
 
 ## 一次能力调用
 

@@ -1,0 +1,14 @@
+{
+  "apiVersion": 2,
+  "id": "example.server-status",
+  "name": "服务器状态快照",
+  "version": "1.0.0",
+  "main": "main.lua",
+  "capabilities": [
+    { "id": "plugin.log.emit" },
+    {
+      "id": "server.status.read",
+      "scope": { "kind": "server_instance", "value": "survival" }
+    }
+  ]
+}

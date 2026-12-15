@@ -1,0 +1,8 @@
+{
+  "apiVersion": 2,
+  "id": "example.hello-world",
+  "name": "你好，SeaLantern",
+  "version": "1.0.0",
+  "main": "main.lua",
+  "capabilities": [{ "id": "plugin.log.emit" }]
+}
