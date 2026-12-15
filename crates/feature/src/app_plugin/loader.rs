@@ -130,9 +130,19 @@ impl PluginLoader {
             });
         }
         Self::validate_capability_declarations(object, &manifest_path)?;
+        // serde 还接受按位置排列的结构体数组和对象形式的枚举。UI 只允许对象面板和字符串插槽。
+        if let Some(Value::Array(panels)) = object.get("ui")
+            && panels.iter().any(|panel| !panel["slot"].is_string())
+        {
+            return Err(AppPluginError::InvalidManifest {
+                message: "field 'ui' must contain panel objects with a string slot".to_owned(),
+            });
+        }
 
+        // 从原始 JSON 反序列化，让 serde 能检测重复字段。
+        drop(value);
         let manifest: PluginManifest =
-            serde_json::from_value(value).map_err(|error| AppPluginError::MalformedManifest {
+            serde_json::from_str(&content).map_err(|error| AppPluginError::MalformedManifest {
                 path: manifest_path,
                 message: error.to_string(),
             })?;
@@ -164,7 +174,7 @@ impl PluginLoader {
         }
 
         validate_main_path(&manifest.main)?;
-        Ok(())
+        super::ui::validate(manifest)
     }
 
     fn validate_api_version(
@@ -372,6 +382,18 @@ mod tests {
                 "capabilities": [{{"id": "plugin.log.emit"}}, {{"id": "plugin.storage.read"}}]
             }}"#
         )
+    }
+
+    #[test]
+    fn rejects_repeated_ui_fields_before_loading_a_script() {
+        let root = TestDirectory::new();
+        let manifest = valid_manifest()
+            .replace(r#""main": "main.lua""#, r#""main": "main.lua", "ui": [], "ui": []"#);
+        let dir = write_manifest(root.path(), "duplicate-ui", &manifest);
+        assert!(matches!(
+            PluginLoader::load_manifest(&dir),
+            Err(AppPluginError::MalformedManifest { .. })
+        ));
     }
 
     #[test]

@@ -3,11 +3,12 @@
 use std::path::PathBuf;
 
 use sealantern_application::plugin::{
-    AuditEntry, CorePluginService, PluginService, PluginServiceError, SessionApproval, SessionGrant,
+    AuditEntry, CorePluginService, PluginService, PluginServiceError, PluginUiPermissions,
+    SessionApproval, SessionGrant,
 };
 use sealantern_application::services::AppServices;
 use sealantern_core::app_plugin::{CapabilityInvocation, ScopeBinding, TrustSource};
-use sealantern_feature::app_plugin::PluginInfo;
+use sealantern_feature::app_plugin::{PluginInfo, UiAction, UiSnapshot};
 use tauri::State;
 
 async fn plugin_service(
@@ -100,6 +101,40 @@ pub async fn plugin_v2_plugins(
     plugin_service(&services)
         .await?
         .plugins()
+        .await
+        .map_err(map_error)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn plugin_v2_ui_panels(
+    services: State<'_, AppServices>,
+) -> Result<Vec<UiSnapshot>, String> {
+    let Some(service) = services.initialized_plugin() else {
+        return Ok(Vec::new());
+    };
+    service.ui_panels().await.map_err(map_error)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn plugin_v2_ui_action(
+    services: State<'_, AppServices>,
+    request: UiAction,
+) -> Result<(), String> {
+    plugin_service(&services)
+        .await?
+        .ui_action(request)
+        .await
+        .map_err(map_error)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn plugin_v2_ui_permissions(
+    services: State<'_, AppServices>,
+    plugin_id: String,
+) -> Result<PluginUiPermissions, String> {
+    plugin_service(&services)
+        .await?
+        .ui_permissions(&plugin_id)
         .await
         .map_err(map_error)
 }

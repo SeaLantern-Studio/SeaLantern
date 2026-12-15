@@ -10,13 +10,16 @@ pub mod error;
 pub mod loader;
 mod manager;
 pub mod manifest;
+mod ui;
 
+pub use engine::{UiAction, UiSnapshot};
 pub use error::AppPluginError;
 pub use loader::PluginLoader;
 pub use manager::{
     AsyncPluginManager, PluginInfo, PluginManager, PluginManagerConfig, PluginState,
 };
 pub use manifest::{PLUGIN_API_VERSION, PluginCapability, PluginManifest};
+pub use ui::{UiItem, UiPanel, UiSlot};
 
 /// 宿主观察到的服务器进程状态变化，不携带路径或控制台内容。
 #[derive(Clone, Debug, PartialEq, Eq)]

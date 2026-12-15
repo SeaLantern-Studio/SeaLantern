@@ -5,8 +5,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use sealantern_core::app_plugin::{
     GrantKind, PolicyDecision, PolicyDenialReason, PolicyFacts, ScopeBinding, ScopeKind,
-    TrustSource, evaluate,
+    TrustSource, capability, evaluate,
 };
+use sealantern_feature::app_plugin::{PluginCapability, PluginManifest};
 use sealantern_infra::persistence::{Migration, PersistenceError, SqlValue, SqliteDatabase};
 use tokio::sync::Mutex;
 use uuid::Uuid;
@@ -606,6 +607,47 @@ impl PluginPolicyStore {
                 })
             })
             .collect()
+    }
+
+    /// 只读授权快照。界面轮询按插件查询一次，避免逐项检查产生审计和限流开销。
+    pub(super) async fn declared_grants(
+        &self,
+        manifest: &PluginManifest,
+    ) -> Result<Vec<PluginCapability>, PluginPolicyError> {
+        let active: HashSet<(String, String, String)> = self
+            .database
+            .query(
+                "SELECT capability_id, scope_kind, scope_value FROM plugin_policy_grants \
+                 WHERE plugin_id=?1 AND revoked_at IS NULL",
+                params(vec![text(&manifest.id)]),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .await?
+            .into_iter()
+            .collect();
+        Ok(manifest
+            .capabilities
+            .iter()
+            .filter(|entry| {
+                let Some(descriptor) = capability(&entry.id) else {
+                    return false;
+                };
+                let scope = entry.scope.as_ref();
+                if !descriptor.enabled
+                    || descriptor.grant != GrantKind::Persistent
+                    || descriptor.scope != scope.map(|binding| binding.kind)
+                    || scope.is_some_and(|binding| {
+                        matches!(binding.kind, ScopeKind::PluginData | ScopeKind::PluginBundle)
+                            && binding.value != manifest.id
+                    })
+                {
+                    return false;
+                }
+                let (kind, value) = scope_columns(scope);
+                active.contains(&(entry.id.clone(), kind, value))
+            })
+            .cloned()
+            .collect())
     }
 
     async fn has_persistent_grant(

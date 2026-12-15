@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 
+use super::UiPanel;
 use sealantern_core::app_plugin::ScopeBinding;
 
 /// The only plugin API revision accepted by the first app-plugin engine.
@@ -31,6 +32,8 @@ pub struct PluginManifest {
     pub main: String,
     #[serde(default)]
     pub capabilities: Vec<PluginCapability>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ui: Vec<UiPanel>,
 }
 
 impl PluginManifest {
@@ -61,6 +64,8 @@ mod tests {
         .expect("v2 manifest should deserialize");
 
         assert_eq!(manifest.api_version, PLUGIN_API_VERSION);
+        assert!(manifest.ui.is_empty());
+        assert!(serde_json::to_value(&manifest).unwrap().get("ui").is_none());
         assert_eq!(
             manifest.capabilities,
             vec![

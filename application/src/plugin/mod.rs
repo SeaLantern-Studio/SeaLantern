@@ -10,4 +10,4 @@ pub use dispatcher::{
     PluginReadHost,
 };
 pub use policy::{AuditEntry, PluginPolicyError, PluginPolicyStore, SessionApproval, SessionGrant};
-pub use service::{CorePluginService, PluginService, PluginServiceError};
+pub use service::{CorePluginService, PluginService, PluginServiceError, PluginUiPermissions};

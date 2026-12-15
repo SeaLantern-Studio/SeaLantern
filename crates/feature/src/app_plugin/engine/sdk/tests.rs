@@ -32,6 +32,7 @@ fn sdk(host: Option<Arc<dyn CapabilityDispatcher>>) -> Lua {
         name: "Test SDK".into(),
         version: "0.1.0".into(),
         main: "main.lua".into(),
+        ui: vec![],
         capabilities: vec![
             PluginCapability {
                 id: STATUS.into(),

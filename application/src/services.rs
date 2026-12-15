@@ -288,6 +288,11 @@ impl AppServices {
         &self.inner.player_position
     }
 
+    /// 面板轮询仅访问已初始化的插件服务，避免创建空插件目录和策略库。
+    pub fn initialized_plugin(&self) -> Option<&Arc<CorePluginService>> {
+        self.inner.plugin.get()
+    }
+
     /// 获取应用插件服务；首次调用才打开策略数据库，避免阻塞常规启动路径。
     ///
     /// 插件根目录由设置服务按当前布局解析（主资源目录可经

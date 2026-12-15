@@ -2,9 +2,9 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use super::ServerLifecycleEvent;
 use super::engine::{EventWorker, Lifecycle, PluginEngine};
 use super::{AppPluginError, PluginLoader, PluginManifest};
+use super::{ServerLifecycleEvent, UiAction, UiItem, UiSnapshot};
 use crate::observability;
 use sealantern_core::app_plugin::{
     CapabilityDispatchError, CapabilityDispatcher, CapabilityInvocation, TrustSource,
@@ -139,6 +139,59 @@ impl AsyncPluginManager {
         self.run(|manager| Ok(manager.plugins())).await
     }
 
+    /// 只快照当前启用的面板，不进入 Lua VM。
+    pub async fn ui_panels(&self) -> Result<Vec<UiSnapshot>, AppPluginError> {
+        self.run(|manager| {
+            let mut panels = Vec::new();
+            for plugin in manager
+                .plugins
+                .values()
+                .filter(|plugin| plugin.info.state == PluginState::Enabled)
+            {
+                panels.extend(plugin.engine.ui.snapshots(&plugin.info.manifest)?);
+            }
+            panels.sort_by(|a, b| a.plugin_id.cmp(&b.plugin_id));
+            Ok(panels)
+        })
+        .await
+    }
+
+    /// 仅允许当前面板声明的动作及参数类型，执行 Lua 时释放管理器锁。
+    pub async fn ui_action(&self, request: UiAction) -> Result<(), AppPluginError> {
+        let inner = self.inner.clone();
+        tokio::task::spawn_blocking(move || {
+            let engine = {
+                let manager = inner.lock().map_err(|_| {
+                    AppPluginError::Engine("plugin manager lock is poisoned".into())
+                })?;
+                let plugin = manager
+                    .plugins
+                    .get(&request.plugin_id)
+                    .filter(|p| p.info.state == PluginState::Enabled)
+                    .ok_or_else(|| AppPluginError::Engine("plugin is not enabled".into()))?;
+                let declared = plugin
+                    .info
+                    .manifest
+                    .ui
+                    .iter()
+                    .find(|panel| panel.id == request.panel_id)
+                    .is_some_and(|panel| {
+                        panel.items.iter().any(|item| {
+                            item.action() == Some(request.action.as_str())
+                                && matches!(item, UiItem::Toggle { .. }) == request.value.is_some()
+                        })
+                    });
+                if !declared {
+                    return Err(AppPluginError::Engine("invalid UI action".into()));
+                }
+                plugin.engine.clone()
+            };
+            engine.ui_action(&request)
+        })
+        .await
+        .map_err(|error| AppPluginError::Engine(format!("plugin UI task failed: {error}")))?
+    }
+
     pub async fn invoke(
         &self,
         invocation: CapabilityInvocation,
@@ -184,7 +237,11 @@ impl PluginManager {
 
     /// 发现插件目录但不读取、加载或执行脚本。
     pub fn discover(&self) -> Result<Vec<PathBuf>, AppPluginError> {
-        PluginLoader::discover_plugins(&self.config.plugins_dir)
+        // Keep discovery paths comparable with PluginInfo.path, including Windows verbatim paths.
+        PluginLoader::discover_plugins(&self.config.plugins_dir)?
+            .iter()
+            .map(|dir| self.validate_plugin_dir(dir))
+            .collect()
     }
 
     /// 读取、校验并加载一个已发现插件。

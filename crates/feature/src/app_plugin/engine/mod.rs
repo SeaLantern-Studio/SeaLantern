@@ -4,7 +4,9 @@
 
 mod sdk;
 mod storage;
+mod ui;
 mod worker;
+pub use ui::{UiAction, UiSnapshot};
 
 pub(super) use worker::EventWorker;
 
@@ -32,6 +34,7 @@ pub struct PluginEngine {
     main: String,
     execution_budget: Arc<Mutex<Option<u64>>>,
     callbacks: sdk::Events,
+    pub(super) ui: ui::Ui,
     execution: Mutex<()>,
 }
 
@@ -90,7 +93,9 @@ impl PluginEngine {
         let sl = lua.create_table().map_err(engine_error)?;
         let callbacks =
             sdk::install(&lua, &sl, manifest, dispatcher, trust_source).map_err(engine_error)?;
+        let ui = ui::Ui::install(&lua, &sl, manifest).map_err(engine_error)?;
         let engine = Self {
+            ui,
             lua,
             plugin_id: manifest.id.clone(),
             plugin_dir: plugin_dir.to_path_buf(),
@@ -132,6 +137,11 @@ impl PluginEngine {
             .execution
             .lock()
             .map_err(|_| AppPluginError::Engine("plugin execution lock poisoned".into()))?;
+        if matches!(lifecycle, Lifecycle::Enable | Lifecycle::Disable) {
+            self.ui
+                .reset(lifecycle == Lifecycle::Enable)
+                .map_err(engine_error)?;
+        }
         if lifecycle == Lifecycle::Disable {
             self.callbacks.clear().map_err(engine_error)?;
         }
@@ -144,6 +154,14 @@ impl PluginEngine {
                 value.type_name()
             ))),
         })
+    }
+
+    pub(super) fn ui_action(&self, request: &UiAction) -> Result<(), AppPluginError> {
+        let _execution = self
+            .execution
+            .lock()
+            .map_err(|_| AppPluginError::Engine("plugin execution lock poisoned".into()))?;
+        self.run_with_execution_budget("ui_action", || self.ui.dispatch(request))
     }
 
     fn install_log(&self, sl: &Table, manifest: &PluginManifest) -> Result<(), AppPluginError> {
@@ -281,6 +299,7 @@ mod tests {
             version: "1.0.0".to_string(),
             main: "main.lua".to_string(),
             capabilities,
+            ui: vec![],
         }
     }
 
