@@ -187,10 +187,9 @@ impl PluginService for CorePluginService {
             .plugin(plugin_id)
             .await?
             .ok_or(CapabilityDispatchError::InvalidRequest("loaded plugin"))?;
-        invocation.declared = plugin.manifest.capabilities.iter().any(|capability| {
-            capability.id == invocation.capability.as_str()
-                && capability.scope.as_ref() == invocation.scope.as_ref()
-        });
+        invocation.declared = plugin
+            .manifest
+            .declares(invocation.capability.as_str(), invocation.scope.as_ref());
         self.runtime.invoke(invocation).await.map_err(Into::into)
     }
 }

@@ -33,6 +33,15 @@ pub struct PluginManifest {
     pub capabilities: Vec<PluginCapability>,
 }
 
+impl PluginManifest {
+    /// 仅检查清单是否精确声明该能力与资源。实际授权由宿主策略决定。
+    pub fn declares(&self, id: &str, scope: Option<&ScopeBinding>) -> bool {
+        self.capabilities
+            .iter()
+            .any(|entry| entry.id == id && entry.scope.as_ref() == scope)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{PLUGIN_API_VERSION, PluginCapability, PluginManifest};
