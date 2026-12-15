@@ -17,7 +17,8 @@ use sealantern_core::app_plugin::{
     PolicyDenialReason, ScopeBinding, ScopeKind, TrustSource,
 };
 use sealantern_feature::app_plugin::{
-    AsyncPluginManager, PluginLoader, PluginManagerConfig, ServerLifecycleEvent,
+    AsyncPluginManager, PluginLoader, PluginManagerConfig, ServerLifecycleEvent, UiAction,
+    UiSnapshot,
 };
 use sealantern_feature::market::{
     MarketError, MarketResource, MarketSource, ResourceInfo, SearchResult, Version,
@@ -111,15 +112,34 @@ async fn demo_history(
     }
 
     let (tx, _) = tokio::sync::broadcast::channel(16);
-    for (transitions, count, last) in
-        [(&[true, false][..], 2, "server.stopped"), (&[true][..], 3, "server.started")]
-    {
-        if count == 3 {
+    for (transitions, count, last, label) in [
+        (&[true, false][..], 2, "server.stopped", "已停止"),
+        (&[true][..], 3, "server.started", "已启动"),
+    ] {
+        let reloaded = count == 3;
+        if reloaded {
             println!("  重新加载，验证新的 Lua 实例能从私有存储恢复计数");
         }
         runtime.load(dir).await?;
         policy.set_enabled(id, true).await?;
         runtime.enable_with_events(id, tx.subscribe()).await?;
+        let panels = runtime.ui_panels().await?;
+        let overview = panel(&panels, "overview");
+        let settings = panel(&panels, "preferences");
+        if !reloaded {
+            assert_eq!(overview.state["count"], 0);
+            assert_eq!(overview.state["last"], "暂无记录");
+            assert_eq!(settings.state["paused"], false);
+        } else {
+            assert_eq!(overview.state["count"], 2);
+            assert_eq!(overview.state["last"], "已停止");
+            assert_eq!(settings.state["paused"], true);
+            assert_eq!(panel(&panels, "activity").state["summary"], "已停止");
+            println!("  暂停设置已恢复，继续记录启停事件");
+            runtime
+                .ui_action(action(settings, "set_paused", Some(false)))
+                .await?;
+        }
         for &running in transitions {
             tx.send(ServerLifecycleEvent {
                 instance_id: server.value.clone(),
@@ -127,7 +147,7 @@ async fn demo_history(
             })?;
         }
 
-        // 回调异步执行。通过同一授权入口确认写入完成后再卸载。
+        // 回调先保存记录，再发布面板状态，需等待两者都完成。
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
                 let history = runtime
@@ -143,19 +163,58 @@ async fn demo_history(
                         request_id: uuid::Uuid::new_v4().to_string(),
                     })
                     .await?;
-                if history["count"] == count {
+                let panels = runtime.ui_panels().await?;
+                let overview = panel(&panels, "overview");
+                if history["count"] == count && overview.state["count"] == count {
                     assert_eq!(history["last"], last);
-                    return Ok::<_, CapabilityDispatchError>(());
+                    assert_eq!(history["paused"], false);
+                    assert_eq!(overview.state["last"], label);
+                    assert_eq!(panel(&panels, "preferences").state["paused"], false);
+                    return Ok::<_, Box<dyn Error>>(());
                 }
                 tokio::time::sleep(Duration::from_millis(25)).await;
             }
         })
         .await??;
+        if !reloaded {
+            runtime
+                .ui_action(action(panel(&panels, "activity"), "toggle_detail", None))
+                .await?;
+            let updated = runtime.ui_panels().await?;
+            let summary = panel(&updated, "activity").state["summary"]
+                .as_str()
+                .unwrap();
+            assert_eq!(summary, "已停止 · 累计 2 次 · 记录中");
+            println!("  切换到详细视图，{summary}");
+            runtime
+                .ui_action(action(settings, "set_paused", Some(true)))
+                .await?;
+            assert_eq!(panel(&runtime.ui_panels().await?, "preferences").state["paused"], true);
+        }
         policy.set_enabled(id, false).await?;
         runtime.disable(id).await?;
         runtime.unload(id).await?;
+        assert!(runtime.ui_panels().await?.is_empty());
     }
     Ok(())
+}
+
+fn panel<'a>(panels: &'a [UiSnapshot], id: &str) -> &'a UiSnapshot {
+    panels
+        .iter()
+        .find(|p| p.plugin_id == "example.server-history" && p.panel.id == id)
+        .unwrap_or_else(|| panic!("缺少面板 {id}"))
+}
+
+fn action(panel: &UiSnapshot, name: &str, value: Option<bool>) -> UiAction {
+    assert!(panel.actions.iter().any(|action| action == name));
+    UiAction {
+        plugin_id: panel.plugin_id.clone(),
+        session: panel.session.clone(),
+        panel_id: panel.panel.id.clone(),
+        action: name.into(),
+        value,
+    }
 }
 
 #[test]

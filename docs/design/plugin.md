@@ -49,6 +49,23 @@ manifest 和能力声明拒绝未知字段；未知的能力 ID、旧 API 版本
 
 键长为 1 至 256 个 UTF-8 字节，禁止控制字符和纯空白键。单值 JSON 不超过 256 KiB，每个插件最多 1024 条，键及 JSON 总量不超过 1 MiB。写入在同一事务中检查配额并更新记录。数据按普通 JSON 保存，不提供密钥保管功能。
 
+### 声明式面板
+
+[面板结构](../../crates/feature/src/app_plugin/ui.rs)内联在清单的可选 `ui` 数组中。每个插件最多声明 8 个面板，每个面板有 1 至 16 个平铺组件。标题和标签最多 80 个字符。每个面板的 `id` 在插件内唯一。`id`、`bind` 和 `action` 使用最长 64 字节的 ASCII 字母、数字、下划线及连字符，禁止前导连字符和保留键。加载器在执行脚本前拒绝未知属性和冲突的绑定类型。
+
+| 插槽        | 桌面位置           | 资源绑定        |
+| ----------- | ------------------ | --------------- |
+| `dashboard` | 首页服务器列表上方 | 可选 `serverId` |
+| `settings`  | 本地插件列表下方   | 可选 `serverId` |
+| `server`    | 对应实例的控制台   | 必填 `serverId` |
+
+[渲染器](../../src/components/plugin/PluginComponentRenderer.vue)只支持 `text`、`metric`、`button` 和 `toggle`。插件没有 HTML、样式或宿主 DOM 入口。按钮与开关只调用本插件已注册的动作，不能触发宿主授权。所有能力调用仍经过原有 Dispatcher。
+
+- 在 `on_enable` 中用 `sl.ui.update(fields)` 初始化状态。文本和指标接收有限数值或最多 1024 字节的 UTF-8 字符串，开关接收布尔值。更新按插件合并，未声明字段或类型错误会拒绝整批更新。每个面板的快照只包含它绑定的字段。
+- 用 `sl.ui.on(action, callback)` 注册或替换处理函数。按钮传入 `nil`，开关传入目标布尔值。回调与其他 Lua 回调串行执行，使用独立的指令预算。插件通过 `update` 返回新状态。禁用时清空状态和处理函数，重新启用后生成新的会话标识。
+- 带 `serverId` 的面板需要清单声明对应实例的 `server.status.read` 或 `server.lifecycle.subscribe`。[应用服务](../../application/src/plugin/service.rs)在读取快照和处理动作时核对该资源的持久授权与当前启用状态。运行时还核对会话、面板、动作和值类型。插件作者应为展示服务器数据的所有面板标明实例，宿主无法追踪 Lua 变量的数据来源。
+- 桌面端按页面轮询快照，有面板时约 1.5 秒一次，空列表时约 5 秒一次。操作后主动刷新。面板消失可能有刷新延迟，旧快照本身不授予执行权限。
+
 ## 一次能力调用
 
 ```text
@@ -75,9 +92,9 @@ manifest 和能力声明拒绝未知字段；未知的能力 ID、旧 API 版本
 
 ## 当前可用范围
 
-- [Lua 引擎](../../crates/feature/src/app_plugin/engine/mod.rs)使用 Lua 5.4，提供加载、启用、禁用和卸载回调。每个 Lua 实例限制为 8 MiB，入口脚本、每次生命周期和服务器事件回调分别设置 100 万条指令预算。宿主调用的耗时不由 Lua 指令计数衡量。
+- [Lua 引擎](../../crates/feature/src/app_plugin/engine/mod.rs)使用 Lua 5.4，提供加载、启用、禁用和卸载回调。每个 Lua 实例限制为 8 MiB，入口脚本、每次生命周期、服务器事件和面板动作回调分别设置 100 万条指令预算。宿主调用的耗时不由 Lua 指令计数衡量。
 - [能力目录](../../crates/core/src/app_plugin/catalog.rs)定义权限策略。实际支持还取决于 [Dispatcher](../../application/src/plugin/dispatcher.rs) 和宿主实现。例如服务器状态读取已接通，指标读取和配置补丁仍返回 `Unavailable`。
-- [前端 RPC 映射](../../src/api/rpc.ts)已有 v2 命令名，[插件管理 API](../../src/api/plugin.ts)仍调用 `list_plugins`、`enable_plugin` 等旧命令。Web 的能力调用入口不提供生命周期管理。
+- 桌面端的[本地插件页](../../src/components/plugin/LocalPluginList.vue)用 [v2 适配器](../../src/api/pluginV2.ts)发现目录、加载脚本、管理信任和授权、启停及卸载。首次加载需要手动操作。旧插件页和市场仍保留原有入口。Web 仅提供能力调用，不提供本地管理和面板。
 - [执行主体类型](../../crates/core/src/app_plugin/types.rs)包含 Agent 会话和内置宿主。当前[应用服务](../../application/src/plugin/service.rs)和 Dispatcher 只接受插件主体。
 
 ## 变更规则

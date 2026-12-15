@@ -15,9 +15,30 @@ cargo run --locked -p sealantern-application --example plugin_demo
 | [hello-world](plugins/hello-world/main.lua)       | 加载、启用、禁用和卸载时分别输出日志             | 改一句问候，重新运行命令即可看到新输出                                                           |
 | [server-status](plugins/server-status/main.lua)   | 同一个插件先被拒绝，授权后读到一次服务器状态快照 | 查看[清单](plugins/server-status/manifest.json)里的实例绑定，成功读取后再输出进程号 `status.pid` |
 | [market-search](plugins/market-search/main.lua)   | 从搜索结果读取分页信息，用 `ipairs` 遍历资源     | 在日志里显示每项资源的下载次数 `item.download_count`                                             |
-| [server-history](plugins/server-history/main.lua) | 订阅启停事件，卸载并重新加载后恢复计数           | 在记录中加入事件携带的 `server_id`，重新加载时输出它                                             |
+| [server-history](plugins/server-history/main.lua) | 在三个面板中显示事件、暂停记录和切换详情         | 在记录中加入事件携带的 `server_id`，重新加载时输出它                                             |
 
 演示程序固定加载这四个目录并检查示例请求。新增目录不会自动运行。修改服务端实例、市场搜索条件或调用次数时，需要同步调整演示程序中的样本和断言。市场示例在真实宿主上会向对应市场发起查询。
+
+## 在桌面端试用启停记录
+
+1. 复制整个 [server-history](plugins/server-history) 目录到 SeaLantern 数据目录的 `plugins/` 下。确保 `plugins/server-history/manifest.json` 和 `main.lua` 位于同一层。
+2. 在副本的两个文件里，将全部 `survival` 替换为目标服务器的实例 ID。清单中的能力作用域、三个面板的 `serverId` 和 Lua 事件订阅应指向同一实例。
+3. 打开「插件 → 本地插件 · v2」，刷新后核对目录，点击「加载脚本」。这一步会运行入口和 `on_load`。只加载你已经检查过的插件。
+4. 点击「信任本地插件」，分别授权该实例的 `server.lifecycle.subscribe` 以及插件自己的 `plugin.storage.read` 和 `plugin.storage.write`，然后启用。授权会在相同插件包卸载重载后保留。修改插件文件后重新加载时，需要重新信任和授权。
+5. 在首页查看计数，在该服控制台切换详细视图，在插件列表下方暂停记录。暂停只影响记录，不会停止服务器。撤销订阅权限后，下一次刷新会隐藏三个面板。停用后可以卸载脚本，文件和已保存的数据仍保留。
+
+三个面板的布局在[清单](plugins/server-history/manifest.json)中声明。下面是只保留暂停开关的最小回调示例，使用清单里的 `paused` 和 `set_paused`。这个片段只保留会话内状态，完整示例用私有存储保存设置。
+
+```lua
+function on_enable()
+    assert(sl.ui.update({ paused = false }))
+    assert(sl.ui.on("set_paused", function(value)
+        assert(sl.ui.update({ paused = value }))
+    end))
+end
+```
+
+部署前可用上面的离线演示验证 Lua 和面板动作。它从 Rust 读取面板快照并模拟点击，不会打开桌面窗口。Web 模式暂未开放本地插件管理或面板。
 
 ## 读懂一次调用
 
@@ -54,7 +75,7 @@ end
 
 ## 订阅进程变化并保存记录
 
-[server-history 的清单](plugins/server-history/manifest.json)分别申请指定服务器的事件权限、插件自己的读权限和写权限。演示程序在临时策略库中为此示例设置本地信任并授予这三项权限。它依次发送启动和停止事件，卸载并重载插件，再发送一次启动事件。日志应显示恢复了两次状态变化，随后计数变成 3。
+[server-history 的清单](plugins/server-history/manifest.json)分别申请指定服务器的事件权限、插件自己的读权限和写权限。演示程序在临时策略库中为此示例设置本地信任并授予这三项权限。它依次发送启动和停止事件，切换详细视图并暂停记录。卸载并重载后，程序检查暂停状态已恢复，再取消暂停并发送一次启动事件。日志应显示恢复了两次状态变化，随后计数变成 3。
 
 以下片段演示只保存最后一次启动的实例。完整示例还会读取历史数据并处理写入失败。
 

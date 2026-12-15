@@ -57,7 +57,20 @@
 ---@class SeaLantern
 ---@field plugin SLPlugin
 ---@field log SLLog
-sl = { server = {}, market = {}, events = {}, storage = {} }
+sl = { server = {}, market = {}, events = {}, storage = {}, ui = {} }
+
+---更新 manifest.ui 中 bind 声明的字段。
+---@param fields table<string, string|number|boolean>
+---@return boolean? ok
+---@return SLError? err
+function sl.ui.update(fields) end
+
+---注册面板操作。按钮传入 nil，开关传入目标布尔值。
+---@param action string
+---@param callback fun(value: boolean?)
+---@return boolean? ok
+---@return SLError? err
+function sl.ui.on(action, callback) end
 
 ---列出清单为 server.status.read 声明的实例，实际授权在读取时检查。
 ---@return string[]
