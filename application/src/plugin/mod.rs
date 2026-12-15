@@ -3,6 +3,7 @@
 mod dispatcher;
 mod policy;
 mod service;
+mod storage;
 
 pub use dispatcher::{
     ApplicationPluginReadHost, CoreCapabilityDispatcher, DefaultMarketGateway, MarketGateway,

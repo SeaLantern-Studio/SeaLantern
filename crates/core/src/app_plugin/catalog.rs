@@ -100,6 +100,17 @@ const CAPABILITIES: &[CapabilityDescriptor] = &[
         true
     ),
     capability!(
+        "server.lifecycle.subscribe",
+        L1,
+        Persistent,
+        None,
+        Required,
+        Some(ScopeKind::ServerInstance),
+        true,
+        Some(300),
+        true
+    ),
+    capability!(
         "server.metrics.read",
         L1,
         Persistent,
@@ -201,8 +212,8 @@ const CAPABILITIES: &[CapabilityDescriptor] = &[
     capability!(
         "plugin.storage.read",
         M1,
-        Session,
-        PerSession,
+        Persistent,
+        None,
         Required,
         Some(ScopeKind::PluginData),
         true,
@@ -212,8 +223,8 @@ const CAPABILITIES: &[CapabilityDescriptor] = &[
     capability!(
         "plugin.storage.write",
         M1,
-        Session,
-        PerSession,
+        Persistent,
+        None,
         Required,
         Some(ScopeKind::PluginData),
         true,

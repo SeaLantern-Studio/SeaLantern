@@ -4,7 +4,8 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use sealantern_core::app_plugin::{
-    GrantKind, PolicyDecision, PolicyDenialReason, PolicyFacts, ScopeBinding, TrustSource, evaluate,
+    GrantKind, PolicyDecision, PolicyDenialReason, PolicyFacts, ScopeBinding, ScopeKind,
+    TrustSource, evaluate,
 };
 use sealantern_infra::persistence::{Migration, PersistenceError, SqlValue, SqliteDatabase};
 use tokio::sync::Mutex;
@@ -120,7 +121,7 @@ struct SessionApprovalKey {
 /// 插件策略的 SQLite 状态和进程内会话状态。
 #[derive(Clone)]
 pub struct PluginPolicyStore {
-    database: SqliteDatabase,
+    pub(super) database: SqliteDatabase,
     sessions: Arc<Mutex<HashMap<String, SessionState>>>,
 }
 
@@ -171,6 +172,16 @@ impl PluginPolicyStore {
                     fingerprint TEXT NOT NULL,\
                     updated_at INTEGER NOT NULL\
                  );",
+                },
+                Migration {
+                    version: 3,
+                    name: "create plugin private key value storage",
+                    sql: "CREATE TABLE plugin_storage (\
+                        plugin_id TEXT NOT NULL,\
+                        key TEXT NOT NULL,\
+                        value TEXT NOT NULL,\
+                        PRIMARY KEY (plugin_id, key)\
+                    ) WITHOUT ROWID;",
                 },
             ])
             .await?;
@@ -519,15 +530,22 @@ impl PluginPolicyStore {
             _ => None,
         };
         let session_approved = session.is_some_and(|value| value.1);
-        let decision = evaluate(PolicyFacts {
-            capability_id,
-            scope,
-            declared,
-            trust_source: trust,
-            grant,
-            session_approved,
-            single_use_approved,
-        });
+        // 即使持久授权记录有误，也不能把另一插件的私有数据授权给当前主体。
+        let decision = if scope.is_some_and(|binding| {
+            binding.kind == ScopeKind::PluginData && binding.value != plugin_id
+        }) {
+            PolicyDecision::Deny(PolicyDenialReason::ScopeNotAllowed)
+        } else {
+            evaluate(PolicyFacts {
+                capability_id,
+                scope,
+                declared,
+                trust_source: trust,
+                grant,
+                session_approved,
+                single_use_approved,
+            })
+        };
         self.audit(
             plugin_id,
             capability_id,

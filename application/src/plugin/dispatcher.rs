@@ -352,6 +352,12 @@ impl CapabilityDispatcher for CoreCapabilityDispatcher {
                 })?;
         }
         match invocation.capability.as_str() {
+            "server.lifecycle.subscribe" => Ok(Value::Bool(true)),
+            capability @ ("plugin.storage.read" | "plugin.storage.write") => {
+                self.policy
+                    .storage(plugin_id, capability, invocation.payload)
+                    .await
+            }
             capability @ ("market.search" | "market.resource.read" | "market.versions.read") => {
                 self.dispatch_market(capability, invocation.scope.as_ref(), &invocation.payload)
                     .await
@@ -863,6 +869,122 @@ mod tests {
         };
 
         assert_eq!(dispatcher.invoke(invocation).await.unwrap()["instanceId"], "server-a");
+    }
+
+    #[tokio::test]
+    async fn private_storage_requires_own_scope_declaration_trust_and_current_grant() {
+        use sealantern_core::app_plugin::PolicyDenialReason as Denial;
+
+        let root = tempfile::tempdir().unwrap();
+        let policy = Arc::new(
+            PluginPolicyStore::open(root.path().join("state.sqlite"))
+                .await
+                .unwrap(),
+        );
+        let dispatcher = CoreCapabilityDispatcher::new(
+            policy.clone(),
+            Arc::new(FakeMarket { searches: AtomicUsize::new(0) }),
+        );
+        let id = "example.plugin";
+        let write = "plugin.storage.write";
+        let scope = ScopeBinding::new(ScopeKind::PluginData, id).unwrap();
+        let mut request = CapabilityInvocation {
+            principal: ExecutionPrincipal::Plugin(id.into()),
+            trust_source: TrustSource::BuiltIn,
+            capability: CapabilityId::new(write).unwrap(),
+            scope: Some(scope.clone()),
+            declared: true,
+            session_id: None,
+            payload: serde_json::json!({"op":"set","key":"test","value":42}),
+            approval_token: None,
+            request_id: "storage".into(),
+        };
+        let denied = |reason| Err(CapabilityDispatchError::Denied(reason));
+        assert_eq!(dispatcher.invoke(request.clone()).await, denied(Denial::PluginNotEnabled));
+        policy.set_enabled(id, true).await.unwrap();
+        assert_eq!(dispatcher.invoke(request.clone()).await, denied(Denial::ExplicitTrustRequired));
+        policy
+            .set_trust(id, TrustSource::LocallyTrusted)
+            .await
+            .unwrap();
+        assert_eq!(
+            dispatcher.invoke(request.clone()).await,
+            denied(Denial::PersistentGrantRequired)
+        );
+        policy
+            .grant_persistent(id, write, Some(&scope))
+            .await
+            .unwrap();
+        request.declared = false;
+        assert_eq!(dispatcher.invoke(request.clone()).await, denied(Denial::CapabilityNotDeclared));
+        request.declared = true;
+        assert_eq!(dispatcher.invoke(request.clone()).await, Ok(Value::Bool(true)));
+        policy
+            .revoke_persistent(id, write, Some(&scope))
+            .await
+            .unwrap();
+        assert_eq!(
+            dispatcher.invoke(request.clone()).await,
+            denied(Denial::PersistentGrantRequired)
+        );
+
+        let read = "plugin.storage.read";
+        request.capability = CapabilityId::new(read).unwrap();
+        request.payload = serde_json::json!({"op":"get","key":"test"});
+        policy
+            .grant_persistent(id, read, Some(&scope))
+            .await
+            .unwrap();
+        assert_eq!(dispatcher.invoke(request.clone()).await, Ok(Value::from(42)));
+        request.scope = Some(ScopeBinding::new(ScopeKind::PluginData, "another.plugin").unwrap());
+        policy
+            .grant_persistent(id, read, request.scope.as_ref())
+            .await
+            .unwrap();
+        assert_eq!(dispatcher.invoke(request).await, denied(Denial::ScopeNotAllowed));
+        assert_eq!(policy.audit_entries(1).await.unwrap()[0].outcome, "deny");
+    }
+
+    #[tokio::test]
+    async fn lifecycle_subscription_checks_grant_without_calling_the_read_host() {
+        let root = tempfile::tempdir().unwrap();
+        let policy = Arc::new(
+            PluginPolicyStore::open(root.path().join("state.sqlite"))
+                .await
+                .unwrap(),
+        );
+        let dispatcher = CoreCapabilityDispatcher::new(
+            policy.clone(),
+            Arc::new(FakeMarket { searches: AtomicUsize::new(0) }),
+        );
+        let id = "example.plugin";
+        let capability = "server.lifecycle.subscribe";
+        let scope = ScopeBinding::new(ScopeKind::ServerInstance, "example").unwrap();
+        let request = CapabilityInvocation {
+            principal: ExecutionPrincipal::Plugin(id.into()),
+            trust_source: TrustSource::UntrustedLocal,
+            capability: CapabilityId::new(capability).unwrap(),
+            scope: Some(scope.clone()),
+            declared: true,
+            session_id: None,
+            payload: Value::Null,
+            approval_token: None,
+            request_id: "subscribe".into(),
+        };
+        policy.set_enabled(id, true).await.unwrap();
+        policy
+            .grant_persistent(id, capability, Some(&scope))
+            .await
+            .unwrap();
+        assert_eq!(dispatcher.invoke(request.clone()).await, Ok(Value::Bool(true)));
+        policy
+            .revoke_persistent(id, capability, Some(&scope))
+            .await
+            .unwrap();
+        assert!(matches!(
+            dispatcher.invoke(request).await,
+            Err(CapabilityDispatchError::Denied(_))
+        ));
     }
 
     #[tokio::test]
