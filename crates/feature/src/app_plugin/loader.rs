@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::fs;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
@@ -7,7 +8,7 @@ use sha2::{Digest, Sha256};
 
 use super::error::AppPluginError;
 use super::manifest::{PLUGIN_API_VERSION, PluginManifest};
-use sealantern_core::app_plugin::capability;
+use sealantern_core::app_plugin::{ScopeKind, capability};
 
 /// Locates and validates plugin manifests without evaluating plugin code.
 pub struct PluginLoader;
@@ -129,14 +130,19 @@ impl PluginLoader {
                 message: "field 'permissions' was removed in plugin API v2; use structured 'capabilities' declarations".to_string(),
             });
         }
-        Self::validate_capability_declarations(object, &manifest_path)?;
+        let selects_server = Self::validate_capability_declarations(object, &manifest_path)?;
         // serde 还接受按位置排列的结构体数组和对象形式的枚举。UI 只允许对象面板和字符串插槽。
-        if let Some(Value::Array(panels)) = object.get("ui")
-            && panels.iter().any(|panel| !panel["slot"].is_string())
-        {
-            return Err(AppPluginError::InvalidManifest {
-                message: "field 'ui' must contain panel objects with a string slot".to_owned(),
-            });
+        if let Some(Value::Array(panels)) = object.get("ui") {
+            if panels.iter().any(|panel| !panel["slot"].is_string()) {
+                return Err(AppPluginError::InvalidManifest {
+                    message: "field 'ui' must contain panel objects with a string slot".to_owned(),
+                });
+            }
+            if selects_server && panels.iter().any(|panel| panel.get("serverId").is_some()) {
+                return Err(AppPluginError::InvalidManifest {
+                    message: "dynamic server panels must omit serverId".to_owned(),
+                });
+            }
         }
 
         // 从原始 JSON 反序列化，让 serde 能检测重复字段。
@@ -174,6 +180,7 @@ impl PluginLoader {
         }
 
         validate_main_path(&manifest.main)?;
+        Self::validate_server_declarations(manifest)?;
         super::ui::validate(manifest)
     }
 
@@ -213,9 +220,9 @@ impl PluginLoader {
     fn validate_capability_declarations(
         object: &Map<String, Value>,
         manifest_path: &Path,
-    ) -> Result<(), AppPluginError> {
+    ) -> Result<bool, AppPluginError> {
         let Some(value) = object.get("capabilities") else {
-            return Ok(());
+            return Ok(false);
         };
         let capabilities = value
             .as_array()
@@ -224,6 +231,7 @@ impl PluginLoader {
                 message: "field 'capabilities' must be an array of objects".to_string(),
             })?;
 
+        let mut selects_server = false;
         for capability_declaration in capabilities {
             let id = capability_declaration
                 .get("id")
@@ -235,6 +243,51 @@ impl PluginLoader {
             if capability(id).is_none() {
                 return Err(AppPluginError::UnsupportedCapability { capability: id.to_string() });
             }
+            // Option 会把 JSON null 和缺失字段都解析成 None，先按原始字段检查互斥性。
+            if let Some(kind) = capability_declaration.get("scopeKind") {
+                if !kind.is_string() || capability_declaration.get("scope").is_some() {
+                    return Err(AppPluginError::InvalidManifest {
+                        message: format!("'{id}' requires a string scopeKind without scope"),
+                    });
+                }
+                selects_server = true;
+            }
+        }
+        Ok(selects_server)
+    }
+
+    fn validate_server_declarations(manifest: &PluginManifest) -> Result<(), AppPluginError> {
+        let mut selected = HashSet::new();
+        let mut fixed_server = false;
+        for entry in &manifest.capabilities {
+            if let Some(kind) = entry.scope_kind {
+                if kind != ScopeKind::ServerInstance
+                    || entry.scope.is_some()
+                    || !entry.supports_selected_server()
+                {
+                    return Err(AppPluginError::InvalidManifest {
+                        message: format!("unsupported scopeKind for '{}'", entry.id),
+                    });
+                }
+                if !selected.insert(&entry.id) {
+                    return Err(AppPluginError::InvalidManifest {
+                        message: format!("duplicate dynamic capability '{}'", entry.id),
+                    });
+                }
+            } else {
+                // 同时检查目录与清单，防止把缺失 scope 的服务器能力或错配的资源混入动态模式。
+                fixed_server |= capability(&entry.id).and_then(|item| item.scope)
+                    == Some(ScopeKind::ServerInstance)
+                    || entry
+                        .scope
+                        .as_ref()
+                        .is_some_and(|scope| scope.kind == ScopeKind::ServerInstance);
+            }
+        }
+        if fixed_server && !selected.is_empty() {
+            return Err(AppPluginError::InvalidManifest {
+                message: "dynamic and fixed server declarations cannot be combined".to_owned(),
+            });
         }
         Ok(())
     }
@@ -382,6 +435,33 @@ mod tests {
                 "capabilities": [{{"id": "plugin.log.emit"}}, {{"id": "plugin.storage.read"}}]
             }}"#
         )
+    }
+
+    #[test]
+    fn dynamic_server_scopes_reject_ambiguous_or_ineligible_declarations() {
+        use serde_json::{Value, json};
+        let root = TestDirectory::new();
+        let mut manifest: Value = serde_json::from_str(&valid_manifest()).unwrap();
+        let dynamic = json!({"id":"server.status.read","scopeKind":"server_instance"});
+        let scope = json!({"kind":"server_instance","value":"server-a"});
+        for capabilities in [
+            json!([{"id":"server.status.read","scopeKind":null}]),
+            json!([{"id":"server.status.read","scopeKind":{"server_instance":null}}]),
+            json!([{"id":"server.status.read","scopeKind":"unknown"}]),
+            json!([{"id":"server.status.read","scopeKind":"plugin_data"}]),
+            json!([{"id":"server.status.read","scopeKind":"server_instance","scope":null}]),
+            json!([{"id":"server.status.read","scopeKind":"server_instance","scope":scope}]),
+            json!([{"id":"server.console.send","scopeKind":"server_instance"}]),
+            json!([{"id":"market.search","scopeKind":"server_instance"}]),
+            json!([dynamic, dynamic]),
+            json!([dynamic, {"id":"server.lifecycle.subscribe","scope":scope}]),
+            json!([{"id":"server.metrics.read"},dynamic]),
+            json!([dynamic, {"id":"plugin.log.emit","scope":scope}]),
+        ] {
+            manifest["capabilities"] = capabilities;
+            let dir = write_manifest(root.path(), "dynamic", &manifest.to_string());
+            assert!(PluginLoader::load_manifest(&dir).is_err(), "{manifest}");
+        }
     }
 
     #[test]

@@ -36,10 +36,12 @@ fn sdk(host: Option<Arc<dyn CapabilityDispatcher>>) -> Lua {
         capabilities: vec![
             PluginCapability {
                 id: STATUS.into(),
+                scope_kind: None,
                 scope: Some(ScopeBinding::new(ScopeKind::ServerInstance, "one").unwrap()),
             },
             PluginCapability {
                 id: "server.console.send".into(),
+                scope_kind: None,
                 scope: Some(ScopeBinding::new(ScopeKind::ServerInstance, "two").unwrap()),
             },
             PluginCapability::new("market.search"),

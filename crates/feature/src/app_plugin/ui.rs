@@ -108,6 +108,7 @@ pub(super) fn validate(manifest: &PluginManifest) -> Result<(), AppPluginError> 
     let mut ids = HashSet::new();
     let mut bindings = HashMap::new();
     let mut actions = HashMap::new();
+    let selected_server = manifest.requires_server();
     for panel in &manifest.ui {
         validate_id("id", &panel.id)?;
         validate_label(&panel.title)?;
@@ -118,6 +119,9 @@ pub(super) fn validate(manifest: &PluginManifest) -> Result<(), AppPluginError> 
             return Err(invalid(format!("UI panel '{}' requires 1 to 16 items", panel.id)));
         }
         if let Some(server_id) = &panel.server_id {
+            if selected_server {
+                return Err(invalid("dynamic server panels must omit serverId"));
+            }
             // Instance IDs can contain Unicode and punctuation outside the UI identifier set.
             if server_id.trim() != server_id {
                 return Err(invalid("invalid UI serverId"));
@@ -132,7 +136,7 @@ pub(super) fn validate(manifest: &PluginManifest) -> Result<(), AppPluginError> 
                     panel.id
                 )));
             }
-        } else if panel.slot == UiSlot::Server {
+        } else if panel.slot == UiSlot::Server && !selected_server {
             return Err(invalid("server UI panels require serverId"));
         }
 
@@ -206,6 +210,26 @@ mod tests {
     }
 
     #[test]
+    fn dynamic_panels_inherit_server_selection_and_forbid_explicit_ids() {
+        let capabilities = json!([
+            {"id":"server.status.read","scopeKind":"server_instance"},
+            {"id":"server.lifecycle.subscribe","scopeKind":"server_instance"},
+            {"id":"plugin.log.emit"},
+        ]);
+        for slot in ["server", "dashboard", "settings"] {
+            let mut panel = panel();
+            panel["slot"] = json!(slot);
+            let manifest = load(json!([panel]), capabilities.clone()).unwrap();
+            assert!(manifest.requires_server());
+            assert!(manifest.ui[0].server_id.is_none());
+            for id in [json!("survival"), Value::Null] {
+                panel["serverId"] = id;
+                assert!(load(json!([panel]), capabilities.clone()).is_err());
+            }
+        }
+    }
+
+    #[test]
     fn every_server_bound_panel_requires_an_exact_declaration() {
         let mut panel = panel();
         panel["slot"] = json!("server");
@@ -220,6 +244,7 @@ mod tests {
             assert!(load(ui.clone(), declare("server.status.read", "other")).is_err());
             for id in ["server.status.read", "server.lifecycle.subscribe"] {
                 let manifest = load(ui.clone(), declare(id, "生存服.01")).unwrap();
+                assert!(!manifest.requires_server());
                 assert_eq!(manifest.ui[0].server_id.as_deref(), Some("生存服.01"));
             }
         }

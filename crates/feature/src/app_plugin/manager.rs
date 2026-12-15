@@ -64,6 +64,9 @@ pub struct PluginInfo {
     pub path: PathBuf,
     /// 当前生命周期状态。
     pub state: PluginState,
+    /// 仅本次启用生效，持久授权由策略库保存。
+    #[serde(skip)]
+    pub active_server_id: Option<String>,
 }
 
 struct ManagedPlugin {
@@ -112,7 +115,20 @@ impl AsyncPluginManager {
         events: broadcast::Receiver<ServerLifecycleEvent>,
     ) -> Result<(), AppPluginError> {
         let plugin_id = plugin_id.into();
-        self.run(move |manager| manager.enable_inner(&plugin_id, Some(events)))
+        self.run(move |manager| manager.enable_inner(&plugin_id, Some(events), None))
+            .await
+    }
+
+    /// Pin the host selection before on_enable. Every invocation still goes through policy.
+    pub async fn enable_for_server(
+        &self,
+        plugin_id: impl Into<String>,
+        server_id: impl Into<String>,
+        events: Option<broadcast::Receiver<ServerLifecycleEvent>>,
+    ) -> Result<(), AppPluginError> {
+        let plugin_id = plugin_id.into();
+        let server_id = server_id.into();
+        self.run(move |manager| manager.enable_inner(&plugin_id, events, Some(server_id)))
             .await
     }
 
@@ -148,7 +164,13 @@ impl AsyncPluginManager {
                 .values()
                 .filter(|plugin| plugin.info.state == PluginState::Enabled)
             {
-                panels.extend(plugin.engine.ui.snapshots(&plugin.info.manifest)?);
+                let mut snapshots = plugin.engine.ui.snapshots(&plugin.info.manifest)?;
+                if let Some(id) = &plugin.info.active_server_id {
+                    for snapshot in &mut snapshots {
+                        snapshot.panel.server_id = Some(id.clone());
+                    }
+                }
+                panels.extend(snapshots);
             }
             panels.sort_by(|a, b| a.plugin_id.cmp(&b.plugin_id));
             Ok(panels)
@@ -299,6 +321,7 @@ impl PluginManager {
             manifest: manifest.clone(),
             path: plugin_dir,
             state: PluginState::Loaded,
+            active_server_id: None,
         };
         self.plugins.insert(
             manifest.id.clone(),
@@ -314,21 +337,34 @@ impl PluginManager {
 
     /// 执行 \`on_enable\` 并将插件置为启用状态。
     pub fn enable(&mut self, plugin_id: &str) -> Result<(), AppPluginError> {
-        self.enable_inner(plugin_id, None)
+        self.enable_inner(plugin_id, None, None)
     }
 
     fn enable_inner(
         &mut self,
         plugin_id: &str,
         events: Option<broadcast::Receiver<ServerLifecycleEvent>>,
+        server: Option<String>,
     ) -> Result<(), AppPluginError> {
         let mut plugin = self.remove_plugin(plugin_id)?;
+        if plugin.info.manifest.requires_server() != server.is_some()
+            || server.as_ref().is_some_and(|id| {
+                id.trim() != id
+                    || id.is_empty()
+                    || id.len() > 2048
+                    || id.chars().any(char::is_control)
+            })
+            || (plugin.info.state == PluginState::Enabled && plugin.info.active_server_id != server)
+        {
+            self.plugins.insert(plugin_id.to_owned(), plugin);
+            return Err(AppPluginError::Engine("invalid server selection for plugin".into()));
+        }
         if plugin.info.state == PluginState::Enabled {
             self.plugins.insert(plugin_id.to_string(), plugin);
             return Ok(());
         }
 
-        if let Err(error) = plugin.engine.enable(events.is_some()) {
+        if let Err(error) = plugin.engine.enable(events.is_some(), server.as_deref()) {
             self.fail_plugin(plugin, Lifecycle::Enable, &error);
             return Err(error);
         }
@@ -343,6 +379,7 @@ impl PluginManager {
         {
             plugin.events = Some(EventWorker::start(plugin.engine.clone(), events));
         }
+        plugin.info.active_server_id = server;
         plugin.info.state = PluginState::Enabled;
         self.plugins.insert(plugin_id.to_string(), plugin);
         Ok(())
@@ -362,6 +399,7 @@ impl PluginManager {
             return Err(error);
         }
 
+        plugin.info.active_server_id = None;
         plugin.info.state = PluginState::Loaded;
         self.plugins.insert(plugin_id.to_string(), plugin);
         Ok(())

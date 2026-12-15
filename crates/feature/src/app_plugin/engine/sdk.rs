@@ -3,7 +3,7 @@
 mod events;
 pub(super) use events::Events;
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use mlua::{Lua, LuaSerdeExt, Table, Value};
 use sealantern_core::app_plugin::{
@@ -22,6 +22,7 @@ const STATUS: &str = "server.status.read";
 
 pub(super) struct Bridge {
     pub(super) manifest: PluginManifest,
+    selected_server: Mutex<Option<String>>,
     trust_source: TrustSource,
     host: Option<(Handle, Arc<dyn CapabilityDispatcher>)>,
 }
@@ -43,7 +44,14 @@ impl Bridge {
             .ok_or(CapabilityDispatchError::Unavailable("plugin dispatcher is not configured"))?;
         let capability = CapabilityId::new(id)
             .map_err(|_| CapabilityDispatchError::InvalidRequest("capability id"))?;
-        let declared = self.manifest.declares(id, scope.as_ref());
+        let declared = self.manifest.declares_for(
+            id,
+            scope.as_ref(),
+            self.selected_server
+                .lock()
+                .map_err(|_| CapabilityDispatchError::Failed("server binding lock"))?
+                .as_deref(),
+        );
         handle.block_on(dispatcher.invoke(CapabilityInvocation {
             principal: ExecutionPrincipal::Plugin(self.manifest.id.clone()),
             trust_source: self.trust_source,
@@ -116,6 +124,7 @@ pub(super) fn install(
     };
     let bridge = Arc::new(Bridge {
         manifest: manifest.clone(),
+        selected_server: Mutex::new(None),
         trust_source,
         host,
     });
@@ -136,6 +145,18 @@ pub(super) fn install(
     sl.set("capabilities", capabilities)?;
 
     let server = lua.create_table()?;
+    // Only the host writes the selection. It lasts for exactly one enable cycle.
+    let selected = bridge.clone();
+    server.set(
+        "selected_id",
+        lua.create_function(move |_, ()| {
+            selected
+                .selected_server
+                .lock()
+                .map(|id| id.clone())
+                .map_err(|_| mlua::Error::runtime("server binding lock"))
+        })?,
+    )?;
     let server_bridge = bridge.clone();
     server.set(
         "declared_ids",

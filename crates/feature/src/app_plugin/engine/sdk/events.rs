@@ -66,12 +66,22 @@ impl Events {
         Ok(Self { active, handlers, bridge })
     }
 
-    pub(in crate::app_plugin::engine) fn activate(&self, available: bool) {
+    pub(in crate::app_plugin::engine) fn activate(
+        &self,
+        available: bool,
+        server: Option<&str>,
+    ) -> mlua::Result<()> {
+        *self
+            .bridge
+            .selected_server
+            .lock()
+            .map_err(|_| mlua::Error::runtime("server binding lock"))? = server.map(str::to_owned);
         self.active.store(available, Ordering::Release);
+        Ok(())
     }
 
     pub(in crate::app_plugin::engine) fn clear(&self) -> mlua::Result<()> {
-        self.activate(false);
+        self.activate(false, None)?;
         for name in [STARTED, STOPPED] {
             self.handlers.raw_get::<Table>(name)?.clear()?;
         }

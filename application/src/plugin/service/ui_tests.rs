@@ -137,7 +137,11 @@ async fn permissions_report_subscription_and_trust_only_for_loaded_plugin() {
     assert!(permissions.trusted);
     assert_eq!(
         permissions.grants,
-        vec![PluginCapability { id: SUBSCRIBE.into(), scope: Some(a) }]
+        vec![PluginCapability {
+            id: SUBSCRIBE.into(),
+            scope: Some(a),
+            scope_kind: None,
+        }]
     );
     service.unload(ID).await.unwrap();
     assert!(service.ui_permissions(ID).await.is_err());

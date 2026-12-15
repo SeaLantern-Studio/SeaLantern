@@ -72,7 +72,11 @@ function sl.ui.update(fields) end
 ---@return SLError? err
 function sl.ui.on(action, callback) end
 
----列出清单为 server.status.read 声明的实例，实际授权在读取时检查。
+---返回本次启用时宿主为动态服务器能力绑定的实例 ID，未绑定时返回 nil。
+---@return string? id
+function sl.server.selected_id() end
+
+---仅列出清单为 server.status.read 静态声明的实例。动态选服请使用 selected_id。
 ---@return string[]
 function sl.server.declared_ids() end
 

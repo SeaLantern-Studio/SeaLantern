@@ -1,0 +1,161 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "SeaLantern Lua 插件清单 v2",
+  "description": "编辑器结构检查。能力目录、字节限制、资源匹配、面板 ID 和绑定冲突由宿主最终校验。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["apiVersion", "id", "name", "version", "main"],
+  "properties": {
+    "apiVersion": { "const": 2 },
+    "id": { "type": "string", "maxLength": 128, "pattern": "^[a-z0-9][a-z0-9._-]*$" },
+    "name": { "$ref": "#/$defs/nonblank" },
+    "version": { "$ref": "#/$defs/nonblank" },
+    "main": {
+      "$ref": "#/$defs/nonblank",
+      "description": "相对于插件目录的 Lua 入口路径，不能包含上级目录。"
+    },
+    "capabilities": { "type": "array", "items": { "$ref": "#/$defs/capability" } },
+    "ui": { "type": "array", "maxItems": 8, "items": { "$ref": "#/$defs/panel" } }
+  },
+  "if": {
+    "required": ["capabilities"],
+    "properties": {
+      "capabilities": {
+        "type": "array",
+        "contains": { "type": "object", "required": ["scopeKind"] }
+      }
+    }
+  },
+  "then": {
+    "properties": {
+      "capabilities": {
+        "type": "array",
+        "uniqueItems": true,
+        "items": {
+          "type": "object",
+          "if": { "not": { "required": ["scopeKind"] } },
+          "then": {
+            "properties": {
+              "id": { "type": "string", "not": { "pattern": "^server\\." } },
+              "scope": {
+                "type": ["object", "null"],
+                "properties": { "kind": { "not": { "const": "server_instance" } } }
+              }
+            }
+          }
+        }
+      },
+      "ui": { "type": "array", "items": { "type": "object", "not": { "required": ["serverId"] } } }
+    }
+  },
+  "else": {
+    "properties": {
+      "ui": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "if": { "properties": { "slot": { "const": "server" } } },
+          "then": { "required": ["serverId"], "properties": { "serverId": { "type": "string" } } }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "nonblank": { "type": "string", "pattern": "\\S" },
+    "scope": {
+      "type": "object",
+      "required": ["kind", "value"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "enum": [
+            "plugin_data",
+            "plugin_bundle",
+            "server_instance",
+            "app_global",
+            "network_origin",
+            "ui_extension",
+            "host_element",
+            "market_artifact",
+            "approved_executable"
+          ]
+        },
+        "value": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048,
+          "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f]+$"
+        }
+      }
+    },
+    "capability": {
+      "type": "object",
+      "required": ["id"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "#/$defs/nonblank" },
+        "scope": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/scope" }] },
+        "scopeKind": {
+          "const": "server_instance",
+          "description": "由用户在本地插件页选择并授权一个实例。"
+        }
+      },
+      "if": { "required": ["scopeKind"] },
+      "then": {
+        "not": { "required": ["scope"] },
+        "properties": { "id": { "enum": ["server.status.read", "server.lifecycle.subscribe"] } }
+      }
+    },
+    "identifier": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$",
+      "not": { "enum": ["__proto__", "constructor", "prototype"] }
+    },
+    "label": {
+      "$ref": "#/$defs/nonblank",
+      "type": "string",
+      "maxLength": 80,
+      "not": { "pattern": "[\\u0000-\\u001f\\u007f-\\u009f]" }
+    },
+    "panel": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "slot", "title", "items"],
+      "properties": {
+        "id": { "$ref": "#/$defs/identifier" },
+        "slot": { "enum": ["dashboard", "settings", "server"] },
+        "title": { "$ref": "#/$defs/label" },
+        "serverId": { "type": ["string", "null"], "minLength": 1, "maxLength": 2048 },
+        "items": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 16,
+          "items": { "$ref": "#/$defs/item" }
+        }
+      }
+    },
+    "item": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "label"],
+      "properties": {
+        "type": { "enum": ["text", "metric", "button", "toggle"] },
+        "label": { "$ref": "#/$defs/label" },
+        "bind": { "$ref": "#/$defs/identifier" },
+        "action": { "$ref": "#/$defs/identifier" }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "type": { "const": "button" } } },
+          "then": { "not": { "required": ["bind"] } },
+          "else": { "required": ["bind"] }
+        },
+        {
+          "if": { "properties": { "type": { "enum": ["button", "toggle"] } } },
+          "then": { "required": ["action"] },
+          "else": { "not": { "required": ["action"] } }
+        }
+      ]
+    }
+  }
+}

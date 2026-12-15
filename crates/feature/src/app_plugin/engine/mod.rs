@@ -127,8 +127,10 @@ impl PluginEngine {
         })
     }
 
-    pub(super) fn enable(&self, events: bool) -> Result<(), AppPluginError> {
-        self.callbacks.activate(events);
+    pub(super) fn enable(&self, events: bool, server: Option<&str>) -> Result<(), AppPluginError> {
+        self.callbacks
+            .activate(events, server)
+            .map_err(engine_error)?;
         self.call_lifecycle(Lifecycle::Enable)
     }
 
