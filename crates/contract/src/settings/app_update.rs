@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+use crate::download::DownloadConnectionLimits;
 use crate::java::JavaInfo;
 use crate::proxy::ProxySettings;
 
@@ -59,6 +60,7 @@ pub struct PartialAppPreferences {
     pub auto_lightweight_minutes: NullablePatch<u32>,
 
     pub proxy: Option<ProxySettings>,
+    pub download_connections: Option<DownloadConnectionLimits>,
 
     pub default_max_memory: Option<u32>,
     pub default_min_memory: Option<u32>,
@@ -138,6 +140,9 @@ impl PartialAppPreferences {
         }
         if let Some(value) = &self.proxy {
             target.proxy.clone_from(value);
+        }
+        if let Some(value) = self.download_connections {
+            target.download_connections = value;
         }
         if let Some(value) = self.default_max_memory {
             target.default_max_memory = value;
@@ -269,6 +274,7 @@ impl PartialAppPreferences {
             && self.close_action.is_none()
             && self.auto_lightweight_minutes.is_unchanged()
             && self.proxy.is_none()
+            && self.download_connections.is_none()
             && self.default_max_memory.is_none()
             && self.default_min_memory.is_none()
             && self.default_port.is_none()
@@ -385,6 +391,31 @@ mod tests {
         assert!(value.get("window_x").is_none());
         assert!(value.get("locales_base_url").is_none());
         assert!(value.get("auto_lightweight_minutes").is_none());
+    }
+
+    #[test]
+    fn download_connections_only_patch_is_not_empty_and_merges() {
+        use crate::download::DownloadConnectionLimits;
+        use crate::settings::SettingsGroup;
+
+        let partial: PartialAppPreferences = serde_json::from_str(
+            r#"{"download_connections":{"total":64,"per_task":4,"per_server":8}}"#,
+        )
+        .expect("download connection patch should deserialize");
+        assert!(!partial.is_empty());
+
+        let mut settings = AppPreferences::default();
+        partial.merge_into(&mut settings);
+
+        assert_eq!(
+            settings.download_connections,
+            DownloadConnectionLimits { total: 64, per_task: 4, per_server: 8 }
+        );
+        assert!(settings.validate().is_ok());
+        assert_eq!(
+            settings.changed_groups(&AppPreferences::default()),
+            vec![SettingsGroup::Network]
+        );
     }
 
     #[test]

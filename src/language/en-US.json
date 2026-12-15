@@ -992,6 +992,16 @@
       "proxy_url_desc": "Supports http/https/socks5 protocols",
       "proxy_url_placeholder": "e.g. http://127.0.0.1:7890",
       "proxy_apply": "Apply Proxy",
+      "download_connections_total": "Total connections",
+      "download_connections_total_desc": "Maximum connections used by all downloads together, 1 to {max}",
+      "download_connections_per_task": "Connections per download",
+      "download_connections_per_task_desc": "Maximum connections used by each download, 1 to {max}",
+      "download_connections_per_server": "Connections per server",
+      "download_connections_per_server_desc": "Maximum connections to the same download server, 1 to {max}",
+      "download_connections_range": "Connections must be between 1 and {max}",
+      "download_connections_task_over_server": "Connections per download cannot exceed connections per server",
+      "download_connections_server_over_total": "Connections per server cannot exceed total connections",
+      "download_connections_rejected": "Invalid connection settings: connections per download cannot exceed connections per server, and connections per server cannot exceed total connections",
       "proxy_applying": "Applying...",
       "proxy_applied": "Proxy settings applied",
       "minimal_mode": "Minimal Mode",
@@ -1353,13 +1363,18 @@
       "thread_count_empty": "Thread count cannot be empty",
       "thread_count_invalid": "Thread count contains invalid characters",
       "thread_count_positive": "Thread count must be a positive integer",
-      "thread_count_too_big": "Thread count cannot exceed 64",
+      "thread_count_too_big": "Thread count cannot exceed {max}",
+      "conflict_exists_title": "File already exists",
+      "conflict_exists_desc": "{path} already exists.",
+      "conflict_in_use_title": "This file is already downloading",
+      "conflict_in_use_desc": "{path} is being used by another download.",
+      "conflict_overwrite": "Overwrite",
+      "conflict_rename": "Rename",
       "cancel": "Cancel",
       "download": "Download",
       "browse": "Browse",
       "downloading": "Downloading resource...",
       "status-finished": "Download Finished",
-      "failed": "Download Failed",
       "completed": "Completed",
       "filename_placeholder": "请输入文件名（如 server.jar）"
     },
@@ -1372,10 +1387,22 @@
       "error_unsupported_type": "Unsupported file type"
     },
     "downloader": {
-      "connection_lost": "Task connection lost"
+      "connection_lost": "Task connection lost",
+      "error": {
+        "rate_limited": "The download server is busy or rate limiting requests (HTTP {status}) and still failed after several retries. Please try again later.",
+        "not_found": "The file was not found on the download server (HTTP {status}).",
+        "access_denied": "The download server denied access (HTTP {status}).",
+        "server_error": "The download server returned an error (HTTP {status}).",
+        "range_unsupported": "The download server does not support resuming, so the download could not be completed.",
+        "file_changed": "The file on the download server changed during the download and was still inconsistent after downloading it again. Please try again later.",
+        "network": "The network connection failed or was interrupted and still failed after several retries. Please check your network or proxy settings.",
+        "file_write": "Could not write the local file. Please check the save path and free disk space.",
+        "checksum_mismatch": "The downloaded file failed the integrity check and was removed. Please try again.",
+        "cancelled": "Download cancelled",
+        "other": "Download failed: {detail}"
+      }
     },
     "taskPill": {
-      "completed": "Download finished",
       "failed": "Download failed",
       "progress": "Progress",
       "size": "Size",
@@ -1386,13 +1413,18 @@
       "gotoDownload": "Go to download",
       "cancel": "Cancel",
       "close": "Close",
-      "copied": "Copied to clipboard"
+      "copied": "Copied to clipboard",
+      "title": "Downloads",
+      "clearFinished": "Clear finished",
+      "clear": "Clear",
+      "waiting": "Waiting",
+      "cancelledStatus": "Canceled",
+      "done": "Done",
+      "failedShort": "Failed"
     },
     "downloadServerView": {
       "title": "Download Server",
       "status": {
-        "failed": "Download failed",
-        "finished": "Download finished",
         "downloading": "Downloading",
         "cancelled": "Cancelled"
       },
@@ -1416,7 +1448,6 @@
         "pickFolder": "Choose folder",
         "cancel": "Cancel",
         "startDownload": "Start download",
-        "downloading": "Downloading",
         "goCreatePage": "Go to Create Server"
       }
     },

@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::download::DownloadConnectionLimits;
 use crate::java::JavaInfo;
 use crate::proxy::{ProxyConfigError, ProxySettings};
 
@@ -30,6 +31,9 @@ pub const DEFAULT_TUNNEL_LINK_LIFETIME: &str = "always";
 
 /// 联机分享链接有效期支持的取值，与前端下拉框一一对应。
 pub const TUNNEL_LINK_LIFETIMES: [&str; 7] = ["always", "never", "1h", "3h", "6h", "12h", "24h"];
+
+/// 下载连接数设置在校验错误里的字段名。
+pub const DOWNLOAD_CONNECTIONS_FIELD: &str = "download_connections";
 
 /// 完整设置不符合业务约束。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -92,6 +96,8 @@ pub struct AppSettings {
 
     /// 全局出站网络代理策略。
     pub proxy: ProxySettings,
+    /// 下载连接数上限（总连接数、单任务、单服务器）。
+    pub download_connections: DownloadConnectionLimits,
 
     pub default_max_memory: u32,
     pub default_min_memory: u32,
@@ -159,6 +165,7 @@ impl Default for AppSettings {
             close_action: "ask".into(),
             auto_lightweight_minutes: None,
             proxy: ProxySettings::default(),
+            download_connections: DownloadConnectionLimits::default(),
             default_max_memory: 2048,
             default_min_memory: 512,
             default_port: 25565,
@@ -250,6 +257,9 @@ impl AppSettings {
                 },
             )
         })?;
+        self.download_connections.validate().map_err(|error| {
+            SettingsValidationError::new(DOWNLOAD_CONNECTIONS_FIELD, error.message())
+        })?;
         validate_unit_interval("background_opacity", self.background_opacity)?;
         validate_unit_interval("background_brightness", self.background_brightness)?;
         if self.window_width == Some(0) {
@@ -307,7 +317,7 @@ impl AppSettings {
             groups.push(SettingsGroup::General);
         }
 
-        if self.proxy != other.proxy {
+        if self.proxy != other.proxy || self.download_connections != other.download_connections {
             groups.push(SettingsGroup::Network);
         }
 

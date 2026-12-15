@@ -18,7 +18,9 @@ pub use cron::{
     create_cron_task, delete_cron_task, list_cron_tasks, run_cron_task, set_cron_task_enabled,
     update_cron_task,
 };
-pub use download::{cancel_download, create_download, query_download};
+pub use download::{
+    cancel_download, clear_download, create_download, list_downloads, query_download,
+};
 pub use instance::{
     add_extra_instance_dir, create_instance, delete_instance, discover_instances, get_instance,
     ignore_instance_dir, import_existing_instance, list_instances, reassign_instance_id,

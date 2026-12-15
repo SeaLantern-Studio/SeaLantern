@@ -22,7 +22,9 @@ use adapter::tauri::commands::cron::{
     create_cron_task, delete_cron_task, list_cron_tasks, run_cron_task, set_cron_task_enabled,
     update_cron_task,
 };
-use adapter::tauri::commands::download::{download_cancel, download_create, download_query};
+use adapter::tauri::commands::download::{
+    download_cancel, download_clear, download_create, download_list, download_query,
+};
 use adapter::tauri::commands::instance::{
     add_extra_instance_dir, create_instance, delete_instance, discover_instances, get_instance,
     ignore_instance_dir, import_existing_server, import_modpack, list_instances,
@@ -313,7 +315,9 @@ fn main() {
             stop_server,
             //下载与设置服务
             download_cancel,
+            download_clear,
             download_create,
+            download_list,
             download_query,
             export_settings,
             get_settings,
@@ -494,7 +498,9 @@ mod tests {
         "start_server",
         "stop_server",
         "download_cancel",
+        "download_clear",
         "download_create",
+        "download_list",
         "download_query",
         "export_settings",
         "get_settings",

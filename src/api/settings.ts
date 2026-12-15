@@ -20,6 +20,16 @@ export type ProxySettings =
   | { mode: "manual"; proxy_url: string }
   | { mode: "disabled" };
 
+/** 下载连接数上限：单任务 ≤ 单服务器 ≤ 总连接数。 */
+export interface DownloadConnectionLimits {
+  /** 全部下载任务合计（1–256）。 */
+  total: number;
+  /** 单个任务（1–64）；下载页的连接数输入框以它为初始值。 */
+  per_task: number;
+  /** 同一个下载服务器（1–64）。 */
+  per_server: number;
+}
+
 export interface AppPreferences {
   close_servers_on_exit: boolean;
   close_servers_on_update: boolean;
@@ -57,6 +67,7 @@ export interface AppPreferences {
   developer_mode: boolean;
   close_action: string;
   proxy: ProxySettings;
+  download_connections: DownloadConnectionLimits;
   last_run_path: string;
   minimal_mode: boolean;
   agreed_to_terms: boolean;
@@ -111,6 +122,7 @@ export interface PartialSettings {
   developer_mode?: boolean;
   close_action?: string;
   proxy?: ProxySettings;
+  download_connections?: DownloadConnectionLimits;
   last_run_path?: string;
   minimal_mode?: boolean;
   agreed_to_terms?: boolean;

@@ -140,8 +140,10 @@ impl CoreSettingsService {
         let manager = self.store.manager().await?;
         let mut manager = manager.lock().await;
         manager.refresh().await?;
-        self.repair_network_if_needed(&manager.get().preferences())
-            .await?;
+        let preferences = manager.get().preferences();
+        self.repair_network_if_needed(&preferences).await?;
+        // 设置文件可能被其他进程改过：每次操作都把当前的连接数上限交给下载引擎。
+        apply_download_limits(&preferences);
         Ok(manager)
     }
 
@@ -299,6 +301,7 @@ impl SettingsService for CoreSettingsService {
             .await
             .map_err(SettingsError::from)
             .map_err(Self::contract_error)?;
+        apply_download_limits(&result.settings);
         self.commit_proxy_change(prepared, &previous_proxy, &result.settings.proxy)
             .await
             .map_err(Self::contract_error)?;
@@ -327,6 +330,7 @@ impl SettingsService for CoreSettingsService {
             .await
             .map_err(SettingsError::from)
             .map_err(Self::contract_error)?;
+        apply_download_limits(&result.settings);
         self.commit_proxy_change(prepared, &previous_proxy, &result.settings.proxy)
             .await
             .map_err(Self::contract_error)?;
@@ -348,6 +352,7 @@ impl SettingsService for CoreSettingsService {
             .await
             .map_err(SettingsError::from)
             .map_err(Self::contract_error)?;
+        apply_download_limits(&settings.settings);
         if settings.settings.proxy != previous_proxy {
             let prepared = match prepared {
                 Some(prepared) => prepared,
@@ -415,11 +420,17 @@ impl SettingsService for CoreSettingsService {
             .await
             .map_err(SettingsError::from)
             .map_err(Self::contract_error)?;
+        apply_download_limits(&result.settings);
         self.commit_proxy_change(prepared, &previous_proxy, &result.settings.proxy)
             .await
             .map_err(Self::contract_error)?;
         Ok(result)
     }
+}
+
+/// 把设置里的下载连接数上限交给下载引擎；对新开的连接立刻生效。
+fn apply_download_limits(preferences: &AppPreferences) {
+    sealantern_infra::download::apply_connection_limits(preferences.download_connections);
 }
 
 /// 构建常规设置分组。

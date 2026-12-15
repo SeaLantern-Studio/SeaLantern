@@ -17,6 +17,7 @@ pub struct AppPreferences {
     pub close_action: String,
     pub auto_lightweight_minutes: Option<u32>,
     pub proxy: crate::proxy::ProxySettings,
+    pub download_connections: crate::download::DownloadConnectionLimits,
     pub default_max_memory: u32,
     pub default_min_memory: u32,
     pub default_port: u16,
@@ -68,6 +69,7 @@ impl Default for AppPreferences {
             close_action: "ask".into(),
             auto_lightweight_minutes: None,
             proxy: crate::proxy::ProxySettings::default(),
+            download_connections: crate::download::DownloadConnectionLimits::default(),
             default_max_memory: 2048,
             default_min_memory: 512,
             default_port: 25565,
@@ -122,6 +124,7 @@ impl AppPreferences {
             close_action: settings.close_action.clone(),
             auto_lightweight_minutes: settings.auto_lightweight_minutes,
             proxy: settings.proxy.clone(),
+            download_connections: settings.download_connections,
             default_max_memory: settings.default_max_memory,
             default_min_memory: settings.default_min_memory,
             default_port: settings.default_port,
@@ -173,6 +176,7 @@ impl AppPreferences {
         settings.close_action.clone_from(&self.close_action);
         settings.auto_lightweight_minutes = self.auto_lightweight_minutes;
         settings.proxy.clone_from(&self.proxy);
+        settings.download_connections = self.download_connections;
         settings.default_max_memory = self.default_max_memory;
         settings.default_min_memory = self.default_min_memory;
         settings.default_port = self.default_port;

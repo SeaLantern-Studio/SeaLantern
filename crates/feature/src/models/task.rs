@@ -39,7 +39,7 @@ impl TaskProgressResponse {
             TaskStatus::Error { error }
         } else if snapshot.is_finished {
             TaskStatus::Simple("Completed".to_string())
-        } else if snapshot.downloaded > 0 {
+        } else if snapshot.started {
             TaskStatus::Simple("Downloading".to_string())
         } else {
             TaskStatus::Simple("Pending".to_string())
@@ -73,11 +73,16 @@ mod tests {
         let response = TaskProgressResponse::from_snapshot(
             "task-42",
             DownloadSnapshot {
+                save_path: "server.jar".into(),
+                origin: "test".into(),
+                started: true,
                 downloaded: 512,
                 total_size: 1024,
                 progress_percentage: 50.0,
                 is_finished: false,
                 error: None,
+                failure: None,
+                segments: Vec::new(),
             },
         );
 
@@ -96,11 +101,16 @@ mod tests {
         let response = TaskProgressResponse::from_snapshot(
             "task-error",
             DownloadSnapshot {
+                save_path: "server.jar".into(),
+                origin: "test".into(),
+                started: false,
                 downloaded: 0,
                 total_size: 1024,
                 progress_percentage: 0.0,
                 is_finished: true,
                 error: Some("connection reset".to_string()),
+                failure: None,
+                segments: Vec::new(),
             },
         );
 

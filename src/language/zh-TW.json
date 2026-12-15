@@ -933,6 +933,16 @@
     "proxy_url_desc": "Supports http/https/socks5 protocols",
     "proxy_url_placeholder": "e.g. http://127.0.0.1:7890",
     "proxy_apply": "Apply Proxy",
+    "download_connections_total": "總連線數",
+    "download_connections_total_desc": "所有下載任務合計最多同時使用的連線數，1 到 {max}",
+    "download_connections_per_task": "單任務連線數",
+    "download_connections_per_task_desc": "每個下載任務最多使用的連線數，1 到 {max}",
+    "download_connections_per_server": "單伺服器連線數",
+    "download_connections_per_server_desc": "同時連線同一個下載伺服器的連線數，1 到 {max}",
+    "download_connections_range": "連線數要在 1 到 {max} 之間",
+    "download_connections_task_over_server": "單任務連線數不能大於單伺服器連線數",
+    "download_connections_server_over_total": "單伺服器連線數不能大於總連線數",
+    "download_connections_rejected": "連線數設定無效：單任務連線數不能大於單伺服器連線數，單伺服器連線數不能大於總連線數",
     "proxy_applying": "Applying...",
     "proxy_applied": "Proxy settings applied"
   },
@@ -1206,13 +1216,18 @@
     "thread_count_empty": "線程數不能為空",
     "thread_count_invalid": "執行緒數字元不合法",
     "thread_count_positive": "線程數必須是一個正整數",
-    "thread_count_too_big": "執行緒數不能超過 64",
+    "thread_count_too_big": "執行緒數不能超過 {max}",
+    "conflict_exists_title": "已有同名檔案",
+    "conflict_exists_desc": "{path} 已存在。",
+    "conflict_in_use_title": "這個檔案正在下載",
+    "conflict_in_use_desc": "{path} 正被另一個下載任務使用。",
+    "conflict_overwrite": "覆蓋",
+    "conflict_rename": "改名",
     "cancel": "取消",
     "download": "下載",
     "browse": "瀏覽",
     "downloading": "正在下載資源...",
     "status-finished": "下載已完成",
-    "failed": "下載失敗",
     "completed": "已完成",
     "filename_placeholder": "请输入文件名（如 server.jar）"
   },
@@ -1225,13 +1240,24 @@
     "error_unsupported_type": "不支援的檔案類型"
   },
   "downloader": {
-    "connection_lost": "任務連線遺失"
+    "connection_lost": "任務連線遺失",
+    "error": {
+      "rate_limited": "下載伺服器繁忙或限流（HTTP {status}），多次重試後仍然失敗，請稍後再試",
+      "not_found": "下載伺服器上找不到該檔案（HTTP {status}）",
+      "access_denied": "下載伺服器拒絕存取（HTTP {status}）",
+      "server_error": "下載伺服器回傳錯誤（HTTP {status}）",
+      "range_unsupported": "下載伺服器不支援斷點續傳，下載未能完成",
+      "file_changed": "下載期間伺服器上的檔案發生了變化，重新下載後仍不一致，請稍後再試",
+      "network": "網路連線失敗或中斷，多次重試後仍然失敗，請檢查網路或代理設定",
+      "file_write": "無法寫入本機檔案，請檢查儲存路徑和磁碟空間",
+      "checksum_mismatch": "下載的檔案校驗不通過，已刪除，請重試",
+      "cancelled": "下載已取消",
+      "other": "下載失敗：{detail}"
+    }
   },
   "downloadServerView": {
     "title": "下載伺服器端",
     "status": {
-      "failed": "下載失敗",
-      "finished": "下載完成",
       "downloading": "下載中",
       "cancelled": "已取消"
     },
@@ -1255,7 +1281,6 @@
       "pickFolder": "選擇目錄",
       "cancel": "取消",
       "startDownload": "開始下載",
-      "downloading": "下載中",
       "goCreatePage": "前往建立伺服器"
     }
   },
@@ -1414,7 +1439,6 @@
     }
   },
   "taskPill": {
-    "completed": "Download finished",
     "failed": "Download failed",
     "progress": "Progress",
     "size": "Size",
@@ -1425,7 +1449,14 @@
     "gotoDownload": "Go to download",
     "cancel": "Cancel",
     "close": "Close",
-    "copied": "Copied to clipboard"
+    "copied": "Copied to clipboard",
+    "title": "下載",
+    "clearFinished": "清除已結束",
+    "clear": "清除",
+    "waiting": "等待中",
+    "cancelledStatus": "已取消",
+    "done": "已完成",
+    "failedShort": "失敗"
   },
   "backup": {
     "title": "Server Backup",

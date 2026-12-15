@@ -933,6 +933,16 @@
     "proxy_url_desc": "Supports http/https/socks5 protocols",
     "proxy_url_placeholder": "e.g. http://127.0.0.1:7890",
     "proxy_apply": "Apply Proxy",
+    "download_connections_total": "Conexiones totales",
+    "download_connections_total_desc": "Máximo de conexiones de todas las descargas juntas, de 1 a {max}",
+    "download_connections_per_task": "Conexiones por descarga",
+    "download_connections_per_task_desc": "Máximo de conexiones de cada descarga, de 1 a {max}",
+    "download_connections_per_server": "Conexiones por servidor",
+    "download_connections_per_server_desc": "Máximo de conexiones al mismo servidor de descarga, de 1 a {max}",
+    "download_connections_range": "El número de conexiones debe estar entre 1 y {max}",
+    "download_connections_task_over_server": "Las conexiones por descarga no pueden superar las conexiones por servidor",
+    "download_connections_server_over_total": "Las conexiones por servidor no pueden superar las conexiones totales",
+    "download_connections_rejected": "Configuración de conexiones no válida: las conexiones por descarga no pueden superar las de por servidor, y las de por servidor no pueden superar las totales",
     "proxy_applying": "Applying...",
     "proxy_applied": "Proxy settings applied"
   },
@@ -1206,13 +1216,18 @@
     "thread_count_empty": "El número de hilos no puede estar vacío",
     "thread_count_invalid": "El número de hilos contiene caracteres no válidos",
     "thread_count_positive": "El número de hilos debe ser un número entero positivo",
-    "thread_count_too_big": "El número de hilos no puede superar 64",
+    "thread_count_too_big": "El número de hilos no puede superar {max}",
+    "conflict_exists_title": "El archivo ya existe",
+    "conflict_exists_desc": "{path} ya existe.",
+    "conflict_in_use_title": "Este archivo ya se está descargando",
+    "conflict_in_use_desc": "Otra descarga está usando {path}.",
+    "conflict_overwrite": "Sobrescribir",
+    "conflict_rename": "Renombrar",
     "cancel": "Cancelar",
     "download": "Descargar",
     "browse": "Examinar",
     "downloading": "Descargando recurso...",
     "status-finished": "Descarga finalizada",
-    "failed": "Descarga fallida",
     "completed": "Completado",
     "filename_placeholder": "请输入文件名（如 server.jar）"
   },
@@ -1225,13 +1240,24 @@
     "error_unsupported_type": "Tipo de archivo no soportado"
   },
   "downloader": {
-    "connection_lost": "Conexión de tarea perdida"
+    "connection_lost": "Conexión de tarea perdida",
+    "error": {
+      "rate_limited": "El servidor de descarga está ocupado o limitando las solicitudes (HTTP {status}) y la descarga siguió fallando tras varios reintentos. Inténtalo de nuevo más tarde.",
+      "not_found": "No se encontró el archivo en el servidor de descarga (HTTP {status}).",
+      "access_denied": "El servidor de descarga denegó el acceso (HTTP {status}).",
+      "server_error": "El servidor de descarga devolvió un error (HTTP {status}).",
+      "range_unsupported": "El servidor de descarga no admite reanudar descargas, por lo que no se pudo completar la descarga.",
+      "file_changed": "El archivo del servidor de descarga cambió durante la descarga y seguía sin coincidir tras volver a descargarlo. Inténtalo de nuevo más tarde.",
+      "network": "La conexión de red falló o se interrumpió y siguió fallando tras varios reintentos. Comprueba tu red o la configuración del proxy.",
+      "file_write": "No se pudo escribir el archivo local. Comprueba la ruta de guardado y el espacio libre en disco.",
+      "checksum_mismatch": "El archivo descargado no superó la comprobación de integridad y se eliminó. Inténtalo de nuevo.",
+      "cancelled": "Descarga cancelada",
+      "other": "La descarga falló: {detail}"
+    }
   },
   "downloadServerView": {
     "title": "Descargar servidor",
     "status": {
-      "failed": "Error en la descarga",
-      "finished": "Descarga completada",
       "downloading": "Descargando",
       "cancelled": "Cancelado"
     },
@@ -1255,7 +1281,6 @@
       "pickFolder": "Seleccionar carpeta",
       "cancel": "Cancelar",
       "startDownload": "Iniciar descarga",
-      "downloading": "Descargando",
       "goCreatePage": "Ir a crear servidor"
     }
   },
@@ -1414,7 +1439,6 @@
     }
   },
   "taskPill": {
-    "completed": "Download finished",
     "failed": "Download failed",
     "progress": "Progress",
     "size": "Size",
@@ -1425,7 +1449,14 @@
     "gotoDownload": "Go to download",
     "cancel": "Cancel",
     "close": "Close",
-    "copied": "Copied to clipboard"
+    "copied": "Copied to clipboard",
+    "title": "Descargas",
+    "clearFinished": "Borrar finalizadas",
+    "clear": "Borrar",
+    "waiting": "En espera",
+    "cancelledStatus": "Cancelada",
+    "done": "Completada",
+    "failedShort": "Fallida"
   },
   "backup": {
     "title": "Server Backup",

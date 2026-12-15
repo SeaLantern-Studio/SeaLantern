@@ -150,9 +150,18 @@ const axumRouteMap: Record<string, AxumRoute> = {
     method: "GET",
     path: (a) => `/downloads/${encodeURIComponent(String(a.id))}`,
   },
+  download_list: {
+    method: "GET",
+    path: (a) =>
+      a.origin ? `/downloads?origin=${encodeURIComponent(String(a.origin))}` : "/downloads",
+  },
   download_cancel: {
     method: "DELETE",
     path: (a) => `/downloads/${encodeURIComponent(String(a.id))}`,
+  },
+  download_clear: {
+    method: "POST",
+    path: (a) => `/downloads/${encodeURIComponent(String(a.id))}/clear`,
   },
   // 服务器检测
   inspect_server: {
@@ -282,4 +291,17 @@ export async function invoke<T>(
     // 静默模式无 defaultValue 时返回 undefined，类型已通过重载表达
     return options.defaultValue as T | undefined;
   }
+}
+
+/**
+ * 判断后端返回的是不是某种错误。
+ *
+ * Tauri 下错误是契约里的标识（如 `path_in_use`）；浏览器模式（HTTP 接口）下
+ * 前端拿到的是英文说明（如 "another download is using this path"），所以两种都认。
+ * 等浏览器模式也能拿到标识后，只认 `code` 即可。
+ */
+export function isServiceError(error: unknown, code: string, httpMessage: string): boolean {
+  const text =
+    typeof error === "string" ? error : error instanceof Error ? error.message : String(error);
+  return text === code || text === httpMessage;
 }

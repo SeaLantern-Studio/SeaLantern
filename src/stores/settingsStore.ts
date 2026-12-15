@@ -77,6 +77,7 @@ const defaultSettings: AppSettings = {
   developer_mode: false,
   close_action: "ask",
   proxy: { mode: "adaptive" },
+  download_connections: { total: 128, per_task: 8, per_server: 16 },
   last_run_path: "",
   minimal_mode: false,
   agreed_to_terms: false,
