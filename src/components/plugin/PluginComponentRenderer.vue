@@ -1,143 +1,93 @@
 <script setup lang="ts">
-import { ref, onMounted, onUnmounted } from "vue";
-import { usePluginStore } from "@stores/pluginStore";
+import type { PanelSnapshot } from "@api/pluginV2";
+import { i18n } from "@language";
+import { Puzzle } from "lucide-vue-next";
 
-type PendingCreate = {
-  component_type: string;
-  component_id: string;
-  props: Record<string, any>;
-};
-
-const pluginStore = usePluginStore();
-
-// 动态组件映射 → CmzYa 全局注册名称 (kebab-case)
-const componentMap: Record<string, string> = {
-  SLCard: "cmz-card",
-  SLButton: "cmz-button",
-  SLInput: "cmz-input",
-  SLCheckbox: "cmz-checkbox",
-  SLSwitch: "cmz-switch",
-  SLProgress: "cmz-progress",
-  SLSelect: "cmz-select",
-  SLTabs: "cmz-tab-bar",
-  SLTabBar: "cmz-tab-bar",
-};
-
-interface RenderedComponent {
-  id: string;
-  type: string;
-  props: Record<string, any>;
-}
-
-const renderedComponents = ref<RenderedComponent[]>([]);
-
-function safeConsumeCreates(pluginId: string): PendingCreate[] {
-  const fn = (pluginStore as any).consumePendingComponentCreates;
-  if (typeof fn !== "function") return [];
-  return fn(pluginId) as PendingCreate[];
-}
-
-function safeConsumeDeletes(pluginId: string): string[] {
-  const fn = (pluginStore as any).consumePendingComponentDeletes;
-  if (typeof fn !== "function") return [];
-  return fn(pluginId) as string[];
-}
-
-function consumePendingCreates(pluginId: string) {
-  const creates = safeConsumeCreates(pluginId);
-  for (const create of creates) {
-    if (!renderedComponents.value.find((c) => c.id === create.component_id)) {
-      renderedComponents.value.push({
-        id: create.component_id,
-        type: create.component_type,
-        props: create.props,
-      });
-    }
-  }
-}
-
-function consumePendingDeletes(pluginId: string) {
-  const deletes = safeConsumeDeletes(pluginId);
-  for (const id of deletes) {
-    const index = renderedComponents.value.findIndex((c) => c.id === id);
-    if (index !== -1) {
-      renderedComponents.value.splice(index, 1);
-    }
-  }
-}
-
-function processAllPendingComponents() {
-  const plugins = (pluginStore.plugins as any)?.value ?? [];
-  for (const plugin of plugins) {
-    if (plugin.state === "enabled") {
-      consumePendingCreates(plugin.manifest.id);
-      consumePendingDeletes(plugin.manifest.id);
-    }
-  }
-}
-
-function getComponentProps(component: RenderedComponent) {
-  const props: Record<string, any> = {};
-
-  for (const [key, value] of Object.entries(component.props)) {
-    props[key] = value;
-
-    const kebabKey = key.replace(/([A-Z])/g, "-$1").toLowerCase();
-    if (kebabKey !== key) {
-      props[kebabKey] = value;
-    }
-  }
-
-  if (!props["componentId"] && !props["component-id"]) {
-    props["componentId"] = component.id;
-  }
-
-  return props;
-}
-
-let intervalId: ReturnType<typeof setInterval> | null = null;
-
-onMounted(() => {
-  processAllPendingComponents();
-  intervalId = setInterval(() => {
-    // 无待处理组件时直接跳过,不再遍历所有插件空转
-    const hasPending = (pluginStore as any).hasPendingComponents as () => boolean;
-    if (typeof hasPending === "function" && !hasPending()) return;
-    processAllPendingComponents();
-  }, 300);
-});
-
-onUnmounted(() => {
-  if (intervalId) {
-    clearInterval(intervalId);
-    intervalId = null;
-  }
-});
+defineProps<{ snapshot: PanelSnapshot; pending: boolean; failed: boolean }>();
+const emit = defineEmits<{ action: [id: string, value?: boolean] }>();
 </script>
 
 <template>
-  <div class="plugin-component-renderer">
-    <component
-      v-for="component in renderedComponents"
-      :key="component.id"
-      :is="componentMap[component.type] || component.type"
-      v-bind="getComponentProps(component)"
-    />
-  </div>
+  <cmz-card class="plugin-panel">
+    <header class="heading">
+      <strong>{{ snapshot.panel.title }}</strong>
+      <span class="source" :title="snapshot.pluginId">
+        <Puzzle :size="13" aria-hidden="true" />{{ snapshot.pluginName }}
+      </span>
+    </header>
+    <div class="items">
+      <template v-for="(item, index) in snapshot.panel.items" :key="index">
+        <div v-if="item.type === 'metric' || item.type === 'text'" class="field">
+          <span class="label">{{ item.label }}</span>
+          <span :class="{ metric: item.type === 'metric' }">{{
+            snapshot.state[item.bind] ?? "—"
+          }}</span>
+        </div>
+        <cmz-button
+          v-else-if="item.type === 'button'"
+          size="sm"
+          variant="outline"
+          :disabled="pending || !snapshot.actions.includes(item.action)"
+          @click="emit('action', item.action)"
+          >{{ item.label }}</cmz-button
+        >
+        <label v-else-if="item.type === 'toggle'" class="toggle">
+          <span>{{ item.label }}</span>
+          <cmz-switch
+            :aria-label="item.label"
+            :model-value="snapshot.state[item.bind] === true"
+            :disabled="pending || !snapshot.actions.includes(item.action)"
+            @update:model-value="emit('action', item.action, $event)"
+          />
+        </label>
+      </template>
+    </div>
+    <p v-if="failed" role="alert" class="error">{{ i18n.t("plugin_v2.action_failed") }}</p>
+  </cmz-card>
 </template>
 
 <style scoped>
-.plugin-component-renderer {
-  position: fixed;
-  top: 0;
-  left: 0;
-  width: 100%;
-  height: 100%;
-  pointer-events: none;
-  z-index: 9999;
+.plugin-panel {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
-
-.plugin-component-renderer > * {
-  pointer-events: auto;
+.heading,
+.items,
+.source,
+.toggle {
+  display: flex;
+  align-items: center;
+  gap: var(--sl-space-sm);
+}
+.heading,
+.items {
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.source,
+.label {
+  font-size: var(--sl-font-size-sm, 13px);
+  color: var(--sl-text-secondary);
+}
+.items {
+  margin-top: var(--sl-space-md);
+  gap: var(--sl-space-md);
+}
+.field {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+.metric {
+  font-size: 24px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.toggle {
+  flex: 1;
+  justify-content: space-between;
+}
+.error {
+  color: var(--sl-error);
 }
 </style>

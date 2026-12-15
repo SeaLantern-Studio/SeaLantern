@@ -1018,6 +1018,20 @@
       "show": "Show",
       "quit": "Quit"
     },
+    "plugin_v2": {
+      "title": "Local plugins · v2",
+      "notice": "Loading runs Lua code. Check the source first. Trust and grants are saved by plugin ID and survive unloading.",
+      "load": "Load script",
+      "unload": "Unload script",
+      "enable": "Enable",
+      "disable": "Disable",
+      "trust": "Trust local plugin",
+      "untrust": "Remove trust",
+      "grant": "Grant persistently",
+      "revoke": "Revoke grant",
+      "storage": "Private storage requires local trust and the corresponding read or write grants.",
+      "action_failed": "Plugin action failed. Check permissions and plugin logs."
+    },
     "plugins": {
       "title": "Plugin Management",
       "plugin_count": "{{count}} plugins",

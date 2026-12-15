@@ -1024,6 +1024,20 @@
       "show": "显示",
       "quit": "退出"
     },
+    "plugin_v2": {
+      "title": "本地插件 · v2",
+      "notice": "加载会执行 Lua 脚本，请先核对插件来源。信任与授权会按插件 ID 保存，卸载后仍然有效。",
+      "load": "加载脚本",
+      "unload": "卸载脚本",
+      "enable": "启用",
+      "disable": "停用",
+      "trust": "信任本地插件",
+      "untrust": "取消信任",
+      "grant": "持久授权",
+      "revoke": "撤销授权",
+      "storage": "私有存储需要本地信任和对应的读写授权。",
+      "action_failed": "插件操作失败，请检查授权和插件日志。"
+    },
     "plugins": {
       "title": "插件管理",
       "plugin_count": "{{count}} 个插件",

@@ -8,6 +8,7 @@ import SystemStatsCard from "@components/views/home/SystemStatsCard.vue";
 import ServerListSection from "@components/views/home/ServerListSection.vue";
 import AlertsSection from "@components/views/home/AlertsSection.vue";
 import ChangePathModal from "@components/views/home/ChangePathModal.vue";
+import PluginSlot from "@components/plugin/PluginSlot.vue";
 import SLConfirmDialog from "@components/common/SLConfirmDialog.vue";
 import { useServerStore } from "@stores/serverStore";
 import { initQuote, startQuoteTimer, cleanupQuoteResources } from "@utils/quoteUtils";
@@ -106,6 +107,8 @@ function handleCreate() {
       <QuickStartCard @create="handleCreate" />
       <SystemStatsCard />
     </div>
+
+    <PluginSlot placement="dashboard" />
 
     <ServerListSection :servers="store.servers" :loading="store.loading" />
 

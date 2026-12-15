@@ -1,60 +1,44 @@
 <script setup lang="ts">
-import { ref, computed, onMounted, watch } from "vue";
+import { computed } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { i18n } from "@language";
+import { isBrowserEnv } from "@api/tauri";
+import LocalPluginList from "@components/plugin/LocalPluginList.vue";
 import PluginsView from "@components/views/plugins/PluginsView.vue";
 import MarketView from "@components/views/plugins/MarketView.vue";
 
 const route = useRoute();
 const router = useRouter();
 
-const activeTab = ref<"plugins" | "market">("plugins");
-
 const tabs = computed(() => [
-  { key: "plugins" as const, label: i18n.t("plugins.title") },
-  { key: "market" as const, label: i18n.t("market.title") },
+  ...(isBrowserEnv() ? [] : [{ key: "local", label: i18n.t("plugin_v2.title") }]),
+  { key: "plugins", label: i18n.t("plugins.title") },
+  { key: "market", label: i18n.t("market.title") },
 ]);
+const activeTab = computed(
+  () => tabs.value.find(({ key }) => key === route.query.tab)?.key ?? tabs.value[0].key,
+);
 
 function handleTabChange(tab: string | null) {
-  if (tab) {
-    activeTab.value = tab as "plugins" | "market";
-    router.replace({ query: { tab } });
+  if (tab && tab !== activeTab.value) {
+    void router.replace({ query: { ...route.query, tab } });
   }
 }
-
-onMounted(() => {
-  const tabParam = route.query.tab;
-  if (tabParam === "market") {
-    activeTab.value = "market";
-  } else if (tabParam === "plugins") {
-    activeTab.value = "plugins";
-  }
-});
-
-watch(
-  () => route.query.tab,
-  (newTab) => {
-    if (newTab === "market") {
-      activeTab.value = "market";
-    } else if (newTab === "plugins") {
-      activeTab.value = "plugins";
-    }
-  },
-);
 </script>
 
 <template>
   <div class="plugins-page animate-stagger-in">
     <div class="plugins-page-layout">
       <cmz-tab-bar
-        v-model="activeTab"
+        :model-value="activeTab"
         :tabs="tabs"
         :level="1"
         vertical
         @update:model-value="handleTabChange"
       />
       <div class="tab-content">
-        <PluginsView v-if="activeTab === 'plugins'" />
+        <LocalPluginList v-if="activeTab === 'local'" />
+        <PluginsView v-else-if="activeTab === 'plugins'" />
         <MarketView v-else-if="activeTab === 'market'" />
       </div>
     </div>

@@ -5,7 +5,6 @@ import SplashScreen from "@components/splash/SplashScreen.vue";
 import UpdateModal from "@components/common/UpdateModal.vue";
 import TermsDialog from "@components/common/TermsDialog.vue";
 import SLContextMenu from "@components/common/SLContextMenu.vue";
-import { PluginComponentRenderer } from "@components/plugin";
 import { useUpdateStore } from "@stores/updateStore";
 import { useSettingsStore, dispatchSettingsUpdate } from "@stores/settingsStore";
 import { usePluginStore } from "@stores/pluginStore";
@@ -150,7 +149,6 @@ onMounted(async () => {
     pluginStore.initSidebarEventListener(),
     pluginStore.initPermissionLogListener(),
     pluginStore.initPluginLogListener(),
-    pluginStore.initComponentEventListener(),
     pluginStore.initI18nEventListener(),
   ]);
 
@@ -203,7 +201,6 @@ onUnmounted(() => {
   pluginStore.cleanupSidebarEventListener();
   pluginStore.cleanupPermissionLogListener();
   pluginStore.cleanupPluginLogListener();
-  pluginStore.cleanupComponentEventListener();
   pluginStore.cleanupI18nEventListener();
 });
 
@@ -264,7 +261,6 @@ function handleUpdateModalClose() {
       @close="showTermsDialog = false"
     />
 
-    <PluginComponentRenderer />
     <cmz-toast />
   </template>
   <SLContextMenu />

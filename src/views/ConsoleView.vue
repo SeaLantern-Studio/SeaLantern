@@ -10,6 +10,7 @@ import {
   watch,
 } from "vue";
 import { Cpu, HardDrive, MemoryStick } from "lucide-vue-next";
+import PluginSlot from "@components/plugin/PluginSlot.vue";
 import SLConfirmDialog from "@components/common/SLConfirmDialog.vue";
 import CommandModal from "@components/console/CommandModal.vue";
 import ConsoleOutput from "@components/console/ConsoleOutput.vue";
@@ -1208,6 +1209,8 @@ function deleteCommand() {}
     </div>
 
     <template v-else>
+      <PluginSlot placement="server" :server-id="serverId" />
+
       <div class="quick-commands">
         <span class="quick-label">{{ i18n.t("console.quick") }}</span>
         <div class="quick-groups">
