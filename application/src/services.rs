@@ -305,6 +305,7 @@ impl AppServices {
                     .await
                     .map_err(|error| PluginServiceError::Initialization(error.to_string()))?
                     .plugins_dir();
+                let events = server.subscribe_lifecycle();
                 CorePluginService::open_with_read_host(
                     &root,
                     root.join("data"),
@@ -312,7 +313,7 @@ impl AppServices {
                     Some(Arc::new(ApplicationPluginReadHost::new(system, instance, server, &root))),
                 )
                 .await
-                .map(Arc::new)
+                .map(|service| Arc::new(service.with_server_events(events)))
             })
             .await
     }

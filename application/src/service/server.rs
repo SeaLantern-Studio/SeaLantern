@@ -24,11 +24,12 @@ use sealantern_core::instance::{
     StartupMode, restart_instance,
 };
 use sealantern_core::process::{
-    CommandBuildMode, CommandBuildRequest, Daemon, JavaEnvironment, Terminal, TerminalStream,
-    WindowsConsoleEncoding, build_command,
+    CommandBuildMode, CommandBuildRequest, Daemon, DaemonTerminationSign, JavaEnvironment,
+    Terminal, TerminalStream, WindowsConsoleEncoding, build_command,
 };
+use sealantern_feature::app_plugin::ServerLifecycleEvent;
 use sealantern_feature::java::detect_java_installations;
-use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
+use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard, broadcast};
 
 use crate::error::ServerError;
 use crate::port::{InstanceService, ServerService, SettingsService};
@@ -50,6 +51,11 @@ struct ManagedProcess {
     daemon: Daemon,
     terminal: Terminal,
     recorder: Option<LogRecorder>,
+}
+
+enum ProcessObservation {
+    Running(u32),
+    Stopped(Option<LogRecorder>),
 }
 
 struct ServerRestartDriver<'a> {
@@ -110,6 +116,7 @@ pub struct CoreServerService {
     settings_service: Arc<CoreSettingsService>,
     /// 进程注册表：实例 ID → 受管进程。
     processes: Mutex<HashMap<String, ManagedProcess>>,
+    lifecycle_events: broadcast::Sender<ServerLifecycleEvent>,
     /// 启动中的实例集合。
     starting: Mutex<HashSet<String>>,
     /// 停止中的实例集合。
@@ -132,11 +139,24 @@ impl CoreServerService {
             instance_service,
             settings_service,
             processes: Mutex::new(HashMap::new()),
+            lifecycle_events: broadcast::Sender::new(128),
             starting: Mutex::new(HashSet::new()),
             stopping: Mutex::new(HashSet::new()),
             lifecycle_locks: Mutex::new(HashMap::new()),
             java_installations: Mutex::new(None),
         }
+    }
+
+    /// 仅接收订阅后进程注册完成和移除的事件。进程启动不代表游戏服务已就绪。
+    pub(crate) fn subscribe_lifecycle(&self) -> broadcast::Receiver<ServerLifecycleEvent> {
+        self.lifecycle_events.subscribe()
+    }
+
+    // 在进程表锁内发布，确保并发的状态查询和重启不会颠倒事件顺序。
+    fn publish_lifecycle(&self, id: &str, running: bool) {
+        let _ = self
+            .lifecycle_events
+            .send(ServerLifecycleEvent { instance_id: id.to_owned(), running });
     }
 
     async fn lock_lifecycle(&self, id: &InstanceId) -> Result<OwnedMutexGuard<()>, ServerError> {
@@ -170,41 +190,32 @@ impl CoreServerService {
             .ok_or(ServerError::InstanceNotFound)
     }
 
-    /// 从进程表中移除指定实例的受管进程并取出日志管线（不检查状态）。
-    ///
-    /// 供强制终止等"无论进程状态都移除"的路径使用；锁只取一次。
-    fn take_recorder_unconditional(
+    /// 只有完成日志管线注册的进程才发布过启动事件，启动回滚不发送孤立的停止事件。
+    fn unregister_process(
         &self,
+        processes: &mut HashMap<String, ManagedProcess>,
         id: &str,
-    ) -> Result<Option<LogRecorder>, ServerServiceError> {
-        let mut processes = self.processes_lock()?;
-        Ok(processes
-            .remove(id)
-            .and_then(|mut managed| managed.recorder.take()))
+    ) -> Option<LogRecorder> {
+        let recorder = processes.remove(id)?.recorder?;
+        self.publish_lifecycle(id, false);
+        Some(recorder)
     }
 
-    /// 若实例进程已退出，移除受管进程并取出日志管线；否则返回 `None`。
-    ///
-    /// 供轮询确认退出后的清理路径使用；进程仍在运行时不移除，锁只取一次。
-    fn take_recorder_after_exit(
-        &self,
-        id: &str,
-    ) -> Result<Option<LogRecorder>, ServerServiceError> {
+    /// 一次锁内完成进程检查、注销和通知，避免多个观察者重复报告同一次退出。
+    fn observe_process(&self, id: &str) -> Result<ProcessObservation, ServerServiceError> {
         let mut processes = self.processes_lock()?;
         let Some(managed) = processes.get_mut(id) else {
-            return Ok(None);
+            return Ok(ProcessObservation::Stopped(None));
         };
         if managed
             .daemon
             .poll()
-            .map(|status| status.is_some())
-            .unwrap_or(true)
+            .map_err(|error| ServerError::OperationFailed { source: Box::new(error) })?
+            .is_some()
         {
-            Ok(processes
-                .remove(id)
-                .and_then(|mut managed| managed.recorder.take()))
+            Ok(ProcessObservation::Stopped(self.unregister_process(&mut processes, id)))
         } else {
-            Ok(None)
+            Ok(ProcessObservation::Running(managed.daemon.id()))
         }
     }
 
@@ -353,38 +364,28 @@ impl CoreServerService {
     ) -> Result<ServerSnapshot, ServerServiceError> {
         let id_str = instance.id.as_str().to_owned();
         let started_at = instance.last_started_at_unix_secs;
-        if let Some(recorder) = self.take_recorder_after_exit(&id_str)? {
-            spawn_recorder_shutdown(Some(recorder));
-            return Ok(ServerSnapshot {
-                instance_id: id_str,
-                state: ServerState::Stopped,
-                pid: None,
-                uptime_secs: None,
-                error_message: None,
-            });
-        }
-        let mut processes = self.processes_lock()?;
-        if let Some(managed) = processes.get_mut(&id_str) {
-            let state = if self.is_stopping(&id_str) {
-                ServerState::Stopping
-            } else if self.is_starting(&id_str) {
-                ServerState::Starting
-            } else {
-                ServerState::Running
-            };
-            return Ok(ServerSnapshot {
-                instance_id: id_str,
-                state,
-                pid: Some(managed.daemon.id()),
-                uptime_secs: started_at.and_then(|time| current_timestamp_secs().checked_sub(time)),
-                error_message: None,
-            });
-        }
+        let (state, pid, uptime_secs) = match self.observe_process(&id_str)? {
+            ProcessObservation::Running(pid) => {
+                let state = if self.is_stopping(&id_str) {
+                    ServerState::Stopping
+                } else if self.is_starting(&id_str) {
+                    ServerState::Starting
+                } else {
+                    ServerState::Running
+                };
+                let uptime = started_at.and_then(|time| current_timestamp_secs().checked_sub(time));
+                (state, Some(pid), uptime)
+            }
+            ProcessObservation::Stopped(recorder) => {
+                spawn_recorder_shutdown(recorder);
+                (ServerState::Stopped, None, None)
+            }
+        };
         Ok(ServerSnapshot {
             instance_id: id_str,
-            state: ServerState::Stopped,
-            pid: None,
-            uptime_secs: None,
+            state,
+            pid,
+            uptime_secs,
             error_message: None,
         })
     }
@@ -468,16 +469,9 @@ impl CoreServerService {
         let id_str = id.as_str().to_string();
 
         // 清理残留进程：若旧进程仍在运行则拒绝启动，否则收敛旧日志管线。
-        {
-            let mut processes = self.processes_lock()?;
-            if let Some(managed) = processes.get_mut(&id_str)
-                && managed.daemon.poll().map(|s| s.is_none()).unwrap_or(false)
-            {
-                return Err(ServerError::InvalidState.into());
-            }
-        }
-        if let Some(recorder) = self.take_recorder_after_exit(&id_str)? {
-            spawn_recorder_shutdown(Some(recorder));
+        match self.observe_process(&id_str)? {
+            ProcessObservation::Running(_) => return Err(ServerError::InvalidState.into()),
+            ProcessObservation::Stopped(recorder) => spawn_recorder_shutdown(recorder),
         }
 
         let mut command = match self.build_process_command(instance).await {
@@ -545,6 +539,7 @@ impl CoreServerService {
         let (stdout, stderr) = {
             let mut processes = self.processes_lock()?;
             let Some(managed) = processes.get_mut(&id_str) else {
+                self.clear_starting(&id_str);
                 return Err(ServerError::InvalidState.into());
             };
             (
@@ -567,12 +562,14 @@ impl CoreServerService {
             drop_empty_line,
         )
         .await;
-        if let Some(managed) = self.processes_lock()?.get_mut(&id_str) {
-            managed.recorder = Some(recorder);
-        }
-
-        // 进程已成功拉起并注册，退出 Starting 状态（Starting 仅覆盖 spawn 竞态窗口）。
+        let mut processes = self.processes_lock()?;
         self.clear_starting(&id_str);
+        let Some(managed) = processes.get_mut(&id_str) else {
+            spawn_recorder_shutdown(Some(recorder));
+            return Err(ServerError::InvalidState.into());
+        };
+        managed.recorder = Some(recorder);
+        self.publish_lifecycle(&id_str, true);
 
         Ok(())
     }
@@ -586,27 +583,11 @@ impl CoreServerService {
 
         let deadline = Instant::now() + STOP_GRACEFUL_TIMEOUT;
         loop {
-            // 单次锁内完成"判断退出 → 移除 → 取出日志管线"，避免重复取锁。
-            let recorder = {
-                let mut processes = self.processes_lock()?;
-                let exited = match processes.get_mut(&id_str) {
-                    Some(managed) => managed.daemon.poll().map(|s| s.is_some()).unwrap_or(true),
-                    None => {
-                        self.clear_stopping(&id_str);
-                        return Ok(());
-                    }
-                };
-                if exited {
-                    processes
-                        .remove(&id_str)
-                        .and_then(|mut managed| managed.recorder.take())
-                } else {
-                    None // 进程仍在运行。
-                }
-            };
-            if let Some(recorder) = recorder {
+            if let ProcessObservation::Stopped(recorder) = self.observe_process(&id_str)? {
                 self.clear_stopping(&id_str);
-                recorder.shutdown().await;
+                if let Some(recorder) = recorder {
+                    recorder.shutdown().await;
+                }
                 return Ok(());
             }
             if Instant::now() >= deadline {
@@ -616,16 +597,7 @@ impl CoreServerService {
         }
 
         // 超时：强制终止进程树；失败时保留受管进程原状并返回错误。
-        {
-            let mut processes = self.processes_lock()?;
-            if let Some(managed) = processes.get_mut(&id_str)
-                && let Err(error) = managed.daemon.terminate_tree()
-            {
-                return Err(ServerError::OperationFailed { source: Box::new(error) }.into());
-            }
-        }
-        // 终止成功后统一移除受管进程并收敛日志管线。
-        let recorder = self.take_recorder_unconditional(&id_str)?;
+        let recorder = self.terminate_process(&id_str)?;
         self.clear_stopping(&id_str);
         if let Some(recorder) = recorder {
             recorder.shutdown().await;
@@ -633,19 +605,24 @@ impl CoreServerService {
         Ok(())
     }
 
-    fn force_stop_unlocked(&self, id: &InstanceId) -> Result<(), ServerServiceError> {
-        let id_str = id.as_str().to_string();
-
+    fn terminate_process(&self, id: &str) -> Result<Option<LogRecorder>, ServerServiceError> {
         let mut processes = self.processes_lock()?;
-        if let Some(mut managed) = processes.remove(&id_str) {
-            if let Err(error) = managed.daemon.terminate_tree() {
-                processes.insert(id_str.clone(), managed);
-                return Err(ServerError::OperationFailed { source: Box::new(error) }.into());
+        if let Some(managed) = processes.get_mut(id)
+            && let Err(error) = managed.daemon.terminate_tree()
+        {
+            // 终止前已退出时，守护进程会报告异常，但此时可以确定表项已失效。
+            if error.sign() == DaemonTerminationSign::ProcessAlreadyExited {
+                spawn_recorder_shutdown(self.unregister_process(&mut processes, id));
+                self.clear_lifecycle_flags(id);
             }
-            let recorder = managed.recorder.take();
-            spawn_recorder_shutdown(recorder);
+            return Err(ServerError::OperationFailed { source: Box::new(error) }.into());
         }
-        self.clear_lifecycle_flags(&id_str);
+        Ok(self.unregister_process(&mut processes, id))
+    }
+
+    fn force_stop_unlocked(&self, id: &InstanceId) -> Result<(), ServerServiceError> {
+        spawn_recorder_shutdown(self.terminate_process(id.as_str())?);
+        self.clear_lifecycle_flags(id.as_str());
         Ok(())
     }
 
@@ -695,7 +672,10 @@ impl CoreServerService {
         // 调用方会提示"服务器已停止"或返回 409，掩盖需要排查的故障。
         match managed.daemon.poll() {
             Ok(None) => {}
-            Ok(Some(_)) => return Err(ServerError::NotRunning.into()),
+            Ok(Some(_)) => {
+                spawn_recorder_shutdown(self.unregister_process(&mut processes, &id_str));
+                return Err(ServerError::NotRunning.into());
+            }
             Err(error) => {
                 return Err(ServerError::OperationFailed { source: Box::new(error) }.into());
             }
@@ -900,6 +880,52 @@ mod tests {
         drop(reacquired);
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn lifecycle_reports_registered_process_and_observed_exit_only_once() {
+        use crate::port::{InstanceService, ServerService};
+        use sealantern_contract::server::ServerState;
+        use sealantern_core::instance::StartupMode;
+
+        let root = tempfile::tempdir().unwrap();
+        let (instances, settings) = test_services(root.path()).await;
+        let directory = root.path().join("instances").join("demo");
+        std::fs::create_dir_all(&directory).unwrap();
+        let mut spec = sample_spec("demo", directory);
+        spec.launch.startup_mode = StartupMode::Custom;
+        spec.launch.startup_target = None;
+        spec.launch.custom_executable = Some(PathBuf::from("/bin/sh"));
+        spec.launch.custom_arguments = vec!["-c".into(), "read line".into()];
+        let instance = instances.create(spec).await.unwrap();
+        let service = CoreServerService::new(instances, settings);
+        *service.java_installations.lock().unwrap() = Some(vec![]);
+        let mut events = service.subscribe_lifecycle();
+        service.start(&instance.id).await.unwrap();
+        let started = events.try_recv().unwrap();
+        assert_eq!(started.instance_id, "demo");
+        assert!(started.running);
+        assert!(service.start(&instance.id).await.is_err());
+
+        // 用一行输入结束测试子进程，两个查询只能有一个移除表项。
+        service.send_command(&instance.id, "exit").await.unwrap();
+        service
+            .processes_lock()
+            .unwrap()
+            .get_mut("demo")
+            .unwrap()
+            .daemon
+            .wait()
+            .unwrap();
+        let (first, second) =
+            tokio::join!(service.status(&instance.id), service.status(&instance.id));
+        assert_eq!(first.unwrap().state, ServerState::Stopped);
+        assert_eq!(second.unwrap().state, ServerState::Stopped);
+        let stopped = events.try_recv().unwrap();
+        assert_eq!(stopped.instance_id, "demo");
+        assert!(!stopped.running);
+        assert!(events.is_empty());
     }
 
     #[tokio::test]

@@ -1,5 +1,8 @@
 //! Lua SDK 与底层 invoke 共用宿主注入的身份和清单。Lua 中的元数据仅用于展示。
 
+mod events;
+pub(super) use events::Events;
+
 use std::sync::Arc;
 
 use mlua::{Lua, LuaSerdeExt, Table, Value};
@@ -17,8 +20,8 @@ use crate::market::MarketSource;
 
 const STATUS: &str = "server.status.read";
 
-struct Bridge {
-    manifest: PluginManifest,
+pub(super) struct Bridge {
+    pub(super) manifest: PluginManifest,
     trust_source: TrustSource,
     host: Option<(Handle, Arc<dyn CapabilityDispatcher>)>,
 }
@@ -26,7 +29,7 @@ struct Bridge {
 type Response = Result<JsonValue, CapabilityDispatchError>;
 
 impl Bridge {
-    fn invoke(
+    pub(super) fn invoke(
         &self,
         id: &str,
         payload: JsonValue,
@@ -94,7 +97,7 @@ pub(super) fn install(
     manifest: &PluginManifest,
     dispatcher: Option<Arc<dyn CapabilityDispatcher>>,
     trust_source: TrustSource,
-) -> mlua::Result<()> {
+) -> mlua::Result<Events> {
     let plugin = lua.create_table()?;
     plugin.set("id", manifest.id.as_str())?;
     plugin.set("name", manifest.name.as_str())?;
@@ -122,7 +125,7 @@ pub(super) fn install(
         capabilities.set(
             "invoke",
             lua.create_function(move |lua, (id, payload, scope, session, token): InvokeArgs| {
-                let payload = lua_to_json(&payload, 0)?;
+                let payload = lua_to_json(&payload)?;
                 let response = raw
                     .invoke(&id, payload, parse_scope(scope)?, session, token)
                     .map_err(|error| mlua::Error::runtime(error.to_string()))?;
@@ -156,6 +159,8 @@ pub(super) fn install(
     )?;
     sl.set("server", server)?;
 
+    super::storage::install(lua, sl, bridge.clone())?;
+    let events = Events::install(lua, sl, bridge.clone())?;
     let market = lua.create_table()?;
     market.set(
         "search",
@@ -163,13 +168,14 @@ pub(super) fn install(
             sdk_result(lua, bridge.search(lua, options))
         })?,
     )?;
-    sl.set("market", market)
+    sl.set("market", market)?;
+    Ok(events)
 }
 
 type InvokeArgs = (String, Value, Option<Value>, Option<String>, Option<String>);
 
 /// 业务错误可在 Lua 中直接分支处理。VM 和返回值转换异常仍向上抛出。
-fn sdk_result(lua: &Lua, result: Response) -> mlua::Result<(Value, Option<Table>)> {
+pub(super) fn sdk_result(lua: &Lua, result: Response) -> mlua::Result<(Value, Option<Table>)> {
     match result {
         Ok(value) => Ok((json_to_lua(lua, &value, 0)?, None)),
         Err(error) => {

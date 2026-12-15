@@ -2,12 +2,14 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use super::engine::{Lifecycle, PluginEngine};
+use super::ServerLifecycleEvent;
+use super::engine::{EventWorker, Lifecycle, PluginEngine};
 use super::{AppPluginError, PluginLoader, PluginManifest};
 use crate::observability;
 use sealantern_core::app_plugin::{
     CapabilityDispatchError, CapabilityDispatcher, CapabilityInvocation, TrustSource,
 };
+use tokio::sync::broadcast;
 
 /// 插件管理器需要的宿主无关目录配置。
 #[derive(Clone)]
@@ -66,7 +68,8 @@ pub struct PluginInfo {
 
 struct ManagedPlugin {
     info: PluginInfo,
-    engine: PluginEngine,
+    engine: Arc<PluginEngine>,
+    events: Option<EventWorker>,
 }
 
 /// 管理 v2 插件发现与生命周期，不承担安装、依赖解析或宿主能力适配。
@@ -100,6 +103,17 @@ impl AsyncPluginManager {
     pub async fn enable(&self, plugin_id: impl Into<String>) -> Result<(), AppPluginError> {
         let plugin_id = plugin_id.into();
         self.run(move |manager| manager.enable(&plugin_id)).await
+    }
+
+    /// 启用时为此插件分配独立的有界事件接收端。
+    pub async fn enable_with_events(
+        &self,
+        plugin_id: impl Into<String>,
+        events: broadcast::Receiver<ServerLifecycleEvent>,
+    ) -> Result<(), AppPluginError> {
+        let plugin_id = plugin_id.into();
+        self.run(move |manager| manager.enable_inner(&plugin_id, Some(events)))
+            .await
     }
 
     pub async fn disable(&self, plugin_id: impl Into<String>) -> Result<(), AppPluginError> {
@@ -204,12 +218,9 @@ impl PluginManager {
             )));
         }
 
-        let data_dir = self.config.data_dir.join(&manifest.id);
-
         let engine = PluginEngine::new_with_dispatcher(
             &manifest,
             &plugin_dir,
-            &data_dir,
             self.config.dispatcher.clone(),
             self.config.trust_source,
         )?;
@@ -232,25 +243,49 @@ impl PluginManager {
             path: plugin_dir,
             state: PluginState::Loaded,
         };
-        self.plugins
-            .insert(manifest.id.clone(), ManagedPlugin { info: info.clone(), engine });
+        self.plugins.insert(
+            manifest.id.clone(),
+            ManagedPlugin {
+                info: info.clone(),
+                engine: Arc::new(engine),
+                events: None,
+            },
+        );
         observability::app_plugin_loaded(&manifest.id);
         Ok(info)
     }
 
     /// 执行 \`on_enable\` 并将插件置为启用状态。
     pub fn enable(&mut self, plugin_id: &str) -> Result<(), AppPluginError> {
+        self.enable_inner(plugin_id, None)
+    }
+
+    fn enable_inner(
+        &mut self,
+        plugin_id: &str,
+        events: Option<broadcast::Receiver<ServerLifecycleEvent>>,
+    ) -> Result<(), AppPluginError> {
         let mut plugin = self.remove_plugin(plugin_id)?;
         if plugin.info.state == PluginState::Enabled {
             self.plugins.insert(plugin_id.to_string(), plugin);
             return Ok(());
         }
 
-        if let Err(error) = plugin.engine.call_lifecycle(Lifecycle::Enable) {
+        if let Err(error) = plugin.engine.enable(events.is_some()) {
             self.fail_plugin(plugin, Lifecycle::Enable, &error);
             return Err(error);
         }
 
+        if let Some(events) = events
+            && plugin
+                .info
+                .manifest
+                .capabilities
+                .iter()
+                .any(|entry| entry.id == "server.lifecycle.subscribe")
+        {
+            plugin.events = Some(EventWorker::start(plugin.engine.clone(), events));
+        }
         plugin.info.state = PluginState::Enabled;
         self.plugins.insert(plugin_id.to_string(), plugin);
         Ok(())
@@ -264,6 +299,7 @@ impl PluginManager {
             return Ok(());
         }
 
+        plugin.events = None;
         if let Err(error) = plugin.engine.call_lifecycle(Lifecycle::Disable) {
             self.fail_plugin(plugin, Lifecycle::Disable, &error);
             return Err(error);
@@ -276,7 +312,8 @@ impl PluginManager {
 
     /// 释放一个插件；启用态会先执行 \`on_disable\`，随后总会尝试 \`on_unload\`。
     pub fn unload(&mut self, plugin_id: &str) -> Result<(), AppPluginError> {
-        let plugin = self.remove_plugin(plugin_id)?;
+        let mut plugin = self.remove_plugin(plugin_id)?;
+        plugin.events = None;
         let mut first_error = None;
 
         if plugin.info.state == PluginState::Enabled

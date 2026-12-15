@@ -3,8 +3,7 @@
 //! 本模块只负责 API v2 插件的清单校验、Lua 脚本执行、生命周期与私有存储。
 //! 它不依赖 Tauri、前端事件或全局宿主服务。
 //!
-//! 除测试专用的序列化存储构造器外，生产能力统一经宿主 dispatcher 调用。私有存储在
-//! SQLite dispatcher adapter 完成前不会暴露直连文件 API，避免绕过会话授权和审计。
+//! 私有存储和服务器事件授权经宿主 dispatcher 调用。
 
 mod engine;
 pub mod error;
@@ -18,3 +17,10 @@ pub use manager::{
     AsyncPluginManager, PluginInfo, PluginManager, PluginManagerConfig, PluginState,
 };
 pub use manifest::{PLUGIN_API_VERSION, PluginCapability, PluginManifest};
+
+/// 宿主观察到的服务器进程状态变化，不携带路径或控制台内容。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServerLifecycleEvent {
+    pub instance_id: String,
+    pub running: bool,
+}

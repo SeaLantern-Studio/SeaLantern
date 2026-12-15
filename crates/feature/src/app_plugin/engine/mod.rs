@@ -4,6 +4,9 @@
 
 mod sdk;
 mod storage;
+mod worker;
+
+pub(super) use worker::EventWorker;
 
 use std::{
     fs,
@@ -17,8 +20,6 @@ use sealantern_core::app_plugin::{CapabilityDispatcher, TrustSource};
 use crate::app_plugin::{AppPluginError, PluginManifest};
 use crate::observability;
 
-use self::storage::PluginStorage;
-
 const EXECUTION_HOOK_INTERVAL: u32 = 1_000;
 const MAX_EXECUTION_INSTRUCTIONS: u64 = 1_000_000;
 const MAX_LUA_MEMORY_BYTES: usize = 8 * 1024 * 1024;
@@ -30,7 +31,8 @@ pub struct PluginEngine {
     plugin_dir: PathBuf,
     main: String,
     execution_budget: Arc<Mutex<Option<u64>>>,
-    direct_storage_enabled: bool,
+    callbacks: sdk::Events,
+    execution: Mutex<()>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -53,32 +55,11 @@ impl Lifecycle {
 }
 
 impl PluginEngine {
-    #[cfg(test)]
-    pub(crate) fn new(
-        manifest: &PluginManifest,
-        plugin_dir: &Path,
-        data_dir: &Path,
-    ) -> Result<Self, AppPluginError> {
-        Self::new_inner(manifest, plugin_dir, data_dir, None, TrustSource::UntrustedLocal, true)
-    }
-
     pub(crate) fn new_with_dispatcher(
         manifest: &PluginManifest,
         plugin_dir: &Path,
-        data_dir: &Path,
         dispatcher: Option<Arc<dyn CapabilityDispatcher>>,
         trust_source: TrustSource,
-    ) -> Result<Self, AppPluginError> {
-        Self::new_inner(manifest, plugin_dir, data_dir, dispatcher, trust_source, false)
-    }
-
-    fn new_inner(
-        manifest: &PluginManifest,
-        plugin_dir: &Path,
-        data_dir: &Path,
-        dispatcher: Option<Arc<dyn CapabilityDispatcher>>,
-        trust_source: TrustSource,
-        direct_storage_enabled: bool,
     ) -> Result<Self, AppPluginError> {
         // Hook 只作用于当前 Lua 线程，因此首版不暴露 coroutine 以避免绕过执行预算。
         let lua = Lua::new_with(
@@ -106,15 +87,20 @@ impl PluginEngine {
                 Ok(VmState::Continue)
             },
         );
+        let sl = lua.create_table().map_err(engine_error)?;
+        let callbacks =
+            sdk::install(&lua, &sl, manifest, dispatcher, trust_source).map_err(engine_error)?;
         let engine = Self {
             lua,
             plugin_id: manifest.id.clone(),
             plugin_dir: plugin_dir.to_path_buf(),
             main: manifest.main.clone(),
             execution_budget,
-            direct_storage_enabled,
+            callbacks,
+            execution: Mutex::new(()),
         };
-        engine.install_sl(manifest, data_dir, dispatcher, trust_source)?;
+        engine.install_log(&sl, manifest)?;
+        engine.lua.globals().set("sl", sl).map_err(engine_error)?;
         Ok(engine)
     }
 
@@ -136,7 +122,19 @@ impl PluginEngine {
         })
     }
 
+    pub(super) fn enable(&self, events: bool) -> Result<(), AppPluginError> {
+        self.callbacks.activate(events);
+        self.call_lifecycle(Lifecycle::Enable)
+    }
+
     pub(crate) fn call_lifecycle(&self, lifecycle: Lifecycle) -> Result<(), AppPluginError> {
+        let _execution = self
+            .execution
+            .lock()
+            .map_err(|_| AppPluginError::Engine("plugin execution lock poisoned".into()))?;
+        if lifecycle == Lifecycle::Disable {
+            self.callbacks.clear().map_err(engine_error)?;
+        }
         let name = lifecycle.as_str();
         self.run_with_execution_budget(name, || match self.lua.globals().get::<Value>(name)? {
             Value::Nil => Ok(()),
@@ -146,92 +144,6 @@ impl PluginEngine {
                 value.type_name()
             ))),
         })
-    }
-
-    fn install_sl(
-        &self,
-        manifest: &PluginManifest,
-        data_dir: &Path,
-        dispatcher: Option<Arc<dyn CapabilityDispatcher>>,
-        trust_source: TrustSource,
-    ) -> Result<(), AppPluginError> {
-        let sl = self.lua.create_table().map_err(engine_error)?;
-        self.install_storage(&sl, manifest, data_dir)?;
-        self.install_log(&sl, manifest)?;
-        sdk::install(&self.lua, &sl, manifest, dispatcher, trust_source).map_err(engine_error)?;
-        self.lua.globals().set("sl", sl).map_err(engine_error)
-    }
-
-    fn install_storage(
-        &self,
-        sl: &Table,
-        manifest: &PluginManifest,
-        data_dir: &Path,
-    ) -> Result<(), AppPluginError> {
-        let table = self.lua.create_table().map_err(engine_error)?;
-        let read_permitted = self.direct_storage_enabled
-            && manifest
-                .capabilities
-                .iter()
-                .any(|capability| capability.id == "plugin.storage.read");
-        let write_permitted = self.direct_storage_enabled
-            && manifest
-                .capabilities
-                .iter()
-                .any(|capability| capability.id == "plugin.storage.write");
-        let storage = PluginStorage::new(&self.plugin_id, data_dir);
-
-        let context = storage.clone();
-        table
-            .set(
-                "get",
-                self.lua
-                    .create_function(move |lua, key: String| {
-                        require_permission(read_permitted, "storage read")?;
-                        context.get(lua, key)
-                    })
-                    .map_err(engine_error)?,
-            )
-            .map_err(engine_error)?;
-
-        let context = storage.clone();
-        table
-            .set(
-                "keys",
-                self.lua
-                    .create_function(move |lua, ()| {
-                        require_permission(read_permitted, "storage read")?;
-                        context.keys(lua)
-                    })
-                    .map_err(engine_error)?,
-            )
-            .map_err(engine_error)?;
-
-        let context = storage.clone();
-        table
-            .set(
-                "set",
-                self.lua
-                    .create_function(move |_, (key, value): (String, Value)| {
-                        require_permission(write_permitted, "storage write")?;
-                        context.set(key, value)
-                    })
-                    .map_err(engine_error)?,
-            )
-            .map_err(engine_error)?;
-
-        table
-            .set(
-                "remove",
-                self.lua
-                    .create_function(move |_, key: String| {
-                        require_permission(write_permitted, "storage write")?;
-                        storage.remove(key)
-                    })
-                    .map_err(engine_error)?,
-            )
-            .map_err(engine_error)?;
-        sl.set("storage", table).map_err(engine_error)
     }
 
     fn install_log(&self, sl: &Table, manifest: &PluginManifest) -> Result<(), AppPluginError> {
@@ -351,8 +263,6 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     use super::*;
-    use sealantern_core::app_plugin::{CapabilityDispatchError, CapabilityInvocation};
-    use serde_json::Value as JsonValue;
 
     fn test_dir(label: &str) -> PathBuf {
         let nonce = SystemTime::now()
@@ -378,8 +288,13 @@ mod tests {
     fn sandbox_excludes_os_io_and_coroutines() {
         let root = test_dir("sandbox");
         fs::create_dir_all(&root).expect("plugin directory should be created");
-        let engine = PluginEngine::new(&manifest(vec![]), &root, &root.join("data"))
-            .expect("engine should initialize");
+        let engine = PluginEngine::new_with_dispatcher(
+            &manifest(vec![]),
+            &root,
+            None,
+            TrustSource::UntrustedLocal,
+        )
+        .expect("engine should initialize");
 
         let os: Value = engine
             .lua
@@ -404,95 +319,18 @@ mod tests {
     }
 
     #[test]
-    fn storage_round_trips_lua_arrays() {
-        let root = test_dir("storage");
-        fs::create_dir_all(&root).expect("plugin directory should be created");
-        let engine = PluginEngine::new(
-            &manifest(vec![
-                crate::app_plugin::PluginCapability::new("plugin.storage.read"),
-                crate::app_plugin::PluginCapability::new("plugin.storage.write"),
-            ]),
-            &root,
-            &root.join("data"),
-        )
-        .expect("engine should initialize");
-
-        engine
-            .lua
-            .load(
-                r#"
-                    sl.storage.set("items", { "first", "second" })
-                    local items = sl.storage.get("items")
-                    assert(items[1] == "first")
-                    assert(items[2] == "second")
-                "#,
-            )
-            .exec()
-            .expect("storage array should round-trip");
-
-        let _ = fs::remove_dir_all(root);
-    }
-
-    #[test]
-    fn storage_requires_declared_permission() {
-        let root = test_dir("permission");
-        fs::create_dir_all(&root).expect("plugin directory should be created");
-        let engine = PluginEngine::new(&manifest(vec![]), &root, &root.join("data"))
-            .expect("engine should initialize");
-
-        let allowed: bool = engine
-            .lua
-            .load("return pcall(function() sl.storage.keys() end)")
-            .eval()
-            .expect("Lua should evaluate");
-        assert!(!allowed);
-
-        let _ = fs::remove_dir_all(root);
-    }
-
-    #[tokio::test]
-    async fn production_engine_does_not_expose_direct_storage() {
-        struct Dispatcher;
-
-        #[async_trait::async_trait]
-        impl CapabilityDispatcher for Dispatcher {
-            async fn invoke(
-                &self,
-                _: CapabilityInvocation,
-            ) -> Result<JsonValue, CapabilityDispatchError> {
-                Err(CapabilityDispatchError::Unavailable("not used"))
-            }
-        }
-
-        let root = test_dir("managed-storage");
-        fs::create_dir_all(&root).expect("plugin directory should be created");
-        let engine = PluginEngine::new_with_dispatcher(
-            &manifest(vec![crate::app_plugin::PluginCapability::new("plugin.storage.read")]),
-            &root,
-            &root.join("data"),
-            Some(Arc::new(Dispatcher)),
-            TrustSource::UntrustedLocal,
-        )
-        .expect("engine should initialize");
-
-        let allowed: bool = engine
-            .lua
-            .load("return pcall(function() sl.storage.get('key') end)")
-            .eval()
-            .expect("Lua should evaluate");
-        assert!(!allowed);
-
-        let _ = fs::remove_dir_all(root);
-    }
-
-    #[test]
     fn lifecycle_uses_top_level_snake_case_callbacks() {
         let root = test_dir("lifecycle");
         fs::create_dir_all(&root).expect("plugin directory should be created");
         fs::write(root.join("main.lua"), "function on_load() lifecycle_loaded = true end")
             .expect("entry script should be written");
-        let engine = PluginEngine::new(&manifest(vec![]), &root, &root.join("data"))
-            .expect("engine should initialize");
+        let engine = PluginEngine::new_with_dispatcher(
+            &manifest(vec![]),
+            &root,
+            None,
+            TrustSource::UntrustedLocal,
+        )
+        .expect("engine should initialize");
 
         engine.load().expect("entry script should load");
         engine
@@ -514,8 +352,13 @@ mod tests {
         fs::create_dir_all(&root).expect("plugin directory should be created");
         fs::write(root.join("main.lua"), "while true do end")
             .expect("entry script should be written");
-        let engine = PluginEngine::new(&manifest(vec![]), &root, &root.join("data"))
-            .expect("engine should initialize");
+        let engine = PluginEngine::new_with_dispatcher(
+            &manifest(vec![]),
+            &root,
+            None,
+            TrustSource::UntrustedLocal,
+        )
+        .expect("engine should initialize");
 
         assert!(matches!(
             engine.load(),
@@ -529,8 +372,13 @@ mod tests {
     fn memory_limit_rejects_oversized_lua_allocations() {
         let root = test_dir("memory-limit");
         fs::create_dir_all(&root).expect("plugin directory should be created");
-        let engine = PluginEngine::new(&manifest(vec![]), &root, &root.join("data"))
-            .expect("engine should initialize");
+        let engine = PluginEngine::new_with_dispatcher(
+            &manifest(vec![]),
+            &root,
+            None,
+            TrustSource::UntrustedLocal,
+        )
+        .expect("engine should initialize");
         let script = format!(
             "return pcall(function() return string.rep('x', {}) end)",
             MAX_LUA_MEMORY_BYTES * 2
@@ -542,27 +390,6 @@ mod tests {
             .eval()
             .expect("Lua should evaluate");
         assert!(!allocated);
-
-        let _ = fs::remove_dir_all(root);
-    }
-
-    #[test]
-    fn storage_rejects_values_larger_than_its_quota() {
-        let root = test_dir("storage-quota");
-        fs::create_dir_all(&root).expect("plugin directory should be created");
-        let engine = PluginEngine::new(
-            &manifest(vec![crate::app_plugin::PluginCapability::new("plugin.storage.write")]),
-            &root,
-            &root.join("data"),
-        )
-        .expect("engine should initialize");
-
-        let allowed: bool = engine
-            .lua
-            .load("return pcall(function() sl.storage.set('large', string.rep('x', 262145)) end)")
-            .eval()
-            .expect("Lua should evaluate");
-        assert!(!allowed);
 
         let _ = fs::remove_dir_all(root);
     }

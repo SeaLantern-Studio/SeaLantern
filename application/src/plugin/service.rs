@@ -8,7 +8,7 @@ use super::{
 use async_trait::async_trait;
 use sealantern_core::app_plugin::{CapabilityDispatchError, CapabilityInvocation};
 use sealantern_feature::app_plugin::{
-    AsyncPluginManager, PluginInfo, PluginLoader, PluginManagerConfig,
+    AsyncPluginManager, PluginInfo, PluginLoader, PluginManagerConfig, ServerLifecycleEvent,
 };
 
 /// 应用插件生命周期的宿主入口。
@@ -74,6 +74,7 @@ impl From<CapabilityDispatchError> for PluginServiceError {
 pub struct CorePluginService {
     runtime: AsyncPluginManager,
     policy: Arc<PluginPolicyStore>,
+    events: Option<tokio::sync::broadcast::Receiver<ServerLifecycleEvent>>,
 }
 
 impl CorePluginService {
@@ -107,7 +108,16 @@ impl CorePluginService {
                 PluginManagerConfig::new(plugins_dir, data_dir).with_dispatcher(dispatcher),
             ),
             policy,
+            events: None,
         })
+    }
+
+    pub(crate) fn with_server_events(
+        mut self,
+        events: tokio::sync::broadcast::Receiver<ServerLifecycleEvent>,
+    ) -> Self {
+        self.events = Some(events);
+        self
     }
 
     pub fn policy(&self) -> &Arc<PluginPolicyStore> {
@@ -137,7 +147,15 @@ impl PluginService for CorePluginService {
 
     async fn enable(&self, plugin_id: &str) -> Result<(), PluginServiceError> {
         self.policy.set_enabled(plugin_id, true).await?;
-        if let Err(error) = self.runtime.enable(plugin_id).await {
+        let result = match &self.events {
+            Some(events) => {
+                self.runtime
+                    .enable_with_events(plugin_id, events.resubscribe())
+                    .await
+            }
+            None => self.runtime.enable(plugin_id).await,
+        };
+        if let Err(error) = result {
             if let Err(rollback_error) = self.policy.set_enabled(plugin_id, false).await {
                 tracing::error!(
                     target: "sealantern.application.plugin",
@@ -359,3 +377,6 @@ mod tests {
         ));
     }
 }
+
+#[cfg(test)]
+mod event_tests;
