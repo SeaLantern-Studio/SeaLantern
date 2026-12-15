@@ -1030,6 +1030,17 @@
       "grant": "Grant persistently",
       "revoke": "Revoke grant",
       "storage": "Private storage requires local trust and the corresponding read or write grants.",
+      "server": "Authorized server",
+      "pick": "Select a server",
+      "empty": "No available servers. Add a server and refresh.",
+      "missing": "The previous server is unavailable. Change or revoke its grant.",
+      "bind": "Grant selected server",
+      "switch": "Change server",
+      "clear": "Revoke server access",
+      "change_notice": "Changing or revoking access disables the plugin. Enable it again after switching.",
+      "binding_notice": "These grants apply to one server. Switching replaces the previous grants.",
+      "status": "Read status",
+      "subscribe": "Receive start and stop events",
       "action_failed": "Plugin action failed. Check permissions and plugin logs."
     },
     "plugins": {

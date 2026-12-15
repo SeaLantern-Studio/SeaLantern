@@ -3,8 +3,8 @@
 use std::path::PathBuf;
 
 use sealantern_application::plugin::{
-    AuditEntry, CorePluginService, PluginService, PluginServiceError, PluginUiPermissions,
-    SessionApproval, SessionGrant,
+    AuditEntry, CorePluginService, PluginServer, PluginService, PluginServiceError,
+    PluginUiPermissions, SessionApproval, SessionGrant,
 };
 use sealantern_application::services::AppServices;
 use sealantern_core::app_plugin::{CapabilityInvocation, ScopeBinding, TrustSource};
@@ -140,6 +140,30 @@ pub async fn plugin_v2_ui_permissions(
 }
 
 #[tauri::command(rename_all = "snake_case")]
+pub async fn plugin_v2_servers(
+    services: State<'_, AppServices>,
+) -> Result<Vec<PluginServer>, String> {
+    plugin_service(&services)
+        .await?
+        .servers()
+        .await
+        .map_err(map_error)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn plugin_v2_bind_server(
+    services: State<'_, AppServices>,
+    plugin_id: String,
+    server_id: Option<String>,
+) -> Result<(), String> {
+    plugin_service(&services)
+        .await?
+        .bind_server(&plugin_id, server_id.as_deref())
+        .await
+        .map_err(map_error)
+}
+
+#[tauri::command(rename_all = "snake_case")]
 pub async fn plugin_v2_grant_persistent(
     services: State<'_, AppServices>,
     plugin_id: String,
@@ -148,10 +172,9 @@ pub async fn plugin_v2_grant_persistent(
 ) -> Result<(), String> {
     plugin_service(&services)
         .await?
-        .policy()
-        .grant_persistent(&plugin_id, &capability_id, scope.as_ref())
+        .set_persistent_grant(&plugin_id, &capability_id, scope.as_ref(), true)
         .await
-        .map_err(|error| error.to_string())
+        .map_err(map_error)
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -163,10 +186,9 @@ pub async fn plugin_v2_revoke_persistent(
 ) -> Result<(), String> {
     plugin_service(&services)
         .await?
-        .policy()
-        .revoke_persistent(&plugin_id, &capability_id, scope.as_ref())
+        .set_persistent_grant(&plugin_id, &capability_id, scope.as_ref(), false)
         .await
-        .map_err(|error| error.to_string())
+        .map_err(map_error)
 }
 
 #[tauri::command(rename_all = "snake_case")]

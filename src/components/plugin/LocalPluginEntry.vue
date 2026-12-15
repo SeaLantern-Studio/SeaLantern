@@ -1,28 +1,57 @@
 <script setup lang="ts">
 import { computed } from "vue";
-import { pluginV2, type LocalPlugin, type Capability, type Permissions } from "@api/pluginV2";
+import {
+  pluginV2,
+  type LocalPlugin,
+  type Capability,
+  type Permissions,
+  type PluginServer,
+} from "@api/pluginV2";
+import ServerBinding from "./ServerBinding.vue";
 import { i18n } from "@language";
 
-const props = defineProps<{ plugin: LocalPlugin; permissions: Permissions; busy: boolean }>();
+const props = defineProps<{
+  plugin: LocalPlugin;
+  permissions: Permissions;
+  servers: PluginServer[];
+  busy: boolean;
+}>();
 const emit = defineEmits<{ run: [operation: () => Promise<unknown>] }>();
 const manifest = computed(() => props.plugin.manifest);
 const enabled = computed(() => props.plugin.state === "Enabled");
-const capabilities = computed(() =>
-  manifest.value.capabilities.map((capability) => {
-    const { id, scope } = capability;
-    const storage =
-      (id === "plugin.storage.read" || id === "plugin.storage.write") &&
-      scope?.kind === "plugin_data" &&
-      scope.value === manifest.value.id;
-    const server =
-      (id === "server.lifecycle.subscribe" || id === "server.status.read") &&
-      scope?.kind === "server_instance";
-    const granted = props.permissions.grants.some(
+const dynamic = computed(() =>
+  manifest.value.capabilities.filter((c) => c.scopeKind === "server_instance"),
+);
+const current = computed(
+  () =>
+    props.permissions.grants.find(
       (grant) =>
-        grant.id === id && grant.scope?.kind === scope?.kind && grant.scope?.value === scope?.value,
-    );
-    return { capability, storage, grantable: storage || server, granted };
-  }),
+        grant.scope?.kind === "server_instance" && dynamic.value.some((c) => c.id === grant.id),
+    )?.scope?.value,
+);
+const needsServer = computed(
+  () => dynamic.value.length > 0 && !props.servers.some((s) => s.id === current.value),
+);
+const capabilities = computed(() =>
+  manifest.value.capabilities
+    .filter((c) => !c.scopeKind)
+    .map((capability) => {
+      const { id, scope } = capability;
+      const storage =
+        (id === "plugin.storage.read" || id === "plugin.storage.write") &&
+        scope?.kind === "plugin_data" &&
+        scope.value === manifest.value.id;
+      const server =
+        (id === "server.lifecycle.subscribe" || id === "server.status.read") &&
+        scope?.kind === "server_instance";
+      const granted = props.permissions.grants.some(
+        (grant) =>
+          grant.id === id &&
+          grant.scope?.kind === scope?.kind &&
+          grant.scope?.value === scope?.value,
+      );
+      return { capability, storage, grantable: storage || server, granted };
+    }),
 );
 
 function setGrant(capability: Capability, grant: boolean) {
@@ -41,7 +70,11 @@ function lifecycle(operation: "enable" | "disable" | "unload") {
         <code>{{ manifest.id }}</code>
         <small>{{ plugin.path }}</small>
       </div>
-      <cmz-button size="sm" :disabled="busy" @click="lifecycle(enabled ? 'disable' : 'enable')">
+      <cmz-button
+        size="sm"
+        :disabled="busy || (!enabled && needsServer)"
+        @click="lifecycle(enabled ? 'disable' : 'enable')"
+      >
         {{ i18n.t(enabled ? "plugin_v2.disable" : "plugin_v2.enable") }}
       </cmz-button>
       <cmz-button
@@ -53,6 +86,16 @@ function lifecycle(operation: "enable" | "disable" | "unload") {
         {{ i18n.t("plugin_v2.unload") }}
       </cmz-button>
     </div>
+    <ServerBinding
+      v-if="dynamic.length"
+      :key="current"
+      :servers="servers"
+      :current="current"
+      :capabilities="dynamic"
+      :busy="busy"
+      :enabled="enabled"
+      @bind="(server) => emit('run', () => pluginV2.bindServer(manifest.id, server))"
+    />
     <div v-if="permissions.trusted || capabilities.some((c) => c.storage)" class="row">
       <span>{{ i18n.t("plugin_v2.storage") }}</span>
       <cmz-button

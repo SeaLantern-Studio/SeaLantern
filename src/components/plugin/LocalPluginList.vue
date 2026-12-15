@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed, onMounted, shallowRef } from "vue";
-import { pluginV2, type LocalPlugin, type Permissions } from "@api/pluginV2";
+import { pluginV2, type LocalPlugin, type Permissions, type PluginServer } from "@api/pluginV2";
 import { i18n } from "@language";
 import LocalPluginEntry from "./LocalPluginEntry.vue";
 import PluginSlot from "./PluginSlot.vue";
 
 const entries = shallowRef<{ plugin: LocalPlugin; permissions: Permissions }[]>([]);
+const servers = shallowRef<PluginServer[]>([]);
 const paths = shallowRef<string[]>([]);
 const busy = shallowRef(false);
 const error = shallowRef("");
@@ -33,6 +34,19 @@ async function refresh(operation?: () => Promise<unknown>) {
       })),
     );
     paths.value = discovered;
+    servers.value = [];
+    // Listing failures must not prevent disabling a plugin or revoking its old selection.
+    if (
+      plugins.some(({ manifest }) =>
+        manifest.capabilities.some((c) => c.scopeKind === "server_instance"),
+      )
+    ) {
+      try {
+        servers.value = await pluginV2.servers();
+      } catch (reason) {
+        error.value = String(reason);
+      }
+    }
   } catch (reason) {
     entries.value = [];
     paths.value = [];
@@ -62,6 +76,7 @@ onMounted(() => refresh());
       :key="entry.plugin.manifest.id"
       :plugin="entry.plugin"
       :permissions="entry.permissions"
+      :servers="servers"
       :busy="busy"
       @run="refresh"
     />

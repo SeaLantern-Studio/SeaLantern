@@ -10,22 +10,26 @@ cargo run --locked -p sealantern-application --example plugin_demo
 
 ## 从四个插件开始
 
-| 示例                                              | 观察内容                                         | 可以动手改的地方                                                                                 |
-| ------------------------------------------------- | ------------------------------------------------ | ------------------------------------------------------------------------------------------------ |
-| [hello-world](plugins/hello-world/main.lua)       | 加载、启用、禁用和卸载时分别输出日志             | 改一句问候，重新运行命令即可看到新输出                                                           |
-| [server-status](plugins/server-status/main.lua)   | 同一个插件先被拒绝，授权后读到一次服务器状态快照 | 查看[清单](plugins/server-status/manifest.json)里的实例绑定，成功读取后再输出进程号 `status.pid` |
-| [market-search](plugins/market-search/main.lua)   | 从搜索结果读取分页信息，用 `ipairs` 遍历资源     | 在日志里显示每项资源的下载次数 `item.download_count`                                             |
-| [server-history](plugins/server-history/main.lua) | 在三个面板中显示事件、暂停记录和切换详情         | 在记录中加入事件携带的 `server_id`，重新加载时输出它                                             |
+| 示例                                              | 观察内容                                     | 可以动手改的地方                                     |
+| ------------------------------------------------- | -------------------------------------------- | ---------------------------------------------------- |
+| [hello-world](plugins/hello-world/main.lua)       | 加载、启用、禁用和卸载时分别输出日志         | 改一句问候，重新运行命令即可看到新输出               |
+| [server-status](plugins/server-status/main.lua)   | 读取选定服务器的状态，在首页手动刷新         | 在首页增加一个显示运行时长的指标                     |
+| [market-search](plugins/market-search/main.lua)   | 从搜索结果读取分页信息，用 `ipairs` 遍历资源 | 在日志里显示每项资源的下载次数 `item.download_count` |
+| [server-history](plugins/server-history/main.lua) | 在三个面板中显示事件、暂停记录和切换详情     | 在两台服务器间切换，验证计数和暂停设置各自保留       |
 
 演示程序固定加载这四个目录并检查示例请求。新增目录不会自动运行。修改服务端实例、市场搜索条件或调用次数时，需要同步调整演示程序中的样本和断言。市场示例在真实宿主上会向对应市场发起查询。
 
-## 在桌面端试用启停记录
+## 在桌面端选服
 
-1. 复制整个 [server-history](plugins/server-history) 目录到 SeaLantern 数据目录的 `plugins/` 下。确保 `plugins/server-history/manifest.json` 和 `main.lua` 位于同一层。
-2. 在副本的两个文件里，将全部 `survival` 替换为目标服务器的实例 ID。清单中的能力作用域、三个面板的 `serverId` 和 Lua 事件订阅应指向同一实例。
-3. 打开「插件 → 本地插件 · v2」，刷新后核对目录，点击「加载脚本」。这一步会运行入口和 `on_load`。只加载你已经检查过的插件。
-4. 点击「信任本地插件」，分别授权该实例的 `server.lifecycle.subscribe` 以及插件自己的 `plugin.storage.read` 和 `plugin.storage.write`，然后启用。授权会在相同插件包卸载重载后保留。修改插件文件后重新加载时，需要重新信任和授权。
-5. 在首页查看计数，在该服控制台切换详细视图，在插件列表下方暂停记录。暂停只影响记录，不会停止服务器。撤销订阅权限后，下一次刷新会隐藏三个面板。停用后可以卸载脚本，文件和已保存的数据仍保留。
+两个服务器示例都可以直接复制到不同机器，无需改写清单或 Lua 文件。
+
+1. 将 [server-status](plugins/server-status) 或 [server-history](plugins/server-history) 整个目录放进 SeaLantern 数据目录的 `plugins/` 下。如 `plugins/server-history/manifest.json` 与 `plugins/server-history/main.lua`。
+2. 打开「插件 → 本地插件 · v2」，刷新后核对目录，点击「加载脚本」。这一步会执行入口和 `on_load`，只加载你已检查过的插件。
+3. 从下拉框选择服务器，核对名称、ID 和申请的能力，点击「授权所选服务器」。仅更改下拉框不会授权。
+4. 状态快照只申请读取状态，可直接启用并在首页点击「刷新状态」。启停记录还要点击「信任本地插件」，分别为 `plugin.storage.read` 和 `plugin.storage.write` 授权，再启用。可在首页查看计数，在控制台切换详情，在插件列表下方暂停记录。
+5. 要换服，选择另一个实例，点击「更换授权」后重新启用。更换和撤销都会停用当前插件，原来绑定的面板随刷新消失。撤销服务器授权会保留插件私有存储和独立的读写授权。原服务器被删除后仍可撤销或更换。
+
+相同插件包卸载后再加载会恢复授权，启用仍需手动操作。修改包内文件后重新加载，需要重新授权和设置信任。普通卸载不会删除插件文件和保存的数据。
 
 三个面板的布局在[清单](plugins/server-history/manifest.json)中声明。下面是只保留暂停开关的最小回调示例，使用清单里的 `paused` 和 `set_paused`。这个片段只保留会话内状态，完整示例用私有存储保存设置。
 
@@ -40,24 +44,31 @@ end
 
 部署前可用上面的离线演示验证 Lua 和面板动作。它从 Rust 读取面板快照并模拟点击，不会打开桌面窗口。Web 模式暂未开放本地插件管理或面板。
 
-## 读懂一次调用
+## 声明并使用一个动态实例
+
+[状态插件清单](plugins/server-status/manifest.json)中的服务器能力只声明资源类型。
+
+```json
+{ "id": "server.status.read", "scopeKind": "server_instance" }
+```
 
 ```lua
 function on_enable()
-    for _, id in ipairs(sl.server.declared_ids()) do
-        local snapshot, err = sl.server.status(id)
-        if err then
-            sl.log.warn(id .. " " .. (err.reason or err.message))
-        else
-            sl.log.info(id .. " " .. snapshot.state)
-        end
+    local id = assert(sl.server.selected_id())
+    local snapshot, err = sl.server.status(id)
+    if err then
+        sl.log.warn(id .. " " .. (err.reason or err.message))
+        return
     end
+    sl.log.info(id .. " " .. snapshot.state)
 end
 ```
 
-宿主在执行入口脚本前注入 `sl`。读取状态和搜索市场放在 `on_enable` 里，脚本顶层和 `on_load` 执行时插件尚未启用。两个请求都会同步等待宿主返回。不要在回调中循环轮询。
+`sl.server.selected_id()` 在本次启用期间返回宿主选择的实例 ID。启用前和停用后返回 `nil`。动态模式下所有面板自动绑定该实例，清单中省略 `serverId`。两个动态能力 `server.status.read` 和 `server.lifecycle.subscribe` 可以一起申请，共用一个选择。
 
-`sl.server.declared_ids()` 只列出该插件清单为 `server.status.read` 声明的实例。用户仍需逐个授权。第一次运行时会看到以下两条日志，中间由演示程序授权并重新启用插件。
+固定绑定仍可用。例如 `{"id":"server.status.read","scope":{"kind":"server_instance","value":"survival"}}`。此时 `sl.server.declared_ids()` 列出清单静态声明的状态读取目标，读取仍需逐个授权。一个插件只能使用一种服务器绑定方式。状态查询和市场搜索同步等待宿主返回，避免在回调中循环轮询。
+
+桌面端会阻止尚未选服的动态插件启用。离线演示为测试底层权限检查，先单独向运行时传入实例 ID，故意不写入授权，随后授予读取权限并重新启用。可看到以下日志。
 
 ```text
 [WARN] 无权读取 survival 的状态（persistent_grant_required）
@@ -75,13 +86,16 @@ end
 
 ## 订阅进程变化并保存记录
 
-[server-history 的清单](plugins/server-history/manifest.json)分别申请指定服务器的事件权限、插件自己的读权限和写权限。演示程序在临时策略库中为此示例设置本地信任并授予这三项权限。它依次发送启动和停止事件，切换详细视图并暂停记录。卸载并重载后，程序检查暂停状态已恢复，再取消暂停并发送一次启动事件。日志应显示恢复了两次状态变化，随后计数变成 3。
+[server-history 的清单](plugins/server-history/manifest.json)申请启停订阅和插件自己的读写权限。离线演示通过应用服务选择 `survival`，模拟两次启停，暂停记录并卸载重载。换到 `creative` 后从零计数。切回 `survival` 时仍有两条记录且处于暂停状态。恢复记录并再次启动后计数变成 3。最后撤权，检查面板消失且无法重新启用。
+
+示例用 `history_by_server` 保存以实例 ID 为键的对象。旧版 `history` 未记录所属实例，因此保留原键，不自动导入。私有存储按插件隔离，同一插件的不同服务器共用配额。
 
 以下片段演示只保存最后一次启动的实例。完整示例还会读取历史数据并处理写入失败。
 
 ```lua
 function on_enable()
-    local ok, err = sl.events.on("server.started", "survival", function(event)
+    local id = assert(sl.server.selected_id())
+    local ok, err = sl.events.on("server.started", id, function(event)
         local saved, failure = sl.storage.set("last_server", event.server_id)
         if not saved then
             sl.log.warn(failure.message)
@@ -94,11 +108,13 @@ end
 ```
 
 - `server.started` 表示进程已注册，游戏服务可能仍在初始化。`server.stopped` 表示宿主已观察到进程退出。插件只接收启用期间的新事件。队列积压时旧事件可能丢失，因此示例统计的是收到的事件数。
-- 同一插件对同一实例和事件再次调用 `on` 会替换回调。`sl.events.off("server.started", "survival")` 取消这项订阅。禁用时清空订阅，重新启用时在 `on_enable` 中重新注册。
+- 同一插件对同一实例和事件再次调用 `on` 会替换回调。`sl.events.off("server.started", id)` 取消这项订阅。禁用时清空订阅，重新启用时在 `on_enable` 中重新注册。
 - `sl.storage.get(key)` 在键不存在时返回 `nil, nil`。用第二个返回值区分读取失败和缺失，布尔值 `false` 也能存储。`set` 支持 UTF-8 字符串、有限数值、布尔值、字符串键对象和从 1 开始的连续数组。空表按对象写入。删除用 `remove(key)`，列出排序后的键用 `keys()`。
 - 读写仅限本插件，数据随宿主策略库保存。普通卸载不会清除已保存的键。请勿用它存放密钥。每个插件最多 1024 个键，单键最多 256 字节，单值最多 256 KiB，键与 JSON 值合计最多 1 MiB。
 
 ## 编辑和验证
+
+可在编辑器中将 `manifest.json` 关联到 [JSON Schema](manifest.schema.json)。严格清单不接受额外的 `$schema` 属性，请通过编辑器配置关联。能力目录、资源匹配、字节限制和绑定冲突以宿主校验为准。
 
 用 LuaLS 打开插件目录时，将 [types](types) 的绝对路径加入 `Lua.workspace.library`，将 `Lua.runtime.version` 设为 `Lua 5.4`。[类型声明](types/sealantern.lua)仅供编辑器补全，无需在入口脚本加载。每个插件目录只需自己的 `manifest.json` 和 `main.lua`。
 

@@ -15,7 +15,12 @@ export interface PanelSnapshot {
   actions: string[];
 }
 
+export interface PluginServer {
+  id: string;
+  name: string;
+}
 export interface Capability {
+  scopeKind?: "server_instance";
   id: string;
   scope?: { kind: string; value: string } | null;
 }
@@ -30,6 +35,9 @@ export interface Permissions {
 }
 
 export const pluginV2 = {
+  servers: () => tauriInvoke<PluginServer[]>("plugin_v2_servers"),
+  bindServer: (id: string, serverId: string | null) =>
+    tauriInvoke<void>("plugin_v2_bind_server", { plugin_id: id, server_id: serverId }),
   discover: () => tauriInvoke<string[]>("plugin_v2_discover"),
   list: () => tauriInvoke<LocalPlugin[]>("plugin_v2_plugins"),
   load: (path: string) => tauriInvoke<LocalPlugin>("plugin_v2_load", { plugin_dir: path }),
