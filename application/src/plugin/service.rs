@@ -1,3 +1,7 @@
+mod binding;
+#[cfg(test)]
+mod binding_tests;
+
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -82,7 +86,8 @@ impl From<CapabilityDispatchError> for PluginServiceError {
 /// 将插件运行时和安全策略状态组合为单一宿主服务。
 pub struct CorePluginService {
     runtime: AsyncPluginManager,
-    loading: tokio::sync::Mutex<()>,
+    lifecycle: tokio::sync::Mutex<()>,
+    host: Option<Arc<dyn PluginReadHost>>,
     policy: Arc<PluginPolicyStore>,
     events: Option<tokio::sync::broadcast::Receiver<ServerLifecycleEvent>>,
 }
@@ -108,13 +113,14 @@ impl CorePluginService {
         let market =
             Arc::new(DefaultMarketGateway::new().map_err(PluginServiceError::Initialization)?);
         let dispatcher = CoreCapabilityDispatcher::new(policy.clone(), market);
-        let dispatcher = match read_host {
+        let dispatcher = match read_host.clone() {
             Some(host) => dispatcher.with_read_host(host),
             None => dispatcher,
         };
         let dispatcher = Arc::new(dispatcher);
         Ok(Self {
-            loading: tokio::sync::Mutex::new(()),
+            lifecycle: tokio::sync::Mutex::new(()),
+            host: read_host,
             runtime: AsyncPluginManager::new(
                 PluginManagerConfig::new(plugins_dir, data_dir).with_dispatcher(dispatcher),
             ),
@@ -123,7 +129,8 @@ impl CorePluginService {
         })
     }
 
-    pub(crate) fn with_server_events(
+    /// 接入宿主的实例事件源，每次启用插件时建立独立的订阅。
+    pub fn with_server_events(
         mut self,
         events: tokio::sync::broadcast::Receiver<ServerLifecycleEvent>,
     ) -> Self {
@@ -139,11 +146,7 @@ impl CorePluginService {
         &self,
         plugin_id: &str,
     ) -> Result<PluginUiPermissions, PluginServiceError> {
-        let plugin = self
-            .runtime
-            .plugin(plugin_id)
-            .await?
-            .ok_or(CapabilityDispatchError::InvalidRequest("loaded plugin"))?;
+        let plugin = self.loaded(plugin_id).await?;
         Ok(PluginUiPermissions {
             trusted: self
                 .policy
@@ -169,7 +172,9 @@ impl CorePluginService {
             {
                 continue;
             }
-            let grants = if manifest.ui.iter().any(|panel| panel.server_id.is_some()) {
+            let grants = if manifest.requires_server()
+                || manifest.ui.iter().any(|panel| panel.server_id.is_some())
+            {
                 self.policy.declared_grants(&manifest).await?
             } else {
                 Vec::new()
@@ -214,7 +219,7 @@ impl PluginService for CorePluginService {
 
     async fn load(&self, plugin_dir: &Path) -> Result<PluginInfo, PluginServiceError> {
         // 同 ID 的另一个目录不能覆盖运行中插件的包指纹、授权和启用状态。
-        let _loading = self.loading.lock().await;
+        let _guard = self.lifecycle.lock().await;
         let manifest =
             PluginLoader::load_manifest(plugin_dir).map_err(PluginServiceError::Runtime)?;
         if self.runtime.plugin(&manifest.id).await?.is_some() {
@@ -231,14 +236,23 @@ impl PluginService for CorePluginService {
     }
 
     async fn enable(&self, plugin_id: &str) -> Result<(), PluginServiceError> {
+        let _guard = self.lifecycle.lock().await;
+        let plugin = self.loaded(plugin_id).await?;
+        let server = if plugin.manifest.requires_server() {
+            let id = self.policy.selected_server(&plugin.manifest).await?.ok_or(
+                CapabilityDispatchError::InvalidRequest("select and authorize a server first"),
+            )?;
+            self.validate_server(&id).await?;
+            Some(id)
+        } else {
+            None
+        };
         self.policy.set_enabled(plugin_id, true).await?;
-        let result = match &self.events {
-            Some(events) => {
-                self.runtime
-                    .enable_with_events(plugin_id, events.resubscribe())
-                    .await
-            }
-            None => self.runtime.enable(plugin_id).await,
+        let events = self.events.as_ref().map(|events| events.resubscribe());
+        let result = match (server, events) {
+            (Some(id), events) => self.runtime.enable_for_server(plugin_id, id, events).await,
+            (None, Some(events)) => self.runtime.enable_with_events(plugin_id, events).await,
+            (None, None) => self.runtime.enable(plugin_id).await,
         };
         if let Err(error) = result {
             if let Err(rollback_error) = self.policy.set_enabled(plugin_id, false).await {
@@ -261,12 +275,12 @@ impl PluginService for CorePluginService {
     }
 
     async fn disable(&self, plugin_id: &str) -> Result<(), PluginServiceError> {
-        self.policy.set_enabled(plugin_id, false).await?;
-        self.runtime.disable(plugin_id).await?;
-        Ok(())
+        let _guard = self.lifecycle.lock().await;
+        self.disable_inner(plugin_id).await
     }
 
     async fn unload(&self, plugin_id: &str) -> Result<(), PluginServiceError> {
+        let _guard = self.lifecycle.lock().await;
         self.policy.set_enabled(plugin_id, false).await?;
         self.runtime.unload(plugin_id).await?;
         Ok(())
@@ -285,14 +299,12 @@ impl PluginService for CorePluginService {
         else {
             return Err(CapabilityDispatchError::InvalidRequest("plugin principal").into());
         };
-        let plugin = self
-            .runtime
-            .plugin(plugin_id)
-            .await?
-            .ok_or(CapabilityDispatchError::InvalidRequest("loaded plugin"))?;
-        invocation.declared = plugin
-            .manifest
-            .declares(invocation.capability.as_str(), invocation.scope.as_ref());
+        let plugin = self.loaded(plugin_id).await?;
+        invocation.declared = plugin.manifest.declares_for(
+            invocation.capability.as_str(),
+            invocation.scope.as_ref(),
+            plugin.active_server_id.as_deref(),
+        );
         self.runtime.invoke(invocation).await.map_err(Into::into)
     }
 }

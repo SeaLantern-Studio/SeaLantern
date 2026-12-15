@@ -7,7 +7,7 @@ use sealantern_core::app_plugin::{
     GrantKind, PolicyDecision, PolicyDenialReason, PolicyFacts, ScopeBinding, ScopeKind,
     TrustSource, capability, evaluate,
 };
-use sealantern_feature::app_plugin::{PluginCapability, PluginManifest};
+use sealantern_feature::app_plugin::{PluginCapability, PluginLoader, PluginManifest};
 use sealantern_infra::persistence::{Migration, PersistenceError, SqlValue, SqliteDatabase};
 use tokio::sync::Mutex;
 use uuid::Uuid;
@@ -18,6 +18,13 @@ const MAX_SESSIONS: usize = 1_024;
 const MAX_SESSION_GRANTS: usize = 1_024;
 const MAX_SESSION_APPROVALS: usize = 1_024;
 const MAX_SESSION_TOKENS: usize = 1_024;
+
+const UPSERT_GRANT: &str = "INSERT INTO plugin_policy_grants(plugin_id, capability_id, scope_kind, scope_value, granted_at, revoked_at) \
+    VALUES(?1, ?2, ?3, ?4, ?5, NULL) \
+    ON CONFLICT(plugin_id, capability_id, scope_kind, scope_value) \
+    DO UPDATE SET granted_at=excluded.granted_at, revoked_at=NULL";
+
+type ActiveGrants = HashSet<(String, String, String)>;
 
 /// 插件授权状态服务的错误。
 #[derive(Debug)]
@@ -262,10 +269,7 @@ impl PluginPolicyStore {
         let (kind, value) = scope_columns(scope);
         self.database
             .execute(
-                "INSERT INTO plugin_policy_grants(plugin_id, capability_id, scope_kind, scope_value, granted_at, revoked_at) \
-                 VALUES(?1, ?2, ?3, ?4, ?5, NULL) \
-                 ON CONFLICT(plugin_id, capability_id, scope_kind, scope_value) \
-                 DO UPDATE SET granted_at=excluded.granted_at, revoked_at=NULL",
+                UPSERT_GRANT,
                 params(vec![
                     text(plugin_id),
                     text(capability_id),
@@ -276,6 +280,61 @@ impl PluginPolicyStore {
             )
             .await?;
         Ok(())
+    }
+
+    /// 选服仅修改该插件的服务器授权。撤销与写入必须在同一事务中提交，
+    /// 避免崩溃或并发读取时暴露部分授权或两个实例。
+    pub(super) async fn replace_server_grants(
+        &self,
+        manifest: &PluginManifest,
+        server_id: Option<&str>,
+    ) -> Result<(), PluginPolicyError> {
+        validate_plugin_id(&manifest.id)?;
+        if !manifest.requires_server() || PluginLoader::validate_manifest(manifest).is_err() {
+            return Err(PluginPolicyError::InvalidInput("dynamic server manifest"));
+        }
+        let binding = server_id.map(server_binding).transpose()?;
+        let capabilities: Vec<_> = manifest
+            .capabilities
+            .iter()
+            .filter(|entry| entry.scope_kind == Some(ScopeKind::ServerInstance))
+            .map(|entry| text(&entry.id))
+            .collect();
+        let plugin = text(&manifest.id);
+        let kind = text(scope_kind_name(ScopeKind::ServerInstance));
+        self.database
+            .write("replace plugin server grants", move |tx| {
+                let timestamp = SqlValue::Integer(now());
+                tx.execute(
+                    "UPDATE plugin_policy_grants SET revoked_at=?3 \
+                     WHERE plugin_id=?1 AND scope_kind=?2 AND revoked_at IS NULL",
+                    [&plugin, &kind, &timestamp],
+                )?;
+                if let Some(binding) = binding {
+                    let value = text(&binding.value);
+                    for capability in capabilities {
+                        tx.execute(
+                            UPSERT_GRANT,
+                            [&plugin, &capability, &kind, &value, &timestamp],
+                        )?;
+                    }
+                }
+                Ok(())
+            })
+            .await?;
+        Ok(())
+    }
+
+    /// 只有所有动态声明都绑定至同一个实例时才恢复选择。
+    pub(super) async fn selected_server(
+        &self,
+        manifest: &PluginManifest,
+    ) -> Result<Option<String>, PluginPolicyError> {
+        if !manifest.requires_server() {
+            return Ok(None);
+        }
+        let active = self.active_grants(&manifest.id).await?;
+        Ok(selected_binding(manifest, &active).map(|binding| binding.value))
     }
 
     pub async fn revoke_persistent(
@@ -609,25 +668,38 @@ impl PluginPolicyStore {
             .collect()
     }
 
-    /// 只读授权快照。界面轮询按插件查询一次，避免逐项检查产生审计和限流开销。
-    pub(super) async fn declared_grants(
-        &self,
-        manifest: &PluginManifest,
-    ) -> Result<Vec<PluginCapability>, PluginPolicyError> {
-        let active: HashSet<(String, String, String)> = self
+    async fn active_grants(&self, plugin_id: &str) -> Result<ActiveGrants, PluginPolicyError> {
+        let rows = self
             .database
             .query(
                 "SELECT capability_id, scope_kind, scope_value FROM plugin_policy_grants \
                  WHERE plugin_id=?1 AND revoked_at IS NULL",
-                params(vec![text(&manifest.id)]),
+                [text(plugin_id)],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
-            .await?
-            .into_iter()
-            .collect();
+            .await?;
+        Ok(rows.into_iter().collect())
+    }
+
+    /// 选服与授权展示共用同一次查询，避免切换时将不同快照的授权拼在一起。
+    pub(super) async fn declared_grants(
+        &self,
+        manifest: &PluginManifest,
+    ) -> Result<Vec<PluginCapability>, PluginPolicyError> {
+        let active = self.active_grants(&manifest.id).await?;
+        let selected = selected_binding(manifest, &active);
         Ok(manifest
             .capabilities
             .iter()
+            .filter_map(|entry| match entry.scope_kind {
+                Some(ScopeKind::ServerInstance) => Some(PluginCapability {
+                    id: entry.id.clone(),
+                    scope: Some(selected.clone()?),
+                    scope_kind: None,
+                }),
+                Some(_) => None,
+                None => Some(entry.clone()),
+            })
             .filter(|entry| {
                 let Some(descriptor) = capability(&entry.id) else {
                     return false;
@@ -646,7 +718,6 @@ impl PluginPolicyStore {
                 let (kind, value) = scope_columns(scope);
                 active.contains(&(entry.id.clone(), kind, value))
             })
-            .cloned()
             .collect())
     }
 
@@ -716,6 +787,36 @@ impl PluginPolicyStore {
             !state.grants.is_empty() || !state.approvals.is_empty() || !state.tokens.is_empty()
         });
     }
+}
+
+fn server_binding(server_id: &str) -> Result<ScopeBinding, PluginPolicyError> {
+    if server_id.trim() != server_id {
+        return Err(PluginPolicyError::InvalidInput("server_id"));
+    }
+    ScopeBinding::new(ScopeKind::ServerInstance, server_id)
+        .map_err(|_| PluginPolicyError::InvalidInput("server_id"))
+}
+
+fn selected_binding(manifest: &PluginManifest, active: &ActiveGrants) -> Option<ScopeBinding> {
+    if !manifest.requires_server() || PluginLoader::validate_manifest(manifest).is_err() {
+        return None;
+    }
+    let server_kind = scope_kind_name(ScopeKind::ServerInstance);
+    let mut servers = active
+        .iter()
+        .filter(|(_, kind, _)| kind == server_kind)
+        .map(|(_, _, value)| value);
+    let id = servers.next()?;
+    if servers.any(|other| other != id) {
+        return None;
+    }
+    let binding = server_binding(id).ok()?;
+    let complete = manifest
+        .capabilities
+        .iter()
+        .filter(|entry| entry.scope_kind == Some(ScopeKind::ServerInstance))
+        .all(|entry| active.contains(&(entry.id.clone(), server_kind.to_owned(), id.clone())));
+    complete.then_some(binding)
 }
 
 fn validate_ids(plugin_id: &str, capability_id: &str) -> Result<(), PluginPolicyError> {
@@ -1089,3 +1190,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 }
+
+#[cfg(test)]
+mod server_grants;

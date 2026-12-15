@@ -9,7 +9,8 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use sealantern_application::plugin::{
-    CoreCapabilityDispatcher, MarketGateway, PluginPolicyStore, PluginReadHost,
+    CoreCapabilityDispatcher, CorePluginService, MarketGateway, PluginPolicyStore, PluginReadHost,
+    PluginServer, PluginService,
 };
 use sealantern_contract::server::{ServerSnapshot, ServerState};
 use sealantern_core::app_plugin::{
@@ -56,7 +57,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         if name == "server-status" {
             let scope = ScopeBinding::new(ScopeKind::ServerInstance, "survival")?;
             println!("  未授权，预期读取被拒绝");
-            runtime.enable(&id).await?;
+            runtime.enable_for_server(&id, "survival", None).await?;
             let audit = policy.audit_entries(1).await?;
             assert_eq!(audit[0].plugin_id, id);
             assert_eq!(audit[0].capability_id, "server.status.read");
@@ -72,61 +73,84 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 .grant_persistent(&id, "server.status.read", Some(&scope))
                 .await?;
             policy.set_enabled(&id, true).await?;
-        }
-        runtime.enable(&id).await?;
-        if name == "server-status" {
+            runtime.enable_for_server(&id, "survival", None).await?;
             assert_eq!(policy.audit_entries(1).await?[0].outcome, "allow");
             assert_eq!(host.reads.load(Ordering::Relaxed), 1);
+            let status = runtime.ui_panels().await?.remove(0);
+            assert_eq!(status.panel.server_id.as_deref(), Some("survival"));
+            assert_eq!(status.state["state"], "运行中");
+            runtime.ui_action(action(&status, "refresh", None)).await?;
+            assert_eq!(host.reads.load(Ordering::Relaxed), 2);
+        } else {
+            runtime.enable(&id).await?;
         }
         policy.set_enabled(&id, false).await?;
         runtime.disable(&id).await?;
         runtime.unload(&id).await?;
     }
     assert_eq!(market.searches.load(Ordering::Relaxed), 1);
-    demo_history(&examples.join("server-history"), &runtime, &policy).await?;
+    demo_history(&examples, temp.path(), host).await?;
     println!("\n四个插件均已卸载，离线验证通过。");
     Ok(())
 }
 
 async fn demo_history(
-    dir: &Path,
-    runtime: &AsyncPluginManager,
-    policy: &PluginPolicyStore,
+    examples: &Path,
+    temp: &Path,
+    host: Arc<FakeReadHost>,
 ) -> Result<(), Box<dyn Error>> {
     let id = "example.server-history";
-    let manifest = PluginLoader::load_manifest(dir)?;
-    assert_eq!(manifest.id, id);
+    let dir = examples.join("server-history");
     let data = ScopeBinding::new(ScopeKind::PluginData, id)?;
-    let server = ScopeBinding::new(ScopeKind::ServerInstance, "survival")?;
     let read = CapabilityId::new("plugin.storage.read")?;
     println!("\n加载 {id}");
-    policy
-        .reconcile_bundle(id, &PluginLoader::bundle_fingerprint(dir)?)
-        .await?;
-    policy.set_trust(id, TrustSource::LocallyTrusted).await?;
-    policy
-        .grant_persistent(id, "server.lifecycle.subscribe", Some(&server))
+    let (tx, rx) = tokio::sync::broadcast::channel(16);
+    let service = CorePluginService::open_with_read_host(
+        examples,
+        temp.join("history-data"),
+        temp.join("history.sqlite"),
+        Some(host),
+    )
+    .await?
+    .with_server_events(rx);
+    service.load(&dir).await?;
+    assert!(service.enable(id).await.is_err());
+    service
+        .policy()
+        .set_trust(id, TrustSource::LocallyTrusted)
         .await?;
     for capability in [read.as_str(), "plugin.storage.write"] {
-        policy.grant_persistent(id, capability, Some(&data)).await?;
+        service
+            .set_persistent_grant(id, capability, Some(&data), true)
+            .await?;
     }
-
-    let (tx, _) = tokio::sync::broadcast::channel(16);
-    for (transitions, count, last, label) in [
-        (&[true, false][..], 2, "server.stopped", "已停止"),
-        (&[true][..], 3, "server.started", "已启动"),
+    for (server_id, transitions, count, last, label) in [
+        ("survival", &[true, false][..], 2, "server.stopped", "已停止"),
+        ("creative", &[true][..], 1, "server.started", "已启动"),
+        ("survival", &[true][..], 3, "server.started", "已启动"),
     ] {
-        let reloaded = count == 3;
-        if reloaded {
-            println!("  重新加载，验证新的 Lua 实例能从私有存储恢复计数");
+        println!("  选择实例 {server_id} 并启用插件");
+        service.bind_server(id, Some(server_id)).await?;
+        assert!(service.ui_panels().await?.is_empty());
+        let permissions = service.ui_permissions(id).await?;
+        let servers: Vec<_> = permissions
+            .grants
+            .iter()
+            .filter_map(|grant| grant.scope.as_ref())
+            .filter(|scope| scope.kind == ScopeKind::ServerInstance)
+            .map(|scope| scope.value.as_str())
+            .collect();
+        assert_eq!(servers, [server_id]);
+        service.enable(id).await?;
+        let panels = service.ui_panels().await?;
+        assert_eq!(panels.len(), 3);
+        for snapshot in &panels {
+            assert_eq!(snapshot.panel.server_id.as_deref(), Some(server_id));
+            assert_eq!(snapshot.state["instance"], server_id);
         }
-        runtime.load(dir).await?;
-        policy.set_enabled(id, true).await?;
-        runtime.enable_with_events(id, tx.subscribe()).await?;
-        let panels = runtime.ui_panels().await?;
         let overview = panel(&panels, "overview");
         let settings = panel(&panels, "preferences");
-        if !reloaded {
+        if count == transitions.len() {
             assert_eq!(overview.state["count"], 0);
             assert_eq!(overview.state["last"], "暂无记录");
             assert_eq!(settings.state["paused"], false);
@@ -136,38 +160,50 @@ async fn demo_history(
             assert_eq!(settings.state["paused"], true);
             assert_eq!(panel(&panels, "activity").state["summary"], "已停止");
             println!("  暂停设置已恢复，继续记录启停事件");
-            runtime
+            service
                 .ui_action(action(settings, "set_paused", Some(false)))
                 .await?;
         }
+        // 另一台服务器的事件不能影响当前面板。
+        let other = if server_id == "survival" {
+            "creative"
+        } else {
+            "survival"
+        };
+        tx.send(ServerLifecycleEvent {
+            instance_id: other.into(),
+            running: false,
+        })?;
         for &running in transitions {
-            tx.send(ServerLifecycleEvent {
-                instance_id: server.value.clone(),
-                running,
-            })?;
+            tx.send(ServerLifecycleEvent { instance_id: server_id.into(), running })?;
         }
 
         // 回调先保存记录，再发布面板状态，需等待两者都完成。
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
-                let history = runtime
+                let histories = service
                     .invoke(CapabilityInvocation {
                         principal: ExecutionPrincipal::Plugin(id.into()),
                         trust_source: TrustSource::LocallyTrusted,
                         capability: read.clone(),
                         scope: Some(data.clone()),
-                        declared: manifest.declares(read.as_str(), Some(&data)),
+                        declared: false,
                         session_id: None,
-                        payload: json!({"op":"get","key":"history"}),
+                        payload: json!({"op":"get","key":"history_by_server"}),
                         approval_token: None,
                         request_id: uuid::Uuid::new_v4().to_string(),
                     })
                     .await?;
-                let panels = runtime.ui_panels().await?;
+                let history = &histories[server_id];
+                let panels = service.ui_panels().await?;
                 let overview = panel(&panels, "overview");
                 if history["count"] == count && overview.state["count"] == count {
                     assert_eq!(history["last"], last);
                     assert_eq!(history["paused"], false);
+                    if server_id == "creative" {
+                        assert_eq!(histories["survival"]["count"], 2);
+                        assert_eq!(histories["survival"]["paused"], true);
+                    }
                     assert_eq!(overview.state["last"], label);
                     assert_eq!(panel(&panels, "preferences").state["paused"], false);
                     return Ok::<_, Box<dyn Error>>(());
@@ -176,26 +212,32 @@ async fn demo_history(
             }
         })
         .await??;
-        if !reloaded {
-            runtime
+        if count == 2 {
+            service
                 .ui_action(action(panel(&panels, "activity"), "toggle_detail", None))
                 .await?;
-            let updated = runtime.ui_panels().await?;
+            let updated = service.ui_panels().await?;
             let summary = panel(&updated, "activity").state["summary"]
                 .as_str()
                 .unwrap();
             assert_eq!(summary, "已停止 · 累计 2 次 · 记录中");
             println!("  切换到详细视图，{summary}");
-            runtime
+            service
                 .ui_action(action(settings, "set_paused", Some(true)))
                 .await?;
-            assert_eq!(panel(&runtime.ui_panels().await?, "preferences").state["paused"], true);
+            assert_eq!(panel(&service.ui_panels().await?, "preferences").state["paused"], true);
         }
-        policy.set_enabled(id, false).await?;
-        runtime.disable(id).await?;
-        runtime.unload(id).await?;
-        assert!(runtime.ui_panels().await?.is_empty());
+        if count == 2 {
+            service.unload(id).await?;
+            service.load(&dir).await?;
+            service.enable(id).await?;
+            assert_eq!(panel(&service.ui_panels().await?, "preferences").state["paused"], true);
+        }
     }
+    service.bind_server(id, None).await?;
+    assert!(service.ui_panels().await?.is_empty());
+    assert!(service.enable(id).await.is_err());
+    service.unload(id).await?;
     Ok(())
 }
 
@@ -276,8 +318,17 @@ impl PluginReadHost for FakeReadHost {
         Err(OFFLINE)
     }
 
-    async fn instances(&self) -> HostResult {
-        Err(OFFLINE)
+    async fn instances(&self) -> Result<Vec<PluginServer>, CapabilityDispatchError> {
+        Ok(vec![
+            PluginServer {
+                id: "survival".into(),
+                name: "生存服".into(),
+            },
+            PluginServer {
+                id: "creative".into(),
+                name: "创造服".into(),
+            },
+        ])
     }
 
     async fn server_lifecycle(&self, _: &str, _: &str) -> HostResult {

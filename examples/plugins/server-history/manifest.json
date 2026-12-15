@@ -6,10 +6,7 @@
   "main": "main.lua",
   "capabilities": [
     { "id": "plugin.log.emit" },
-    {
-      "id": "server.lifecycle.subscribe",
-      "scope": { "kind": "server_instance", "value": "survival" }
-    },
+    { "id": "server.lifecycle.subscribe", "scopeKind": "server_instance" },
     {
       "id": "plugin.storage.read",
       "scope": { "kind": "plugin_data", "value": "example.server-history" }
@@ -22,20 +19,20 @@
   "ui": [
     {
       "id": "overview",
-      "title": "生存服启停记录",
+      "title": "服务器启停记录",
       "slot": "dashboard",
-      "serverId": "survival",
       "items": [
+        { "type": "text", "label": "当前实例", "bind": "instance" },
         { "type": "metric", "label": "累计启停次数", "bind": "count" },
         { "type": "text", "label": "最近一次", "bind": "last" }
       ]
     },
     {
       "id": "preferences",
-      "title": "生存服记录设置",
+      "title": "启停记录设置",
       "slot": "settings",
-      "serverId": "survival",
       "items": [
+        { "type": "text", "label": "当前实例", "bind": "instance" },
         { "type": "toggle", "label": "暂停记录启停事件", "bind": "paused", "action": "set_paused" }
       ]
     },
@@ -43,8 +40,8 @@
       "id": "activity",
       "title": "启停记录",
       "slot": "server",
-      "serverId": "survival",
       "items": [
+        { "type": "text", "label": "当前实例", "bind": "instance" },
         { "type": "text", "label": "最近一次", "bind": "summary" },
         { "type": "button", "label": "切换简略与详细视图", "action": "toggle_detail" }
       ]

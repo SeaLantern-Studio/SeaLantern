@@ -7,7 +7,7 @@ mod storage;
 
 pub use dispatcher::{
     ApplicationPluginReadHost, CoreCapabilityDispatcher, DefaultMarketGateway, MarketGateway,
-    PluginReadHost,
+    PluginReadHost, PluginServer,
 };
 pub use policy::{AuditEntry, PluginPolicyError, PluginPolicyStore, SessionApproval, SessionGrant};
 pub use service::{CorePluginService, PluginService, PluginServiceError, PluginUiPermissions};

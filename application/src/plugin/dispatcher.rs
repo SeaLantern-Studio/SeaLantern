@@ -220,7 +220,16 @@ impl CoreCapabilityDispatcher {
         match capability_id {
             "host.system.facts" => host.system_facts().await,
             "plugin.installed.list" => host.installed_plugins().await,
-            "server.instance.list" => host.instances().await,
+            "server.instance.list" => {
+                let id = server_scope(scope)?;
+                let selected = host
+                    .instances()
+                    .await?
+                    .into_iter()
+                    .filter(|instance| instance.id == id)
+                    .collect::<Vec<_>>();
+                Ok(serde_json::json!(selected))
+            }
             "server.status.read" => {
                 let id = server_scope(scope)?;
                 host.server_status(id).await
@@ -379,12 +388,19 @@ impl CapabilityDispatcher for CoreCapabilityDispatcher {
     }
 }
 
+/// 选服和实例列表只需 ID 和显示名，不序列化实例路径、启动配置等信息。
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct PluginServer {
+    pub id: String,
+    pub name: String,
+}
+
 /// 服务器与宿主只读数据的应用层端口。
 #[async_trait]
 pub trait PluginReadHost: Send + Sync {
     async fn system_facts(&self) -> Result<Value, CapabilityDispatchError>;
     async fn installed_plugins(&self) -> Result<Value, CapabilityDispatchError>;
-    async fn instances(&self) -> Result<Value, CapabilityDispatchError>;
+    async fn instances(&self) -> Result<Vec<PluginServer>, CapabilityDispatchError>;
     async fn server_status(&self, instance_id: &str) -> Result<Value, CapabilityDispatchError>;
     async fn server_lifecycle(
         &self,
@@ -447,14 +463,19 @@ impl PluginReadHost for ApplicationPluginReadHost {
         ))
     }
 
-    async fn instances(&self) -> Result<Value, CapabilityDispatchError> {
+    async fn instances(&self) -> Result<Vec<PluginServer>, CapabilityDispatchError> {
         let instances = self
             .instance
             .list()
             .await
             .map_err(|error| host_error("instance list", error))?;
-        serde_json::to_value(instances)
-            .map_err(|_| CapabilityDispatchError::Failed("host response encoding"))
+        Ok(instances
+            .into_iter()
+            .map(|instance| PluginServer {
+                id: instance.id.as_str().to_owned(),
+                name: instance.name,
+            })
+            .collect())
     }
 
     async fn server_status(&self, instance_id: &str) -> Result<Value, CapabilityDispatchError> {
@@ -666,7 +687,7 @@ fn host_error(operation: &'static str, error: impl std::fmt::Display) -> Capabil
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
@@ -677,7 +698,7 @@ mod tests {
         searches: AtomicUsize,
     }
 
-    struct FakeReadHost;
+    pub(crate) struct FakeReadHost;
 
     #[async_trait]
     impl PluginReadHost for FakeReadHost {
@@ -689,8 +710,11 @@ mod tests {
             Ok(Value::Array(vec![]))
         }
 
-        async fn instances(&self) -> Result<Value, CapabilityDispatchError> {
-            Ok(Value::Array(vec![]))
+        async fn instances(&self) -> Result<Vec<PluginServer>, CapabilityDispatchError> {
+            Ok(vec![
+                PluginServer { id: "a".into(), name: "Alpha".into() },
+                PluginServer { id: "b".into(), name: "Beta".into() },
+            ])
         }
 
         async fn server_status(&self, instance_id: &str) -> Result<Value, CapabilityDispatchError> {

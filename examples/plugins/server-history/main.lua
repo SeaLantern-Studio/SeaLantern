@@ -5,15 +5,24 @@ local function check(ok, err)
 end
 
 function on_enable()
-    local history, err = sl.storage.get("history")
+    local server_id = assert(sl.server.selected_id(), "请先选择要记录的服务器")
+    -- 旧键 history 没有实例标识，原样保留，避免把旧记录归到新选的服务器。
+    local histories, err = sl.storage.get("history_by_server")
     if err then
         error("无法读取启停记录，" .. err.message)
     end
-    if history and history.last then
-        sl.log.info(string.format("已恢复 %d 条记录，上次事件为 %s", history.count, history.last))
+
+    histories = histories or {}
+    local history = histories[server_id] or { count = 0 }
+    if history.last then
+        sl.log.info(string.format("已恢复 %s 的 %d 条记录，上次事件为 %s", server_id, history.count, history.last))
     end
-    history = history or { count = 0 }
     history.paused = history.paused or false
+    -- 只截短超过面板文本上限的显示内容，存储和订阅始终使用完整 ID。
+    local instance = server_id
+    if #instance > 1024 then
+        instance = instance:sub(1, utf8.offset(instance, 251) - 1) .. "…"
+    end
     local detailed = false
     local labels = { ["server.started"] = "已启动", ["server.stopped"] = "已停止" }
 
@@ -25,6 +34,7 @@ function on_enable()
             summary = string.format("%s · 累计 %d 次 · %s", last, history.count, mode)
         end
         check(sl.ui.update({
+            instance = instance,
             count = history.count,
             last = last,
             paused = history.paused,
@@ -33,7 +43,8 @@ function on_enable()
     end
 
     local function save(next_history)
-        check(sl.storage.set("history", next_history))
+        histories[server_id] = next_history
+        check(sl.storage.set("history_by_server", histories))
         history = next_history
         render()
     end
@@ -57,6 +68,6 @@ function on_enable()
     end
 
     for _, name in ipairs({ "server.started", "server.stopped" }) do
-        check(sl.events.on(name, "survival", record))
+        check(sl.events.on(name, server_id, record))
     end
 end

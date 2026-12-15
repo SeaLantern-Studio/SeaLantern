@@ -6,9 +6,18 @@
   "main": "main.lua",
   "capabilities": [
     { "id": "plugin.log.emit" },
+    { "id": "server.status.read", "scopeKind": "server_instance" }
+  ],
+  "ui": [
     {
-      "id": "server.status.read",
-      "scope": { "kind": "server_instance", "value": "survival" }
+      "id": "status",
+      "title": "服务器状态快照",
+      "slot": "dashboard",
+      "items": [
+        { "type": "text", "label": "实例", "bind": "instance" },
+        { "type": "text", "label": "状态", "bind": "state" },
+        { "type": "button", "label": "刷新状态", "action": "refresh" }
+      ]
     }
   ]
 }
