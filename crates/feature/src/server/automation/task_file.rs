@@ -326,7 +326,10 @@ fn parse_value(text: &str) -> Result<serde_yaml::Value, FileProblem> {
 }
 
 fn check_version(value: &serde_yaml::Value) -> Result<(), FileProblem> {
-    match value.get("version").and_then(serde_yaml::Value::as_u64) {
+    let Some(raw) = value.get("version") else {
+        return Err(FileProblem::new(RunMessage::new("file_missing_key").with("key", "version")));
+    };
+    match raw.as_u64() {
         Some(version) if version == u64::from(FORMAT_VERSION) => Ok(()),
         Some(version) if version > u64::from(FORMAT_VERSION) => {
             Err(FileProblem::new(RunMessage::new("file_too_new").with("version", version)))
@@ -334,7 +337,13 @@ fn check_version(value: &serde_yaml::Value) -> Result<(), FileProblem> {
         Some(version) => {
             Err(FileProblem::new(RunMessage::new("file_bad_version").with("version", version)))
         }
-        None => Err(FileProblem::new(RunMessage::new("file_missing_key").with("key", "version"))),
+        // 写了但不是整数（`version: "1"`、`1.0`）：说版本不对，不说没写
+        None => {
+            let text = serde_yaml::to_string(raw).unwrap_or_default();
+            Err(FileProblem::new(
+                RunMessage::new("file_bad_version").with("version", text.trim()),
+            ))
+        }
     }
 }
 

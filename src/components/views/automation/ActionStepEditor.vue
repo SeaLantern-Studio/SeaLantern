@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /** 选中步骤的参数编辑（编辑页右栏）。 */
-import { computed, nextTick, ref } from "vue";
+import { computed, nextTick, ref, toRaw } from "vue";
 import { ArrowDown, ArrowUp, Pencil, Trash2 } from "lucide-vue-next";
 import { i18n } from "@language";
 import type { AutomationAction, BackupContent, ConditionGroup } from "@api/automation";
@@ -14,6 +14,7 @@ import {
   branchesOf,
   emptyConditionGroup,
   flatten,
+  stashedExits,
   type ActionLocation,
   type StepErrors,
   varToken,
@@ -94,8 +95,18 @@ const exitCheckOptions = computed(() => [
  * 关掉时“跑满仍未满足退出条件”分支里的步骤留着（列表里灰显、执行时不会走到），重新打开就恢复。
  */
 function toggleExit(on: boolean) {
-  if (action.value.kind !== "loop") return;
-  action.value.exit = on ? { check: "before_round", condition: emptyConditionGroup() } : null;
+  const current = action.value;
+  if (current.kind !== "loop") return;
+  if (on) {
+    // 关掉又打开：恢复刚才的条件（在这次编辑里记着）
+    current.exit = stashedExits.get(toRaw(current)) ?? {
+      check: "before_round",
+      condition: emptyConditionGroup(),
+    };
+  } else {
+    if (current.exit) stashedExits.set(toRaw(current), current.exit);
+    current.exit = null;
+  }
 }
 
 /** 分支里有步骤时，删除要先在气泡里确认（会连分支里的步骤一起删掉）。 */

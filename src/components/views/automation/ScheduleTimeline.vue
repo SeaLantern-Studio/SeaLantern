@@ -137,7 +137,8 @@ const entries = computed<Entry[]>(() => {
     // 后端按时间段给；取到之后时间又往前走了，已经过去的不再算计划中
     const from = new Date(Math.max(props.from.getTime(), props.now + 1));
     for (const day of segmentsByDay(item.times, from, props.to)) {
-      const key = `${task.id}@planned@${day.first.getTime()}`;
+      // 按日期，不按第一个时间：时间往前走、第一个点过去后，选中和打开的详情不会失效
+      const key = `${task.id}@planned@${dayKey(day.first)}`;
       list.push({
         key,
         at: day.first,
@@ -300,30 +301,32 @@ const groups = computed<DayGroup[]>(() => {
 const rangeDays = computed(() =>
   Math.round((props.to.getTime() - props.from.getTime()) / 86_400_000),
 );
-const collapsedDays = ref(new Set<string>());
+/** 点过的日期（和默认的展开、收起相反）。默认：区间超过 4 天时只展开今天。 */
+const toggledDays = ref(new Set<string>());
 const expandedRows = ref(new Set<string>());
 
 // 只在换了日期范围时重置：区间的起止随「现在」一起刷新（每 30 秒、每次推送），
-// 按日期比较才不会把展开、收起的状态一直重置掉
+// 按日期比较才不会把展开、收起的状态一直重置掉。默认状态按日期算，不按换区间那一刻
+// 已有的数据算（新区间的数据那时还没回来）
 watch(
   () => `${dayKey(props.from)}~${dayKey(props.to)}`,
   () => {
     expandedRows.value = new Set();
-    const today = dayKey(new Date(props.now));
-    collapsedDays.value = new Set(
-      rangeDays.value > 4
-        ? groups.value.map((group) => group.key).filter((key) => key !== today)
-        : [],
-    );
+    toggledDays.value = new Set();
   },
   { immediate: true },
 );
 
+function isCollapsed(key: string): boolean {
+  const collapsedByDefault = rangeDays.value > 4 && key !== dayKey(new Date(props.now));
+  return collapsedByDefault !== toggledDays.value.has(key);
+}
+
 function toggleDay(key: string) {
-  const next = new Set(collapsedDays.value);
+  const next = new Set(toggledDays.value);
   if (next.has(key)) next.delete(key);
   else next.add(key);
-  collapsedDays.value = next;
+  toggledDays.value = next;
 }
 
 function toggleRow(key: string) {
@@ -430,13 +433,13 @@ function rowTip(row: Row): string {
       <button
         type="button"
         class="auto-day-header"
-        :aria-expanded="!collapsedDays.has(group.key)"
+        :aria-expanded="!isCollapsed(group.key)"
         @click="toggleDay(group.key)"
       >
         <ChevronRight
           :size="14"
           class="auto-day-chevron"
-          :class="{ 'is-open': !collapsedDays.has(group.key) }"
+          :class="{ 'is-open': !isCollapsed(group.key) }"
         />
         <span class="auto-day-name">{{ dayName(group.date) }}</span>
         <span class="auto-day-date">{{ dayDate(group.date) }}</span>
@@ -448,7 +451,7 @@ function rowTip(row: Row): string {
         />
       </button>
 
-      <ol v-if="!collapsedDays.has(group.key)" class="auto-rows">
+      <ol v-if="!isCollapsed(group.key)" class="auto-rows">
         <li v-if="group.rows.length === 0 && group.nowIndex === null" class="auto-timeline-empty">
           {{ i18n.t("automation.day_empty") }}
         </li>

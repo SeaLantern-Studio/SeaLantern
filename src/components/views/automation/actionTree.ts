@@ -5,6 +5,7 @@ import type {
   ConditionGroup,
   ConditionItem,
   IssueField,
+  LoopExit,
 } from "@api/automation";
 
 let nextActionId = 0;
@@ -122,6 +123,12 @@ export function locate(
   }
   return null;
 }
+
+/**
+ * 关掉的循环退出条件，按循环步骤记着：再打开时恢复（只在这次编辑里，不保存）。
+ * 放在模块里而不是编辑器组件里：选别的步骤再回来，编辑器会重建。
+ */
+export const stashedExits = new WeakMap<object, LoopExit>();
 
 /** 变量在命令、条件里的写法，例如 {player}。 */
 export const varToken = (name: string) => `{${name}}`;

@@ -76,11 +76,16 @@ function switchMode(next: Mode) {
   mode.value = next;
 }
 
+/** 结果对应的前缀：改了还没测完时不能保存，免得把写错的前缀存上。 */
+const resultPrefix = ref<string | null>(null);
 const canSave = computed(
   () =>
     !saving.value &&
     current.value !== null &&
-    (mode.value === "auto" || (draft.value.trim() !== "" && !result.value?.error)),
+    (mode.value === "auto" ||
+      (draft.value.trim() !== "" &&
+        resultPrefix.value === testedPrefix.value &&
+        !result.value?.error)),
 );
 
 watch(
@@ -133,9 +138,12 @@ async function runTest() {
     // 只用最后一次请求的结果
     if (seq !== requestSeq) return;
     result.value = tested;
+    resultPrefix.value = prefix;
     testedText.value = text;
     paint();
   } catch (error) {
+    // 测不了时不拦着保存：后端保存时还会检查
+    if (seq === requestSeq) resultPrefix.value = prefix;
     console.warn("[automation] log prefix test failed", error);
   }
 }

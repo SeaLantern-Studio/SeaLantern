@@ -28,15 +28,15 @@ use async_trait::async_trait;
 use chrono::{DateTime, FixedOffset, Local, Utc};
 use sealantern_contract::AutomationServiceError;
 use sealantern_contract::automation::{
-    AutomationAction, AutomationChanged, AutomationFileProblem, AutomationLogFormat,
-    AutomationNotice, AutomationPlannedRun, AutomationRun, AutomationRunPage, AutomationTask,
-    AutomationTaskDraft, AutomationTrigger, ConditionGroup, ConditionTextParse, DraftInspection,
-    LogPart, PatternTest, RunError, RunMessage, RunNowOutcome, RunStatus, RunTrigger, RunningState,
-    SkippedTrigger, SkippedTriggerPage, WhenRunning,
+    AutomationAction, AutomationChanged, AutomationEventKind, AutomationFileProblem,
+    AutomationLogFormat, AutomationNotice, AutomationPlannedRun, AutomationRun, AutomationRunPage,
+    AutomationTask, AutomationTaskDraft, AutomationTrigger, ConditionGroup, ConditionTextParse,
+    DraftInspection, LogPart, PatternTest, RunError, RunMessage, RunNowOutcome, RunStatus,
+    RunTrigger, RunningState, SkippedTrigger, SkippedTriggerPage, WhenRunning,
 };
 use sealantern_core::instance::InstanceId;
 use sealantern_feature::config::instance::DocumentStore;
-use sealantern_feature::server::automation::event::is_ready_line;
+use sealantern_feature::server::automation::event::{EventVariables, is_ready_line, ready_seconds};
 use sealantern_feature::server::automation::task_file::renumber_ids;
 use sealantern_feature::server::automation::task_store::{self, Fingerprint, TaskFile};
 use sealantern_feature::server::automation::{
@@ -176,7 +176,9 @@ impl Slot {
             _ => None,
         };
         self.checked_until = now;
-        self.checked_dirty = self.is_scheduled();
+        // 停用、改成事件触发也要写：把记着的时间点清掉，之后（哪怕是软件关着时在文件里）
+        // 重新启用，都从那时算起，停用期间的时间点不算错过
+        self.checked_dirty = true;
         self.pending_missed = MissedTimes::default();
     }
 
@@ -411,6 +413,7 @@ impl<H: AutomationHost> CoreAutomationService<H> {
         let mut vanished = Vec::new();
         let mut appeared = Vec::new();
         let mut recounted = Vec::new();
+        let mut broken = Vec::new();
         {
             let mut runtime = self.runtime.lock().await;
             let runtime = &mut *runtime;
@@ -425,6 +428,8 @@ impl<H: AutomationHost> CoreAutomationService<H> {
                         slot.stop_triggers();
                         return true;
                     }
+                    // 和停用一样：修好后从那时算起，写坏期间的时间点不算错过
+                    broken.push(key.task_id.clone());
                     return false;
                 }
                 // 文件没了（手删、恢复了旧备份）：没在执行就移出内存，记录标成已删除。
@@ -499,6 +504,16 @@ impl<H: AutomationHost> CoreAutomationService<H> {
         }
         if (!vanished.is_empty() || !appeared.is_empty()) && instance_database_exists(dir) {
             self.update_deleted_marks(dir, &vanished, &appeared).await;
+        }
+        if !broken.is_empty()
+            && instance_database_exists(dir)
+            && let Ok(database) = self.database(dir).await
+        {
+            for task_id in &broken {
+                if let Err(error) = store::set_checked_until(&database, task_id, None).await {
+                    tracing::warn!(target: TARGET, task_id, error = %error, "failed to clear the schedule checkpoint");
+                }
+            }
         }
         if !recounted.is_empty()
             && instance_database_exists(dir)
@@ -850,11 +865,17 @@ impl<H: AutomationHost> CoreAutomationService<H> {
                 _ = shutdown.changed() => break,
                 event = logs.recv() => match event {
                     Ok(event) if event.line.source == "server" => {
-                        // 只用来决定什么时候校准日志格式，聊天里伪造了也只是多发一次 list
+                        // 主要用来决定什么时候校准日志格式，聊天里伪造了也只是多发一次 list
+                        let mut found = Vec::new();
                         if is_ready_line(&event.line.line, None) {
+                            let first = !self.ready_seen(&event.instance_id);
                             self.note_ready(&event.instance_id).await;
+                            if first {
+                                found = self.ready_without_format(&event).await;
+                            }
                         }
-                        self.log_matches(&event).await
+                        found.extend(self.log_matches(&event).await);
+                        found
                     }
                     Ok(_) => continue,
                     Err(broadcast::error::RecvError::Lagged(skipped)) => {
@@ -906,6 +927,36 @@ impl<H: AutomationHost> CoreAutomationService<H> {
                     .get_or_insert_with(|| ParsedLine::new(&event.line.line, format.as_deref()));
                 let variables = matcher.match_line(line)?;
                 Some((key.clone(), engine::event_trigger(matcher.event(), variables)))
+            })
+            .collect()
+    }
+
+    /// 认不出日志格式时，启动完成那一行来得比校准早，按格式匹配永远等不到：这次启动后
+    /// 第一次在整行里看到 `Done (…)!` 就算启动完成（启动完成前玩家进不来，伪造不了）。
+    async fn ready_without_format(&self, event: &LogEvent) -> Vec<(TaskKey, RunTrigger)> {
+        if self.current_log_format(&event.instance_id).await.is_some() {
+            return Vec::new();
+        }
+        let variables = EventVariables::from([(
+            "seconds".to_owned(),
+            ready_seconds(&event.line.line).unwrap_or_default(),
+        )]);
+        let runtime = self.runtime.lock().await;
+        runtime
+            .tasks
+            .iter()
+            .filter(|(key, slot)| {
+                key.server_id == event.instance_id && slot.entry.enabled && slot.accepts_triggers()
+            })
+            .filter(|(_, slot)| {
+                slot.matcher
+                    .as_ref()
+                    .is_some_and(|matcher| matcher.event() == AutomationEventKind::ServerReady)
+            })
+            .map(|(key, _)| {
+                let trigger =
+                    engine::event_trigger(AutomationEventKind::ServerReady, variables.clone());
+                (key.clone(), trigger)
             })
             .collect()
     }
@@ -1085,7 +1136,7 @@ impl<H: AutomationHost> CoreAutomationService<H> {
 
     /// 把改过的“检查到的时间点”写进数据库。
     async fn save_checkpoints(&self) {
-        let pending: Vec<(TaskKey, PathBuf, DateTime<Utc>)> = {
+        let pending: Vec<(TaskKey, PathBuf, Option<DateTime<Utc>>)> = {
             let mut runtime = self.runtime.lock().await;
             runtime
                 .tasks
@@ -1093,7 +1144,8 @@ impl<H: AutomationHost> CoreAutomationService<H> {
                 .filter(|(_, slot)| slot.checked_dirty)
                 .map(|(key, slot)| {
                     slot.checked_dirty = false;
-                    (key.clone(), slot.dir.clone(), slot.checked_until)
+                    let at = slot.is_scheduled().then_some(slot.checked_until);
+                    (key.clone(), slot.dir.clone(), at)
                 })
                 .collect()
         };

@@ -7,6 +7,8 @@
 //!   只会执行一次，算单次任务；其他带年份的只是限定年份，照常按规律执行。
 //! - `@every Nm`：每天从 0:00 起每 N 分钟（N 不超过 1440），cron 表达不了的间隔用它。
 //!
+//! 日和星期都限定时也按 crontab：满足其中一个就执行（cron 库是两个都要满足）。
+//!
 //! 数字星期按通用的 crontab 写法（0 和 7 = 周日，1 = 周一 … 6 = 周六）。用的 cron 库沿用
 //! Java Quartz 的写法（1 = 周日），作者说不会改（zslayton/cron #89、#113），所以交给它之前
 //! 换成 SUN…SAT 英文缩写。
@@ -42,7 +44,8 @@ pub const INTERVAL_MAX_MINUTES: u32 = 1440;
 #[derive(Debug, Clone)]
 pub enum Schedule {
     Cron {
-        schedule: Box<CronSchedule>,
+        /// 一般一个；日和星期都限定了时是两个（按日、按星期各一个，取先到的），见 [`Schedule::parse`]。
+        schedules: Vec<CronSchedule>,
         /// 单次任务（见 [`is_fixed_moment`]）：总执行次数锁为 1，时间过了不能启用。
         once: bool,
         /// 秒、分、时都是具体数字：夏令时按固定时刻处理（见模块说明）。
@@ -71,7 +74,7 @@ fn is_fixed_moment(expression: &str) -> bool {
     let fields: Vec<&str> = expression.split_whitespace().collect();
     let number = |field: &str| !field.is_empty() && field.bytes().all(|byte| byte.is_ascii_digit());
     fields.len() == 7
-        && fields[5] == "*"
+        && matches!(fields[5], "*" | "?")
         && fields
             .iter()
             .enumerate()
@@ -109,10 +112,24 @@ impl Schedule {
         let fixed_time = parts[..3]
             .iter()
             .all(|field| field.split(',').all(|value| value.parse::<u32>().is_ok()));
-        let schedule = CronSchedule::from_str(&parts.join(" "))
-            .map_err(|error| InvalidSchedule(error.to_string()))?;
+        let compile = |parts: &[String]| {
+            CronSchedule::from_str(&parts.join(" "))
+                .map_err(|error| InvalidSchedule(error.to_string()))
+        };
+        // crontab 里日和星期都限定了（`0 4 1 * MON`）是「每月 1 号或者每周一」，cron 库却要
+        // 两个都满足（只在恰好是周一的 1 号）。拆成按日、按星期两个，哪个先到用哪个
+        let any = |field: &str| matches!(field, "*" | "?");
+        let schedules = if !any(&parts[3]) && !any(&parts[5]) {
+            let mut by_day = parts.clone();
+            by_day[5] = "*".into();
+            let mut by_weekday = parts.clone();
+            by_weekday[3] = "*".into();
+            vec![compile(&by_day)?, compile(&by_weekday)?]
+        } else {
+            vec![compile(&parts)?]
+        };
         Ok(Self::Cron {
-            schedule: Box::new(schedule),
+            schedules,
             once: is_fixed_moment(trimmed),
             fixed_time,
         })
@@ -140,12 +157,15 @@ impl Schedule {
         after: DateTime<Utc>,
     ) -> Option<DateTime<Utc>> {
         match self {
-            Self::Cron { schedule, fixed_time, .. } => {
-                let naive = schedule
-                    .after(&Utc.from_utc_datetime(&start_naive(zone, after)))
-                    .map(|at| at.naive_utc());
-                earliest_after(zone, after, naive, *fixed_time)
-            }
+            Self::Cron { schedules, fixed_time, .. } => schedules
+                .iter()
+                .filter_map(|schedule| {
+                    let naive = schedule
+                        .after(&Utc.from_utc_datetime(&start_naive(zone, after)))
+                        .map(|at| at.naive_utc());
+                    earliest_after(zone, after, naive, *fixed_time)
+                })
+                .min(),
             Self::Every { minutes } => {
                 let step = Duration::minutes(i64::from(*minutes));
                 let start = start_naive(zone, after);
@@ -445,6 +465,26 @@ mod tests {
         assert_eq!(crontab_weekdays("*/2").unwrap(), "*/2");
         assert_eq!(crontab_weekdays("1-5/2").unwrap(), "MON,WED,FRI");
         assert!(crontab_weekdays("8").is_err());
+    }
+
+    #[test]
+    fn day_and_weekday_together_mean_either_like_crontab() {
+        let zone = shanghai();
+        // 每月 1 号或者每周一的 4 点；2026-12-01 是周二
+        let schedule = Schedule::parse("0 4 1 * 1").unwrap();
+        let first = schedule
+            .next_after_in(&zone, at(&zone, "2026-11-29 12:00:00"))
+            .unwrap();
+        assert_eq!(first, at(&zone, "2026-11-30 04:00:00"), "周一");
+        let second = schedule.next_after_in(&zone, first).unwrap();
+        assert_eq!(second, at(&zone, "2026-12-01 04:00:00"), "1 号");
+        let third = schedule.next_after_in(&zone, second).unwrap();
+        assert_eq!(third, at(&zone, "2026-12-07 04:00:00"), "下一个周一");
+    }
+
+    #[test]
+    fn question_mark_weekday_is_still_a_one_time_run() {
+        assert!(Schedule::parse("0 0 4 1 1 ? 2027").unwrap().is_once());
     }
 
     #[test]

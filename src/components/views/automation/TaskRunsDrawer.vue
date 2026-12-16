@@ -187,20 +187,77 @@ watch(open, async (value) => {
   }
 });
 
-// 任务状态变了（执行进度、队列、又跑完了一次）：执行记录、正在看的那次都跟着更新，
-// 刚跑完的那次从「正在执行」挪到记录里，不会消失
+/**
+ * 取最新一页并到已加载的前面（同一次换成新的）：不整个重载，「加载更多」加载过的
+ * 旧记录和滚动位置都留着。
+ */
+async function refreshFirstPage() {
+  const task = props.task;
+  if (!task) return;
+  const current = ++token;
+  try {
+    const page = await automationApi.taskRuns(task.server_id, task.id, null);
+    if (current !== token) return;
+    const fresh = new Map(page.runs.map((run) => [run.id, run]));
+    const older = runs.value.filter((run) => !fresh.has(run.id));
+    runs.value = [...page.runs, ...older];
+  } catch (error) {
+    if (current === token) failed("runs_load_failed", error);
+  }
+}
+
+async function refreshSkippedFirstPage() {
+  const task = props.task;
+  if (!task || !skippedLoaded) return;
+  const current = ++skippedToken;
+  try {
+    const page = await automationApi.skippedTriggers(task.server_id, task.id, null);
+    if (current !== skippedToken) return;
+    const fresh = new Set(page.items.map((item) => item.id));
+    skipped.value = [...page.items, ...skipped.value.filter((item) => !fresh.has(item.id))];
+  } catch (error) {
+    if (current === skippedToken) failed("runs_load_failed", error);
+  }
+}
+
+// 执行进度、队列变了：只更新「正在执行」和正在看的那次
 watch(
   () => {
-    const task = props.task;
-    const running = task?.running;
-    const progress = running
+    const running = props.task?.running;
+    return running
       ? `${running.run_id}/${running.step}/${running.round?.current ?? 0}/${running.queued}`
       : "";
-    return `${progress}|${task?.last_run?.id ?? ""}|${task?.last_run?.status ?? ""}`;
   },
   () => {
     if (!open.value) return;
-    void Promise.all([load(true), loadActive()]).then(refreshSelected);
+    void loadActive().then(refreshSelected);
+  },
+);
+
+// 又跑完了一次：刚跑完的那次从「正在执行」挪到记录里，不会消失
+watch(
+  () => `${props.task?.last_run?.id ?? ""}|${props.task?.last_run?.status ?? ""}`,
+  () => {
+    if (!open.value) return;
+    void Promise.all([refreshFirstPage(), loadActive()]).then(refreshSelected);
+  },
+);
+
+// 又有没执行的：看过的「未执行」页跟着更新；正开着这一页时算已经看到，卡片上不再计数
+watch(
+  () => props.task?.skipped_unseen,
+  async (unseen) => {
+    if (!open.value) return;
+    await refreshSkippedFirstPage();
+    const task = props.task;
+    if (tab.value === "skipped" && task && (unseen ?? 0) > 0) {
+      try {
+        await automationApi.markSkippedSeen(task.server_id, task.id);
+        emit("changed");
+      } catch (error) {
+        failed("runs_action_failed", error);
+      }
+    }
   },
 );
 

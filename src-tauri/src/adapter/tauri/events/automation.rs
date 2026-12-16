@@ -45,12 +45,15 @@ fn spawn_notice_forwarder(
                     let view = notice_view(&services, notice).await;
                     if deliver_by_system(view.notice.wants_system(), foreground) {
                         show_system_notice(&app, &view);
-                    } else if let Some(view) = app
-                        .state::<automation_notice::PageNotices>()
-                        .offer(view, automation_notice::is_visible(&app))
-                        && let Err(error) = app.emit("automation-notice", &view)
-                    {
-                        tracing::warn!(target: TARGET, error = %error, "failed to emit automation notice");
+                    } else {
+                        let ready = app
+                            .state::<automation_notice::PageNotices>()
+                            .offer(view, automation_notice::is_visible(&app));
+                        for view in ready {
+                            if let Err(error) = app.emit("automation-notice", &view) {
+                                tracing::warn!(target: TARGET, error = %error, "failed to emit automation notice");
+                            }
+                        }
                     }
                 }
                 Err(RecvError::Lagged(skipped)) => {

@@ -534,17 +534,18 @@ pub async fn checked_until(
     Ok(found.flatten().map(from_millis))
 }
 
-/// 记下调度检查到了哪个时间点。
+/// 记下调度检查到了哪个时间点。空表示不用接着算（停用了、不是定时任务）：之后启用时
+/// 从那时算起，停用期间的时间点不算错过。
 pub async fn set_checked_until(
     database: &SqliteDatabase,
     task_id: &str,
-    at: DateTime<Utc>,
+    at: Option<DateTime<Utc>>,
 ) -> Result<(), PersistenceError> {
     database
         .execute(
             "INSERT INTO automation_task_state (task_id, checked_until) VALUES (?1, ?2) \
              ON CONFLICT (task_id) DO UPDATE SET checked_until = excluded.checked_until",
-            [text(task_id), millis(at)],
+            [text(task_id), at.map_or(SqlValue::Null, millis)],
         )
         .await
         .map(|_| ())
@@ -875,11 +876,11 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let database = open_instance_database(directory.path()).await.unwrap();
         assert_eq!(checked_until(&database, "t1").await.unwrap(), None);
-        set_checked_until(&database, "t1", from_millis(1_000))
+        set_checked_until(&database, "t1", Some(from_millis(1_000)))
             .await
             .unwrap();
         increment_run_count(&database, "t1").await.unwrap();
-        set_checked_until(&database, "t1", from_millis(2_000))
+        set_checked_until(&database, "t1", Some(from_millis(2_000)))
             .await
             .unwrap();
         assert_eq!(checked_until(&database, "t1").await.unwrap(), Some(from_millis(2_000)));

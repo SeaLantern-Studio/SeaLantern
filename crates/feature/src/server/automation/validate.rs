@@ -179,7 +179,13 @@ pub fn check_draft(draft: &AutomationTaskDraft, now: DateTime<Utc>) -> Vec<Draft
                 RunMessage::new("schedule_invalid").with("detail", error),
             )),
             Ok(schedule) => {
-                if schedule.once_passed(now) {
+                // 单次执行写了不存在的日期（2 月 31 日）：说永远不会执行，不说时间已过
+                let never_exists = schedule.is_once()
+                    && schedule.next_after(DateTime::<Utc>::UNIX_EPOCH).is_none();
+                if never_exists {
+                    issues
+                        .push(task_issue(IssueField::Schedule, RunMessage::new("schedule_never")));
+                } else if schedule.once_passed(now) {
                     // 只在启用时算问题：停用的照样能保存，改好时间再启用
                     if draft.enabled {
                         issues.push(task_issue(IssueField::Schedule, RunMessage::new(ONCE_PASSED)));
@@ -849,6 +855,14 @@ mod tests {
             vec![command("say hi")],
         );
         assert_eq!(codes(&never), vec!["schedule_never"]);
+        // 单次执行写了不存在的日期：同样是永远不会到，不是时间已过
+        let never_once = draft(
+            AutomationTrigger::Schedule {
+                cron_expression: "0 0 4 31 2 * 2027".into(),
+            },
+            vec![command("say hi")],
+        );
+        assert_eq!(codes(&never_once), vec!["schedule_never"]);
         // 步骤 id 重复
         let duplicated = draft(daily(), vec![command("say a"), command("say b")]);
         assert_eq!(codes(&duplicated), vec!["action_id_duplicate"]);

@@ -319,6 +319,18 @@ pub fn is_ready_line(line: &str, format: Option<&LogFormat>) -> bool {
     }
 }
 
+/// 启动完成那一行里的用时（`Done (1.234s)!` 里的 `1.234`），整行里找；找不到时为空。
+pub fn ready_seconds(line: &str) -> Option<String> {
+    let plain = strip_ansi(line);
+    let rest = &plain[plain.find("Done (")? + "Done (".len()..];
+    let seconds = rest.split(')').next()?.trim_end_matches('s');
+    (!seconds.is_empty()
+        && seconds
+            .chars()
+            .all(|c| c.is_ascii_digit() || c == '.' || c == ','))
+    .then(|| seconds.to_owned())
+}
+
 struct BuiltIn {
     kind: AutomationEventKind,
     pattern: Regex,

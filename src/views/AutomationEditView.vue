@@ -433,12 +433,15 @@ const isOnce = computed(() => form.triggerKind === "schedule" && inspection.valu
 // 单次执行只会执行一次，总执行次数固定为 1；换回周期时恢复原来的设置
 let maxRunsBeforeOnce: number | null = null;
 watch(isOnce, (once, was) => {
+  // 打开任务后第一次查询才知道是单次：这时改总次数不算用户改了内容，不提示未保存
+  const wasClean = !dirty.value;
   if (once) {
     if (form.settings.max_runs !== 1) maxRunsBeforeOnce = form.settings.max_runs;
     form.settings.max_runs = 1;
   } else if (was) {
     form.settings.max_runs = maxRunsBeforeOnce;
   }
+  if (wasClean) takeSnapshot();
 });
 
 const issueText = (issue: DraftIssue) =>
@@ -593,7 +596,10 @@ function leave() {
 const leaveConfirm = ref<((ok: boolean) => void) | null>(null);
 
 onBeforeRouteLeave(() => {
-  if (saved.value || !dirty.value) return true;
+  if (saved.value) return true;
+  // 正在保存时不离开：保存完成后会自己回列表，中途离开的话之后又会被拉回来
+  if (saving.value) return false;
+  if (!dirty.value) return true;
   return new Promise<boolean>((resolve) => {
     leaveConfirm.value = resolve;
   });
@@ -616,7 +622,7 @@ watch(
 <template>
   <div class="auto-edit">
     <div class="auto-edit-toolbar" :class="{ 'is-scrolled': scrolled }">
-      <cmz-button variant="ghost" size="sm" @click="leave">
+      <cmz-button variant="ghost" size="sm" :disabled="saving" @click="leave">
         <ArrowLeft :size="16" />
         {{ i18n.t("automation.back") }}
       </cmz-button>

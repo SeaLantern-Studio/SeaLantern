@@ -44,9 +44,9 @@ const weekdayOrder = [1, 2, 3, 4, 5, 6, 0];
 const dateOpen = ref(false);
 /** 定时按后端的时区算：网页端浏览器在别的时区时按后端的显示（见 scheduleTimeZone）。 */
 const zone = computed(() => scheduleTimeZone(props.timeZone));
-/** 后端那边的今天（单次执行最早能选的日期）。 */
+/** 后端那边的今天（单次执行最早能选的日期）。每次打开日期选择时重算：页面可能开着过了午夜。 */
 const todayKey = computed(() =>
-  zone.value
+  dateOpen.value !== undefined && zone.value
     ? new Intl.DateTimeFormat("en-CA", { timeZone: zone.value }).format(new Date())
     : toDateKey(new Date()),
 );

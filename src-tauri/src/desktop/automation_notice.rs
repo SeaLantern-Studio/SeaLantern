@@ -63,25 +63,29 @@ struct PageNoticesInner {
 }
 
 impl PageNotices {
-    /// 页面能显示（已经在监听、窗口看得见）时原样返回，交给调用方马上发；否则存着。
-    pub fn offer(&self, view: AutomationNoticeView, visible: bool) -> Option<AutomationNoticeView> {
+    /// 页面能显示（已经在监听、窗口看得见）时返回要马上发的：之前存着的（窗口显示出来时
+    /// 没得到焦点就还没发）在前，这一条在后；否则存着，返回空。
+    pub fn offer(&self, view: AutomationNoticeView, visible: bool) -> Vec<AutomationNoticeView> {
         let Ok(mut inner) = self.inner.lock() else {
-            return Some(view);
+            return vec![view];
         };
         if inner.page_ready && visible {
-            return Some(view);
+            let mut ready: Vec<_> = inner
+                .held
+                .drain(..)
+                .filter(|(at, held)| at.elapsed() < HELD_FOR && !same_task(held, &view))
+                .map(|(_, held)| held)
+                .collect();
+            ready.push(view);
+            return ready;
         }
         // 同一个任务只留最新的一条
-        let same = |held: &AutomationNoticeView| {
-            held.notice.server_id() == view.notice.server_id()
-                && held.target.task_id == view.target.task_id
-        };
-        inner.held.retain(|(_, held)| !same(held));
+        inner.held.retain(|(_, held)| !same_task(held, &view));
         inner.held.push_back((Instant::now(), view));
         while inner.held.len() > HELD_MAX {
             inner.held.pop_front();
         }
-        None
+        Vec::new()
     }
 
     /// 取走存着的（去掉太久的）。
@@ -102,6 +106,11 @@ impl PageNotices {
             inner.page_ready = ready;
         }
     }
+}
+
+/// 两条提示是不是同一个任务的。
+fn same_task(a: &AutomationNoticeView, b: &AutomationNoticeView) -> bool {
+    a.notice.server_id() == b.notice.server_id() && a.target.task_id == b.target.task_id
 }
 
 /// 主窗口看得见（显示着、没最小化）。
@@ -210,17 +219,25 @@ mod tests {
     fn notices_wait_for_a_visible_page() {
         let notices = PageNotices::default();
         // 页面还没开始监听：先存着
-        assert!(notices.offer(view("a", "1"), true).is_none());
+        assert!(notices.offer(view("a", "1"), true).is_empty());
         notices.set_page_ready(true);
         // 窗口看不见：也存着；同一个任务只留最新的
-        assert!(notices.offer(view("a", "2"), false).is_none());
+        assert!(notices.offer(view("a", "2"), false).is_empty());
         for task in ["b", "c", "d", "e"] {
-            assert!(notices.offer(view(task, task), false).is_none());
+            assert!(notices.offer(view(task, task), false).is_empty());
         }
         let held: Vec<String> = notices.take().into_iter().map(|view| view.title).collect();
         assert_eq!(held, vec!["b", "c", "d", "e"], "最多 4 条，最早的丢掉");
         // 看得见时直接发
-        assert!(notices.offer(view("a", "3"), true).is_some());
+        assert_eq!(notices.offer(view("a", "3"), true).len(), 1);
         assert!(notices.take().is_empty());
+        // 窗口显示出来但没得到焦点时存着的，下一条来时一起发出去（存着的在前）
+        notices.offer(view("b", "4"), false);
+        let sent: Vec<String> = notices
+            .offer(view("c", "5"), true)
+            .into_iter()
+            .map(|view| view.title)
+            .collect();
+        assert_eq!(sent, vec!["4", "5"]);
     }
 }

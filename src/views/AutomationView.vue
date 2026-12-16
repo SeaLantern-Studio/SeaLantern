@@ -332,7 +332,10 @@ async function loadTasks(silent = false, reorder = !silent) {
     if (seq !== tasksSeq) return;
     tasks.value = list;
     fileProblems.value = problems;
-    cardError.value = null;
+    // 卡片上的失败提示留到下次操作这张卡片（后台推送带来的刷新不清掉，不然一闪就没了）；
+    // 完整重新加载或任务没了才清
+    const failedTask = cardError.value?.taskId;
+    if (!silent || !list.some((task) => task.id === failedTask)) cardError.value = null;
     now.value = Date.now();
     if (reorder) resort();
   } catch (error) {
@@ -421,6 +424,9 @@ watch(serverId, () => {
   runFilters.value = { tasks: [], results: [], triggers: [] };
   detailOpen.value = false;
   historyOpen.value = false;
+  // 删除确认、卡片上的失败提示都是上一台服务器的任务的
+  deleteTarget.value = null;
+  cardError.value = null;
   // 上一台服务器的任务和记录不能留着：新的还没回来或加载失败时，会被当成这台的来操作
   tasks.value = [];
   fileProblems.value = [];
@@ -432,8 +438,12 @@ watch(serverId, () => {
   loadTasks();
 });
 
+/** 同一个任务：复制过的实例里任务 ID 会相同，要连服务器一起比（操作返回时可能已经切到别的服务器）。 */
+const sameTask = (a: AutomationTask, b: AutomationTask) =>
+  a.id === b.id && a.server_id === b.server_id;
+
 function replaceTask(task: AutomationTask) {
-  const index = tasks.value.findIndex((item) => item.id === task.id);
+  const index = tasks.value.findIndex((item) => sameTask(item, task));
   if (index >= 0) tasks.value.splice(index, 1, task);
 }
 
@@ -505,7 +515,7 @@ async function confirmDelete() {
   deleting.value = true;
   try {
     await automationApi.delete(task.server_id, task.id);
-    tasks.value = tasks.value.filter((item) => item.id !== task.id);
+    tasks.value = tasks.value.filter((item) => !sameTask(item, task));
     toast.success(i18n.t("automation.delete_success", { name: task.name }));
     deleteTarget.value = null;
   } catch (error) {

@@ -89,19 +89,25 @@ let timer: ReturnType<typeof setTimeout> | undefined;
 let requestSeq = 0;
 
 /** 读这台服务器最近的输出；没有日志时用示例。 */
+/** 读日志的请求编号：关了又很快打开时，前一次晚回来的结果不覆盖这一次的。 */
+let logsSeq = 0;
+
 async function loadRecentLogs() {
   const serverId = taskServer.value;
+  const seq = ++logsSeq;
   loadingLogs.value = true;
   try {
     const recent = serverId ? await recentServerLines(serverId, RECENT_LOG_LINES) : [];
+    if (seq !== logsSeq) return;
     testText.value = recent.length > 0 ? recent.join("\n") : sampleLog();
     logsUnavailable.value = false;
   } catch (error) {
+    if (seq !== logsSeq) return;
     console.warn("[automation] failed to load recent logs for pattern test", error);
     testText.value = sampleLog();
     logsUnavailable.value = true;
   } finally {
-    loadingLogs.value = false;
+    if (seq === logsSeq) loadingLogs.value = false;
   }
 }
 
@@ -133,19 +139,27 @@ async function reloadLogs() {
 
 async function runTest() {
   const serverId = taskServer.value;
-  if (!serverId || !props.visible) return;
+  if (!props.visible) return;
+  if (!serverId) {
+    testedPattern.value = draft.value;
+    return;
+  }
   const seq = ++requestSeq;
   // 每一行都送去测，结果和编辑器的行一一对应
   const text = testText.value;
   const lines = text.split("\n");
   try {
-    const tested = await automationApi.testPattern(serverId, props.part, draft.value, lines);
+    const pattern = draft.value;
+    const tested = await automationApi.testPattern(serverId, props.part, pattern, lines);
     // 只用最后一次请求的结果
     if (seq !== requestSeq) return;
     result.value = tested;
+    testedPattern.value = pattern;
     testedLines.value = lines;
     paint();
   } catch (error) {
+    // 测不了时不拦着应用：保存时后端还会检查
+    if (seq === requestSeq) testedPattern.value = draft.value;
     console.warn("[automation] pattern test failed", error);
   }
 }
@@ -190,6 +204,9 @@ function reveal(line: number) {
 
 const hasPattern = computed(() => draft.value.trim() !== "");
 const hasError = computed(() => !!result.value?.error);
+/** 结果对应的正则：改了还没测完（0.2 秒内）时不能应用，免得把写错的正则应用上。 */
+const testedPattern = ref<string | null>(null);
+const testPending = computed(() => testedPattern.value !== draft.value);
 
 /** 命名分组按在规则里出现的顺序配色（后端按正则引擎认出的分组给）。 */
 const groupNames = computed(() => result.value?.groups ?? []);
@@ -307,7 +324,7 @@ function apply() {
       <cmz-button variant="outline" @click="emit('close')">
         {{ i18n.t("common.cancel") }}
       </cmz-button>
-      <cmz-button :disabled="hasError" @click="apply">
+      <cmz-button :disabled="hasError || testPending" @click="apply">
         {{ i18n.t("automation.pattern_apply") }}
       </cmz-button>
     </template>

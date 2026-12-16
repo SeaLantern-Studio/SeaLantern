@@ -129,7 +129,7 @@ impl<H: AutomationHost> CoreAutomationService<H> {
             .ok()
             .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
             .map_or(0, |at| at.as_secs() as i64);
-        let mut settings = task_store::read_settings(&instance.directory)
+        let settings = task_store::read_settings(&instance.directory)
             .await
             .ok()?
             .ok()?;
@@ -160,16 +160,20 @@ impl<H: AutomationHost> CoreAutomationService<H> {
             .map(|item| ecosystem_name(&item.value))
             .collect();
         let family = family_for_ecosystems(category, &ecosystems)?;
-        settings.detected_format = Some(DetectedFormat {
+        let detected = DetectedFormat {
             family: family.map_or("none", family_name).to_owned(),
             file,
             size,
             modified,
-        });
-        // 存不下也不要紧，下次再识别
+        };
+        // 识别要一会儿：期间手动填的前缀（或外面对文件的修改）不能被开头读到的旧内容盖掉，
+        // 拿着锁重新读一遍，只改识别结果。存不下也不要紧，下次再识别
         let _sync = self.sync_lock.lock().await;
-        if let Err(error) = task_store::save_settings(&instance.directory, &settings).await {
-            tracing::warn!(target: TARGET, error = %error, "failed to save the detected log format");
+        if let Ok(Ok(mut latest)) = task_store::read_settings(&instance.directory).await {
+            latest.detected_format = Some(detected);
+            if let Err(error) = task_store::save_settings(&instance.directory, &latest).await {
+                tracing::warn!(target: TARGET, error = %error, "failed to save the detected log format");
+            }
         }
         Some(family)
     }
@@ -252,6 +256,13 @@ impl<H: AutomationHost> CoreAutomationService<H> {
     }
 
     /// 看到了启动完成，之后的检查里会按需校准。
+    /// 这次启动后见过启动完成没有。
+    pub(super) fn ready_seen(&self, server_id: &str) -> bool {
+        self.lock_logs()
+            .get(server_id)
+            .is_some_and(|entry| entry.ready_seen)
+    }
+
     pub(super) async fn note_ready(&self, server_id: &str) {
         self.current_log_format(server_id).await;
         if let Some(entry) = self.lock_logs().get_mut(server_id) {

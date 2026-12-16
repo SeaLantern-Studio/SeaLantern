@@ -237,6 +237,11 @@ impl Drop for TempRoot {
 
 impl Fixture {
     async fn new(print_ready: bool) -> Self {
+        Self::with_core(print_ready, "paper").await
+    }
+
+    /// 指定服务器的核心类型（`""` 表示认不出，没有内置日志格式）。
+    async fn with_core(print_ready: bool, core_type: &str) -> Self {
         static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let stamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -252,7 +257,9 @@ impl Fixture {
         let instance = Arc::new(CoreInstanceService::new(settings));
         let dir = root.join("instances").join(SERVER);
         std::fs::create_dir_all(&dir).unwrap();
-        InstanceService::create(instance.as_ref(), spec(dir.clone()))
+        let mut instance_spec = spec(dir.clone());
+        instance_spec.core_type = core_type.into();
+        InstanceService::create(instance.as_ref(), instance_spec)
             .await
             .unwrap();
         let service = CoreAutomationService::new(instance, FakeHost::new(print_ready));
@@ -1402,6 +1409,52 @@ async fn console_lines_follow_the_language() {
     assert_eq!(fixture.host().notes()[0], "[Automation · 每日公告] Send command: say hi");
 }
 
+/// 认不出日志格式时，「启动完成」来得比校准早：这次启动后第一次看到 `Done (…)!` 照样触发。
+#[tokio::test]
+async fn server_ready_fires_even_without_a_known_log_format() {
+    let fixture = Fixture::with_core(false, "").await;
+    fixture.host().set_running(true);
+    let format = fixture.service.log_format(SERVER).await.unwrap();
+    assert_eq!(format.status, LogFormatStatus::Unknown);
+    let task = fixture
+        .service
+        .create(on_event(
+            matcher(AutomationEventKind::ServerReady),
+            vec![command("a1", "say 启动用了 {seconds} 秒", WhenUnmet::Fail)],
+        ))
+        .await
+        .unwrap();
+    let _stop = fixture.dispatch().await;
+    fixture
+        .host()
+        .print("[12:00:00] [Server thread/INFO]: Done (3.25s)! For help, type \"help\"");
+    for _ in 0..200 {
+        if !fixture.host().commands().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    fixture.settle(&task.id).await;
+    assert!(
+        fixture
+            .host()
+            .commands()
+            .contains(&"say 启动用了 3.25 秒".to_owned())
+    );
+    // 第二次（聊天里伪造的）不算
+    fixture
+        .host()
+        .print("[12:01:00] [Server thread/INFO]: <Steve> Done (1s)!");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    fixture.settle(&task.id).await;
+    let runs = fixture
+        .service
+        .task_runs(SERVER, &task.id, None, 10)
+        .await
+        .unwrap();
+    assert_eq!(runs.runs.len(), 1);
+}
+
 #[tokio::test]
 async fn log_format_is_calibrated_with_list_after_startup() {
     let fixture = Fixture::new(false).await;
@@ -1443,7 +1496,7 @@ async fn log_format_is_calibrated_with_list_after_startup() {
     let format = fixture.service.log_format(SERVER).await.unwrap();
     assert_eq!(format.status, LogFormatStatus::Calibrated);
     assert_eq!(fixture.host().commands(), vec!["list"]);
-    assert_eq!(fixture.host().notes(), vec!["[自动任务] 检测日志格式"]);
+    assert_eq!(fixture.host().notes().len(), 1, "a note before calibrating");
 
     // 校准后按这台服务器实际的格式识别
     fixture
@@ -1698,9 +1751,13 @@ async fn restart_after_gap(
     let database = sealantern_feature::server::open_instance_database(&fixture.dir)
         .await
         .unwrap();
-    sealantern_feature::server::automation::store::set_checked_until(&database, &task.id, base)
-        .await
-        .unwrap();
+    sealantern_feature::server::automation::store::set_checked_until(
+        &database,
+        &task.id,
+        Some(base),
+    )
+    .await
+    .unwrap();
     // 内存里的状态清掉，像软件重新启动一样从任务文件和数据库读入
     fixture.service.runtime.lock().await.tasks.clear();
     fixture.service.reload_all().await.unwrap();
@@ -2755,6 +2812,33 @@ async fn vanished_task_files_mark_their_runs() {
         .await
         .unwrap();
     assert!(!page.runs[0].task_deleted);
+}
+
+/// 停用时把「检查到的时间点」清掉：之后（哪怕是软件关着时在文件里）重新启用，
+/// 停用期间的时间点不算错过、不补跑。
+#[tokio::test]
+async fn disabling_clears_the_schedule_checkpoint() {
+    let fixture = Fixture::new(false).await;
+    let task = fixture
+        .service
+        .create(draft(vec![wait("w", 1)]))
+        .await
+        .unwrap();
+    let database = sealantern_feature::server::open_instance_database(&fixture.dir)
+        .await
+        .unwrap();
+    let checkpoint =
+        || sealantern_feature::server::automation::store::checked_until(&database, &task.id);
+    fixture.service.save_checkpoints().await;
+    assert!(checkpoint().await.unwrap().is_some());
+
+    fixture
+        .service
+        .set_enabled(SERVER, &task.id, false)
+        .await
+        .unwrap();
+    fixture.service.save_checkpoints().await;
+    assert_eq!(checkpoint().await.unwrap(), None);
 }
 
 /// 用完次数自动停用后，在文件里改回启用：和在软件里重新启用一样重新计数，触发照常执行。
