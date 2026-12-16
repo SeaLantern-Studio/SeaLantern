@@ -1722,7 +1722,7 @@
     "variables_hint": "Dùng trong lệnh, khi chạy sẽ được thay bằng nội dung thực tế",
     "add_step": "Thêm bước",
     "max_depth_reached": "Đã đạt số cấp lồng tối đa",
-    "listen_early_hint": "Đặt ngay sau bước gửi lệnh: sẽ bắt đầu lắng nghe trước khi lệnh được gửi, không bỏ sót phản hồi tức thì của lệnh.",
+    "listen_early_hint": "Ngay sau lệnh hoặc bước khởi động / dừng / khởi động lại: bắt đầu lắng nghe trước bước đó nên không bỏ lỡ phản hồi hay thay đổi trạng thái ngay lập tức.",
     "branch_match": "Thành công",
     "branch_timeout": "Hết thời gian",
     "branch_true": "Đúng",

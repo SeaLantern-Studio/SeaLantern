@@ -1722,7 +1722,7 @@
     "variables_hint": "Úsalas en los comandos; al ejecutar se sustituyen por su valor real",
     "add_step": "Añadir paso",
     "max_depth_reached": "Se ha alcanzado el anidamiento máximo",
-    "listen_early_hint": "Justo después de enviar un comando: la escucha empieza antes de que se envíe el comando, así que no se pierde su respuesta inmediata.",
+    "listen_early_hint": "Justo después de un comando o de iniciar / detener / reiniciar: la escucha empieza antes de ese paso, así no se pierde su respuesta inmediata ni el cambio de estado.",
     "branch_match": "Éxito",
     "branch_timeout": "Tiempo agotado",
     "branch_true": "Se cumple",

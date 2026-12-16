@@ -56,13 +56,17 @@ function toggleContent(item: BackupContent) {
 const commandBox = ref<HTMLElement>();
 
 /** 在命令输入框的光标处插入变量。 */
+/** 命令框点过没有：没点过时光标位置不可信（WebKitGTK 里是 0），插到末尾。 */
+let caretKnown = false;
+
 async function insertVariable(name: string) {
   if (action.value.kind !== "command") return;
   const textarea = commandBox.value?.querySelector("textarea");
-  const token = `{${name}}`;
+  const token = varToken(name);
   const text = action.value.text;
-  const start = textarea?.selectionStart ?? text.length;
-  const end = textarea?.selectionEnd ?? text.length;
+  const start = caretKnown ? (textarea?.selectionStart ?? text.length) : text.length;
+  const end = caretKnown ? (textarea?.selectionEnd ?? text.length) : text.length;
+  caretKnown = true;
   action.value.text = text.slice(0, start) + token + text.slice(end);
   await nextTick();
   textarea?.focus();
@@ -247,7 +251,7 @@ const loopWithoutWait = computed(
           <span class="auto-field-label">
             {{ i18n.t("automation.field_command") }}<span class="auto-required">*</span>
           </span>
-          <div ref="commandBox" class="auto-field-control">
+          <div ref="commandBox" @focusin="caretKnown = true" class="auto-field-control">
             <cmz-input
               v-model="action.text"
               multiline

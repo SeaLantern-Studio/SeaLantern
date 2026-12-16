@@ -171,6 +171,8 @@ impl AutomationHost for FakeHost {
             std::future::pending::<()>().await;
         }
         self.running.lock().unwrap().insert(server_id.into(), false);
+        // 和真的宿主一样：停下来的状态变化在 stop 返回前就发出了
+        self.change(ServerLifecycleKind::Stopped);
         Ok(())
     }
 
@@ -1328,6 +1330,27 @@ async fn backup_follows_the_running_option() {
         assert_eq!(run.steps[0].message.as_ref().unwrap().code, code);
     }
     assert_eq!(fixture.host().calls(), vec!["backup", "stop", "backup", "start"]);
+}
+
+/// 「停止服务器」后面紧跟着等「服务器已停止」：停止的状态变化在这一步结束前就发出了，
+/// 要提前开始监听才等得到（和发送命令后面的监听一样）。
+#[tokio::test]
+async fn a_listen_right_after_stop_catches_the_stop() {
+    let stopped = AutomationAction::Listen {
+        id: "l".into(),
+        matcher: matcher(AutomationEventKind::ServerStopped),
+        timeout_seconds: 2,
+        on_match: vec![set("ok", "x", "1")],
+        on_timeout: vec![],
+    };
+    let stop = AutomationAction::Stop {
+        id: "s".into(),
+        force_after_seconds: None,
+        when_unmet: WhenUnmet::Fail,
+    };
+    let (_fixture, run) = run_once(vec![stop, stopped]).await;
+    assert_eq!(run.status, RunStatus::Succeeded);
+    assert_eq!(run.steps[1].message.as_ref().unwrap().code, "listen_matched");
 }
 
 #[tokio::test]

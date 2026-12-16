@@ -287,12 +287,21 @@ impl AutomationAction {
         }
     }
 
-    /// 监听紧跟在发送命令后面：在命令发出前就开始监听，不会漏掉命令的即时回应。
-    /// 执行和编辑页的提示共用这一条。
+    /// 监听紧跟在发送命令、启动 / 停止 / 重启服务器后面：在上一步开始前就开始监听，不会漏掉
+    /// 它马上带来的事件（命令的即时回应、「服务器已启动」「已停止」这类状态变化在上一步
+    /// 结束前就发出了）。执行和编辑页的提示共用这一条。
     pub fn listens_early(actions: &[Self], index: usize) -> bool {
         matches!(actions.get(index), Some(Self::Listen { .. }))
             && index > 0
-            && matches!(actions.get(index - 1), Some(Self::Command { .. }))
+            && matches!(
+                actions.get(index - 1),
+                Some(
+                    Self::Command { .. }
+                        | Self::Start { .. }
+                        | Self::Stop { .. }
+                        | Self::Restart { .. }
+                )
+            )
     }
 
     /// 带分支的动作（监听、判断、循环）的两个分支，按编号顺序；其他动作为空。

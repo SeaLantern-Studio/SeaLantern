@@ -1722,7 +1722,7 @@
     "variables_hint": "在指令裡使用，執行時替換成實際內容",
     "add_step": "新增步驟",
     "max_depth_reached": "已達到最大巢狀層數",
-    "listen_early_hint": "緊接在傳送指令後面：會在指令送出前就開始監聽，不會漏掉指令的即時回應。",
+    "listen_early_hint": "緊接在傳送指令、啟動 / 停止 / 重新啟動伺服器後面：會在上一步開始前就開始監聽，不會漏掉它馬上帶來的回應或狀態變化。",
     "branch_match": "成功",
     "branch_timeout": "逾時",
     "branch_true": "成立",

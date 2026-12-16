@@ -1722,7 +1722,7 @@
     "variables_hint": "In Befehlen verwenden; sie werden bei der Ausführung durch die tatsächlichen Werte ersetzt",
     "add_step": "Schritt hinzufügen",
     "max_depth_reached": "Maximale Verschachtelungstiefe erreicht",
-    "listen_early_hint": "Direkt nach „Befehl senden“: Das Abwarten beginnt schon vor dem Senden des Befehls, damit seine sofortige Antwort nicht verpasst wird.",
+    "listen_early_hint": "Direkt nach einem Befehl oder Start / Stopp / Neustart: Das Lauschen beginnt schon vor diesem Schritt, sodass die sofortige Antwort oder Statusänderung nicht verpasst wird.",
     "branch_match": "Eingetreten",
     "branch_timeout": "Zeitüberschreitung",
     "branch_true": "Erfüllt",

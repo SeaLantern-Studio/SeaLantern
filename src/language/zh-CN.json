@@ -1720,7 +1720,7 @@
       "variables_hint": "在命令里使用，执行时替换成实际内容",
       "add_step": "添加步骤",
       "max_depth_reached": "已达到最大嵌套层数",
-      "listen_early_hint": "紧跟在发送命令后面：会在命令发出前就开始监听，不会漏掉命令的即时回应。",
+      "listen_early_hint": "紧跟在发送命令、启动 / 停止 / 重启服务器后面：会在上一步开始前就开始监听，不会漏掉它马上带来的回应或状态变化。",
       "branch_match": "成功",
       "branch_timeout": "超时",
       "branch_true": "成立",

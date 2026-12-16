@@ -1722,7 +1722,7 @@
     "variables_hint": "À utiliser dans les commandes ; remplacées par leur valeur à l'exécution",
     "add_step": "Ajouter une étape",
     "max_depth_reached": "Profondeur d'imbrication maximale atteinte",
-    "listen_early_hint": "Juste après « Envoyer une commande » : l'écoute commence avant l'envoi, la réponse immédiate n'est donc pas manquée.",
+    "listen_early_hint": "Juste après une commande ou un démarrage / arrêt / redémarrage : l'écoute commence avant cette étape, la réponse immédiate ou le changement d'état n'est pas manqué.",
     "branch_match": "Succès",
     "branch_timeout": "Délai dépassé",
     "branch_true": "Vrai",
