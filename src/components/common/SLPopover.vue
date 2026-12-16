@@ -9,10 +9,12 @@ import { nextTick, onUnmounted, ref, watch } from "vue";
 const props = withDefaults(
   defineProps<{
     align?: "start" | "end";
-    offset?: number;
   }>(),
-  { align: "start", offset: 6 },
+  { align: "start" },
 );
+
+/** 面板和触发元素之间的间距。 */
+const OFFSET = 6;
 
 const open = defineModel<boolean>("open", { default: false });
 
@@ -27,9 +29,9 @@ function position() {
   const margin = 8;
   let left = props.align === "end" ? trigger.right - panel.width : trigger.left;
   left = Math.min(Math.max(left, margin), window.innerWidth - panel.width - margin);
-  let top = trigger.bottom + props.offset;
+  let top = trigger.bottom + OFFSET;
   if (top + panel.height > window.innerHeight - margin && trigger.top > window.innerHeight - top) {
-    top = Math.max(margin, trigger.top - props.offset - panel.height);
+    top = Math.max(margin, trigger.top - OFFSET - panel.height);
   }
   style.value = { top: `${top}px`, left: `${left}px`, visibility: "visible" };
 }
@@ -85,18 +87,16 @@ onUnmounted(cleanup);
 function toggle() {
   open.value = !open.value;
 }
-
-defineExpose({ close: () => (open.value = false) });
 </script>
 
 <template>
   <div ref="triggerRef" class="sl-popover-trigger">
-    <slot name="trigger" :open="open" :toggle="toggle" />
+    <slot name="trigger" :toggle="toggle" />
   </div>
   <Teleport to="body">
     <Transition name="sl-popover">
       <div v-if="open" ref="panelRef" class="sl-popover-panel" :style="style" role="dialog">
-        <slot :close="() => (open = false)" />
+        <slot />
       </div>
     </Transition>
   </Teleport>

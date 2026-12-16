@@ -299,6 +299,7 @@ impl<H: AutomationHost> CoreAutomationService<H> {
 
     /// 发一条 `list`，用回应的前缀校准。没等到回应就继续用核心类型的格式。
     async fn calibrate(&self, server_id: String) {
+        // 先订阅再发 `list`：广播只收订阅之后的消息，回应来得快的话会错过
         let mut logs = self.host.subscribe_logs();
         self.host
             .console_note(&server_id, CALIBRATE_NOTE.to_owned())

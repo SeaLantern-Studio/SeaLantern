@@ -37,6 +37,7 @@ function add(kind: AutomationActionKind) {
   emit("select", action.id);
 }
 
+/** 带分支的步骤：监听、判断、循环都算一层嵌套，一起受嵌套层数限制。 */
 const BRANCHING = new Set<AutomationActionKind>(["listen", "if", "loop"]);
 
 /** 添加面板里的分组：不在循环里时不显示“跳出循环”“下一轮”。 */
@@ -123,6 +124,7 @@ function branches(action: AutomationAction): Branch[] {
                 tone: "is-timeout" as const,
                 label: t("branch_exit_unmet"),
                 actions: action.on_exit_unmet,
+                // 跑满之后才执行，已经不在这个循环里了
                 inLoop: props.inLoop,
                 unreachable: !action.exit,
               },

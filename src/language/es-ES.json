@@ -1622,7 +1622,6 @@
     "run_detail_queued_for": "En cola durante",
     "queued_count": "{{n}} en cola",
     "queued_hint": "Empezarán una tras otra cuando termine la ejecución actual",
-    "queue_open": "Ver cola",
     "queue_title": "Cola de ejecución",
     "queue_cancel": "Cancelar esta ejecución",
     "queue_remove": "Quitar de la cola",

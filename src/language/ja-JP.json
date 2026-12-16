@@ -1622,7 +1622,6 @@
     "run_detail_queued_for": "待機時間",
     "queued_count": "待機 {{n}} 件",
     "queued_hint": "現在の実行が終わると順に開始します",
-    "queue_open": "キューを表示",
     "queue_title": "実行キュー",
     "queue_cancel": "この実行をキャンセル",
     "queue_remove": "キューから削除",

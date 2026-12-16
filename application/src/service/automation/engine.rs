@@ -90,7 +90,8 @@ pub(super) fn schedule_trigger() -> RunTrigger {
     }
 }
 
-/// 补跑错过的时间点 `at`。
+/// 补跑错过的时间点 `at`。`scheduled_at` 只用来在详情里写出原本的触发时间；补跑不另加标签，
+/// 记录上和准点的定时执行一样。
 pub(super) fn catch_up_trigger(at: DateTime<Utc>) -> RunTrigger {
     RunTrigger {
         scheduled_at: Some(at),
@@ -366,7 +367,8 @@ impl<H: AutomationHost> CoreAutomationService<H> {
             if !manual && matches!(decision, Decision::Start(_)) {
                 slot.started = Some(slot.started.unwrap_or(started_in_database) + 1);
             }
-            // 接受的正好是最后一个名额：自动停用，已经排队的照样执行
+            // 接受的正好是最后一个名额：自动停用。已经排队的照样执行，它们入队时就占了名额，
+            // 本来就算在总次数里
             let quota_used_up = !manual
                 && matches!(decision, Decision::Start(_) | Decision::Queue)
                 && settings
@@ -527,6 +529,7 @@ impl<H: AutomationHost> CoreAutomationService<H> {
         cancel: watch::Receiver<bool>,
     ) {
         let (task_id, server_id) = (key.task_id.as_str(), key.server_id.as_str());
+        // 开始时取一份动作和设置：执行中改了任务，这一次照旧按开始时的跑完，下一次才用新的
         let Some((dir, actions, settings)) = ({
             let runtime = self.runtime.lock().await;
             runtime.tasks.get(&key).map(|slot| {
@@ -1028,6 +1031,7 @@ impl<H: AutomationHost> Execution<'_, H> {
             .run_branch(run, body, body_first, EventVariables::new())
             .await
         {
+            // “下一轮”只是跳过这一轮剩下的步骤，下面「每轮结束后」的退出条件照样要判断
             Flow::Next | Flow::NextRound => {}
             Flow::BreakLoop => {
                 return RoundOutcome::Ended { end: LoopEnd::Broken { round }, checks };
@@ -1101,7 +1105,7 @@ impl<H: AutomationHost> Execution<'_, H> {
                     Err(result) => return result,
                 }
                 // 先按行拆开再填变量：变量里就算有换行也变不出多一条命令。
-                // 每一行都先算好再发，算不出来的那一行之前的命令已经发出去了
+                // 逐行算、逐行发：某一行算不出来时这一步失败，它前面的命令已经发出去了
                 for line in text.lines().map(str::trim).filter(|line| !line.is_empty()) {
                     let line = match expr::render(line, &self.scopes, false) {
                         Ok(line) => line,
@@ -1139,6 +1143,7 @@ impl<H: AutomationHost> Execution<'_, H> {
                     Ok(true) => return Self::unmet(*when_unmet, "server_already_running"),
                     Err(result) => return result,
                 }
+                // 先订阅再启动：广播只收订阅之后的消息，启动得快的话 `Done` 会在订阅前错过
                 let logs = host.subscribe_logs();
                 self.note("automation.note_start", &[]).await;
                 if let Err(error) = host.start(server).await {
@@ -1174,6 +1179,7 @@ impl<H: AutomationHost> Execution<'_, H> {
                 }
             }
             AutomationAction::Restart { wait_ready, timeout_seconds, .. } => {
+                // 先订阅再重启，理由同上
                 let logs = host.subscribe_logs();
                 self.note("automation.note_restart", &[]).await;
                 if let Err(error) = host.restart(server).await {

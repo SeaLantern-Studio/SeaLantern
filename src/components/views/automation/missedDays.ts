@@ -17,7 +17,7 @@ export function missedCount(run: AutomationRun): number {
 }
 
 /** 一天里的那部分：第一个、最后一个时间点和个数。 */
-export interface MissedDay {
+interface MissedDay {
   first: Date;
   last: Date;
   count: number;

@@ -1622,7 +1622,6 @@
     "run_detail_queued_for": "대기 시간",
     "queued_count": "{{n}}회 대기 중",
     "queued_hint": "이전 실행이 끝나면 차례로 시작됩니다",
-    "queue_open": "대기열 보기",
     "queue_title": "실행 대기열",
     "queue_cancel": "이번 실행 취소",
     "queue_remove": "대기열에서 제거",

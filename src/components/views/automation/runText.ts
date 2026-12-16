@@ -109,7 +109,7 @@ export function isPlanned(record: RunRecord): record is PlannedRun {
   return "planned" in record;
 }
 
-/** 计划中的那次要执行的动作，展开监听的两个分支，带上第几步（和编辑页的编号一致）。 */
+/** 计划中的那次要执行的动作，所有分支（监听、判断、循环）里的都展开，带上第几步（和编辑页的编号一致）。 */
 export function plannedSteps(
   actions: AutomationAction[],
 ): { number: number; action: AutomationAction }[] {
@@ -164,7 +164,7 @@ export function describeSkip(item: SkippedTrigger): string {
 }
 
 /** 结果标签的颜色，和任务卡片上的一致。 */
-export const RUN_STATUS_TONE: Record<RunStatus, string> = {
+const RUN_STATUS_TONE: Record<RunStatus, string> = {
   queued: "is-muted",
   running: "is-running",
   succeeded: "is-success",

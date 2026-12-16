@@ -1,7 +1,8 @@
 /**
  * 自动任务的前端数据结构与接口，和后端 `sealantern_contract::automation` 一一对应。
  *
- * 给人看的文字不由后端生成：步骤带动作快照，错误带代码和参数，这里按界面语言翻译。
+ * 界面上的文字由前端按界面语言翻译：步骤带动作快照，错误带代码和参数。只有系统通知、
+ * 页面提示、托盘、控制台说明行这些后端自己显示或拼好的文字由后端翻译（`crates/i18n`）。
  */
 
 import { invoke } from "@api/invoke";
@@ -567,8 +568,7 @@ export const automationApi = {
   markSkippedSeen(serverId: string, taskId: string): Promise<void> {
     return invoke("mark_automation_skipped_seen", { server_id: serverId, task_id: taskId });
   },
-  /** 订阅提醒，返回取消订阅的函数。 */
-  /** 订阅提醒：标题、正文由宿主按软件语言拼好，页面直接显示。 */
+  /** 订阅提醒，返回取消订阅的函数：标题、正文由宿主按软件语言拼好，页面直接显示。 */
   onNotice(handler: (view: AutomationNoticeView) => void): () => void {
     return subscribe("automation-notice", handler);
   },
@@ -632,8 +632,7 @@ export const automationApi = {
 /** 触发了但没执行的原因：次数保护拦截、正在执行时跳过、排队已满。 */
 export type SkipReason = "rate_limit" | "running" | "queue_full";
 
-/** 日程里“计划中”的一次：启用中的定时任务将来会在 `at` 执行。 */
-/** 一个启用中的定时任务将来会执行的时间点，按等间隔分段。 */
+/** 日程里“计划中”的执行：一个启用中的定时任务将来会执行的时间点，按等间隔分段。 */
 export interface AutomationPlannedRun {
   task_id: string;
   task_name: string;
@@ -660,10 +659,10 @@ export interface SkippedTriggerPage {
 }
 
 /**
- * 要告诉用户的事：执行失败、没执行、“桌面通知”动作。发系统通知还是页面提示由宿主决定
- * （桌面端：想要系统通知且软件不在前台时发系统通知，不推到这里；网页只有页面提示）。
+ * 推给页面的提醒（执行失败、没执行、“桌面通知”动作）：宿主按软件语言拼好的标题和正文、
+ * 点开要打开的记录。发系统通知还是页面提示由宿主决定：桌面端想要系统通知且软件不在前台时
+ * 发系统通知，不推到这里。网页端现在收不到（还没有推送通道，见 `subscribe`）。
  */
-/** 推给页面的提醒：宿主按软件语言拼好的标题和正文、点开要打开的记录。 */
 export interface AutomationNoticeView {
   notice: AutomationNotice;
   title: string;

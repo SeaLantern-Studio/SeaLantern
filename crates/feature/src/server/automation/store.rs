@@ -1,7 +1,8 @@
 //! 自动任务的执行记录、未执行记录和计数，存在实例数据库（[`crate::server::database`]）里。
 //!
 //! 任务定义在任务文件里（见 [`super::task_file`]）；这里只存会频繁变化的东西。
-//! 任务删除后记录保留，标上 `task_deleted`。排队中的执行只在内存里，不落库。时间一律存 Unix 毫秒。
+//! 任务删除后记录保留，标上 `task_deleted`。排队中的执行只在内存里，不落库。时间列存 Unix
+//! 毫秒；错过的时间点分段另有格式（按秒，见 `missed_json`）。
 
 use chrono::{DateTime, TimeZone, Utc};
 use rusqlite::Row;
@@ -570,7 +571,7 @@ pub async fn unmark_task_deleted(
         .await
 }
 
-/// 任务改名后，记录里的名字跟着改（已删除任务的不动）。
+/// 任务改名后，这个任务（按任务 id）所有记录里的名字跟着改。
 pub async fn rename_task(
     database: &SqliteDatabase,
     task_id: &str,

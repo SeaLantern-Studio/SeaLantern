@@ -29,7 +29,9 @@ pub(crate) const INSTANCE_DATABASE_FILE: &str = "sea_lantern_logs.sqlite";
 
 /// 实例数据库的表结构，按版本号依次执行。
 ///
-/// 已发布的条目不能再改（文件里记了校验和），表结构变化只能追加新版本。
+/// 已发布的条目不能再改（文件里记了校验和），表结构变化只能追加新版本。例外是自动任务那条
+/// （[`automation::store::MIGRATION`]）：还没随任何版本发布，合入之前直接改它；合入之后同样
+/// 只能追加。
 const MIGRATIONS: &[Migration] = &[log::MIGRATION, automation::store::MIGRATION];
 
 /// 共享的实例数据库句柄，克隆开销很小。

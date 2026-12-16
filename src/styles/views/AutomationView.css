@@ -437,7 +437,7 @@
   color: var(--sl-text-tertiary);
 }
 
-/* 通用菜单（添加步骤） */
+/* 下拉菜单：比较符号的选择；菜单项的样式「添加步骤」面板也用 */
 .auto-menu {
   display: flex;
   flex-direction: column;
@@ -1033,14 +1033,11 @@ button.auto-chip.is-clickable:hover {
   font-size: var(--sl-font-size-sm);
   color: var(--sl-text-primary);
   text-align: left;
-}
-
-.auto-row.is-expandable {
   cursor: pointer;
 }
 
-.auto-row.is-expandable:hover,
-button.auto-subrow:hover {
+.auto-row:hover,
+.auto-subrow:hover {
   background: var(--sl-bg-secondary);
 }
 
@@ -1173,9 +1170,6 @@ button.auto-subrow:hover {
   font-size: var(--sl-font-size-xs);
   color: var(--sl-text-primary);
   text-align: left;
-}
-
-button.auto-subrow {
   cursor: pointer;
 }
 
@@ -1725,11 +1719,6 @@ button.auto-subrow {
   min-width: 0;
 }
 
-.auto-select-narrow {
-  flex: 0 0 84px;
-  width: 84px;
-}
-
 .auto-select-mid {
   width: 200px;
   max-width: 100%;
@@ -1790,11 +1779,6 @@ button.auto-subrow {
 
 .auto-date-panel {
   padding: var(--sl-space-md);
-}
-
-.auto-time-colon {
-  font-weight: 600;
-  color: var(--sl-text-tertiary);
 }
 
 .auto-mono.cmz-input-wrapper input,
@@ -2467,7 +2451,8 @@ button.auto-subrow {
 
 /*
  * 分支：左侧一条连接线从带分支的步骤（监听、判断、循环）往下走，经过分支标签，
- * 再用圆角拐进分支里的每一项。第一个分支是绿色，第二个分支是橙色。
+ * 再用圆角拐进分支里的每一项。第一个分支（监听到了、条件成立、每一轮）是绿色，
+ * 第二个分支（超时、不成立、跑满仍未满足）是橙色。
  */
 .auto-branch {
   --branch-color: var(--sl-text-tertiary);
@@ -2547,7 +2532,7 @@ button.auto-subrow {
 }
 
 /*
- * 成功分支最后一项的分叉点往下属于超时分支：从圆角开始弯的地方起改成橙色，
+ * 第一个分支最后一项的分叉点往下属于第二个分支：从圆角开始弯的地方起改成橙色，
  * 绿色由圆角那一段（::before 的左边框）画到分叉点。
  */
 .auto-branch.is-match > .auto-steps > li:last-child::after {

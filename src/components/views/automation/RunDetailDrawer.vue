@@ -1,5 +1,5 @@
 <script setup lang="ts">
-/** 日程视图里点一条记录（一次执行或一次未执行）打开的详情抽屉。 */
+/** 日程视图里点一条记录（一次执行、一次未执行或计划中的一次）打开的详情抽屉。 */
 import { computed } from "vue";
 import { i18n } from "@language";
 import SLDrawer from "@components/common/SLDrawer.vue";

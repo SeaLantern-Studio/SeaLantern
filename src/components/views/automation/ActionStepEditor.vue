@@ -90,8 +90,8 @@ const exitCheckOptions = computed(() => [
 ]);
 
 /**
- * 打开或关掉循环的退出条件。关掉时“跑满仍未满足退出条件”分支里的步骤留着（列表里灰显、
- * 执行时不会走到），重新打开就恢复。
+ * 打开或关掉循环的退出条件。打开时默认每轮开始前判断（和任务文件里不写 `check` 时一样）。
+ * 关掉时“跑满仍未满足退出条件”分支里的步骤留着（列表里灰显、执行时不会走到），重新打开就恢复。
  */
 function toggleExit(on: boolean) {
   if (action.value.kind !== "loop") return;

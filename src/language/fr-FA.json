@@ -1622,7 +1622,6 @@
     "run_detail_queued_for": "Attente",
     "queued_count": "{{n}} en attente",
     "queued_hint": "Elles démarrent l'une après l'autre à la fin de l'exécution en cours",
-    "queue_open": "Voir la file d'attente",
     "queue_title": "File d'attente",
     "queue_cancel": "Annuler cette exécution",
     "queue_remove": "Retirer de la file",

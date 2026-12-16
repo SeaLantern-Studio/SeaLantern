@@ -1622,7 +1622,6 @@
     "run_detail_queued_for": "排隊",
     "queued_count": "排隊 {{n}} 次",
     "queued_hint": "上一次執行結束後依序開始",
-    "queue_open": "查看佇列",
     "queue_title": "執行佇列",
     "queue_cancel": "取消這次執行",
     "queue_remove": "移出佇列",

@@ -11,7 +11,8 @@ use std::collections::VecDeque;
 use chrono::{DateTime, Utc};
 use sealantern_feature::server::automation::{MissedTimes, Schedule};
 
-/// 晚了多久算错过。
+/// 晚了多久算错过。定成 1 分钟而不是更长：晚太久还当成准点照常执行，就不是用户设的时间了；
+/// 更晚的按错过处理，要不要补跑由补跑设置决定。
 pub(super) const MISSED_AFTER: chrono::Duration = chrono::Duration::minutes(1);
 
 /// 一次最多处理多少个时间点。每秒触发的任务停了很久时分几次处理，避免一次算太久

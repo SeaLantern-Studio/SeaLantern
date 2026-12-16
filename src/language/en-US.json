@@ -1614,7 +1614,6 @@
       "run_detail_queued_for": "Queued for",
       "queued_count": "{{n}} queued",
       "queued_hint": "They start one by one after the current run ends",
-      "queue_open": "View queue",
       "queue_title": "Queue",
       "queue_cancel": "Cancel this run",
       "queue_remove": "Remove from queue",

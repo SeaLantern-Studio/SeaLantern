@@ -53,7 +53,7 @@ export function eventLabel(event: AutomationEventKind): string {
 }
 
 /** 事件匹配条件的描述，例如「玩家聊天，包含「!在线」」。 */
-export function describeMatcher(matcher: EventMatcher): string {
+function describeMatcher(matcher: EventMatcher): string {
   if (matcher.event === "custom") {
     const parts = LOG_PARTS.filter((part) => matcher[`${part}_pattern`].trim()).map((part) =>
       i18n.t("automation.matcher_custom_part", {
@@ -110,8 +110,7 @@ export const ACTION_ICONS: Record<AutomationActionKind, Component> = {
   continue: Redo2,
 };
 
-/** 编辑器「添加步骤」菜单里的顺序。 */
-/** 「添加步骤」面板里的分组，各组并排显示。 */
+/** 「添加步骤」面板里的分组和顺序，各组并排显示。 */
 export const ACTION_GROUPS: { key: string; kinds: AutomationActionKind[] }[] = [
   { key: "server", kinds: ["start", "stop", "restart", "command", "backup"] },
   { key: "flow", kinds: ["wait", "listen", "if", "loop", "break", "continue", "end"] },

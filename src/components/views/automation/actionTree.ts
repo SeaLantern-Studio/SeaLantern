@@ -10,7 +10,7 @@ import type {
 let nextActionId = 0;
 
 /** 生成动作的本地标识，用于编辑器里的列表 key 和选中状态。 */
-export function newActionId(): string {
+function newActionId(): string {
   nextActionId += 1;
   return `a${Date.now().toString(36)}${nextActionId}`;
 }
@@ -90,7 +90,7 @@ export function branchesOf(action: AutomationAction): AutomationAction[][] {
 export type StepErrors = Partial<Record<IssueField, string>>;
 
 /** 一步外面的一层：哪个带分支的动作、在它的第几个分支里（0 或 1）。 */
-export interface Enclosing {
+interface Enclosing {
   action: AutomationAction;
   branch: number;
   /** 这个动作所在的列表和位置。 */

@@ -47,7 +47,6 @@ const emit = defineEmits<{
   remove: [];
   history: [];
   openLast: [];
-  openQueue: [];
   openSkipped: [];
   duplicate: [];
 }>();
@@ -155,12 +154,15 @@ const runLabel = computed(() =>
               </button>
             </SLTooltip>
           </span>
-          <cmz-tooltip v-if="task.running.queued > 0" :content="i18n.t('automation.queue_open')">
-            <button type="button" class="auto-chip is-clickable" @click="emit('openQueue')">
-              <Hourglass :size="12" />
-              {{ i18n.t("automation.queued_count", { n: task.running.queued }) }}
-            </button>
-          </cmz-tooltip>
+          <button
+            v-if="task.running.queued > 0"
+            type="button"
+            class="auto-chip is-clickable"
+            @click="emit('history')"
+          >
+            <Hourglass :size="12" />
+            {{ i18n.t("automation.queued_count", { n: task.running.queued }) }}
+          </button>
         </template>
 
         <cmz-tooltip

@@ -1622,7 +1622,6 @@
     "run_detail_queued_for": "Xếp hàng",
     "queued_count": "{{n}} lần xếp hàng",
     "queued_hint": "Lần lượt bắt đầu sau khi lần chạy trước kết thúc",
-    "queue_open": "Xem hàng đợi",
     "queue_title": "Hàng đợi chạy",
     "queue_cancel": "Hủy lần chạy này",
     "queue_remove": "Gỡ khỏi hàng đợi",

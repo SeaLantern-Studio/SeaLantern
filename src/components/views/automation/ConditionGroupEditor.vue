@@ -13,7 +13,7 @@ import { emptyCondition, emptyConditionGroup } from "./actionTree";
 
 const props = defineProps<{
   group: ConditionGroup;
-  /** 最外层的组：不能删，至少留一项。 */
+  /** 最外层的组：组本身不能删，也不能删到一项都不剩（子组里的可以删光，后端会提示）。 */
   root?: boolean;
 }>();
 

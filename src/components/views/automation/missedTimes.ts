@@ -10,7 +10,7 @@ export { missedByDay, missedCount, missedSegments, segmentsByDay, toSegments } f
 export const MISSED_SEGMENTS_SHOWN = 5;
 
 /** 月日加时分，例如“12-01 10:00”；不是今年的带上年份。 */
-export function shortTime(date: Date): string {
+function shortTime(date: Date): string {
   return date.toLocaleString(i18n.getLocale(), {
     year: date.getFullYear() === new Date().getFullYear() ? undefined : "numeric",
     month: "2-digit",

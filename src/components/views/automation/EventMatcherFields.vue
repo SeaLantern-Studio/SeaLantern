@@ -17,6 +17,7 @@ import { varToken } from "./actionTree";
 import RegexMatchField from "./RegexMatchField.vue";
 import LogFormatDialog from "./LogFormatDialog.vue";
 
+/** 按服务器进程状态触发的事件（不看日志，和日志格式无关）。 */
 const STATE_EVENTS = new Set<EventMatcher["event"]>([
   "server_started",
   "server_stopped",
@@ -108,14 +109,7 @@ const formatUnknown = computed(
       <p v-if="matcher.event === 'player_advancement'" class="auto-hint">
         {{ i18n.t("automation.advancement_hint") }}
       </p>
-      <p
-        v-else-if="
-          matcher.event.startsWith('server_') &&
-          matcher.event !== 'server_ready' &&
-          matcher.event !== 'server_lag'
-        "
-        class="auto-hint"
-      >
+      <p v-else-if="STATE_EVENTS.has(matcher.event)" class="auto-hint">
         {{ i18n.t("automation.state_event_hint") }}
       </p>
     </div>

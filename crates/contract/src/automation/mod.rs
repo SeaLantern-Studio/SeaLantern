@@ -667,8 +667,10 @@ pub struct DraftIssue {
     pub message: RunMessage,
 }
 
-/// 出问题的输入项。前四个是任务本身的；`Step` 是整步的问题（放的位置、嵌套层数）；
-/// `PrefixPattern`、`BodyPattern` 是自定义规则的两个正则，任务的触发方式和监听步骤都用。
+/// 出问题的输入项，是任务本身的还是哪一步的看 [`DraftIssue::action_id`]。`Actions`、
+/// `Schedule`、`Settings` 只出现在任务本身；`Name` 两边都有（任务名，或设置变量的变量名）；
+/// `Step` 是整步的问题（放的位置、嵌套层数）；`PrefixPattern`、`BodyPattern` 是自定义规则的
+/// 两个正则，任务的触发方式和监听步骤都用。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum IssueField {

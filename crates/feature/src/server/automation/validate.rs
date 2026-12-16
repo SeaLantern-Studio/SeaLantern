@@ -140,6 +140,7 @@ pub fn check_draft(draft: &AutomationTaskDraft, now: DateTime<Utc>) -> Vec<Draft
             )),
             Ok(schedule) => {
                 if schedule.once_passed(now) {
+                    // 只在启用时算问题：停用的照样能保存，改好时间再启用
                     if draft.enabled {
                         issues.push(task_issue(IssueField::Schedule, RunMessage::new(ONCE_PASSED)));
                     }

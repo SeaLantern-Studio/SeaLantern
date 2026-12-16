@@ -334,10 +334,9 @@ function toggleRow(key: string) {
 }
 
 /** 合并行点开列出每一次；单次执行、未执行和计划中的点开详情抽屉。 */
-function rowAction(row: Row): "expand" | "open" | null {
+function rowAction(row: Row): "expand" | "open" {
   if (mergedPlanned(row)) return "open";
-  if (row.entries.length > 1) return "expand";
-  return canOpen(row.entries[0]) ? "open" : null;
+  return row.entries.length > 1 ? "expand" : "open";
 }
 
 /** 合并的计划中：整行当成一条记录，时间合成时间段。不是合并的计划中时为 null。 */
@@ -352,12 +351,9 @@ function mergedPlanned(row: Row): PlannedRun | null {
   };
 }
 
+/** 每一条都是执行记录、未执行记录或计划中的其中一种，都能打开详情。 */
 function recordOf(entry: Entry): RunRecord | null {
   return entry.run ?? entry.skip ?? entry.planned;
-}
-
-function canOpen(entry: Entry): boolean {
-  return recordOf(entry) !== null;
 }
 
 function openEntry(entry: Entry) {
@@ -461,14 +457,10 @@ function rowTip(row: Row): string {
             <span>{{ nowLabel() }}</span>
           </li>
           <li class="auto-row-item">
-            <component
-              :is="rowAction(row) ? 'button' : 'div'"
-              :type="rowAction(row) ? 'button' : undefined"
+            <button
+              type="button"
               class="auto-row"
-              :class="[
-                `is-${row.status}`,
-                { 'is-expandable': rowAction(row), 'is-selected': isSelected(row) },
-              ]"
+              :class="[`is-${row.status}`, { 'is-selected': isSelected(row) }]"
               :aria-expanded="rowAction(row) === 'expand' ? expandedRows.has(row.key) : undefined"
               @click="onRowClick(row)"
             >
@@ -502,7 +494,7 @@ function rowTip(row: Row): string {
                 class="auto-row-chevron"
                 :class="{ 'is-open': expandedRows.has(row.key) }"
               />
-            </component>
+            </button>
 
             <!-- 合并行展开：列出每一次，点某一次打开详情 -->
             <ol
@@ -510,9 +502,8 @@ function rowTip(row: Row): string {
               class="auto-subrows"
             >
               <li v-for="entry in row.entries" :key="entry.key">
-                <component
-                  :is="canOpen(entry) ? 'button' : 'div'"
-                  :type="canOpen(entry) ? 'button' : undefined"
+                <button
+                  type="button"
                   class="auto-subrow"
                   :class="[`is-${entry.status}`, { 'is-selected': entrySelected(entry) }]"
                   @click="openEntry(entry)"
@@ -520,7 +511,7 @@ function rowTip(row: Row): string {
                   <span class="auto-row-time">{{ clock(entry.at) }}</span>
                   <component :is="entryIcon(entry)" :size="14" class="auto-row-status" />
                   <span class="auto-row-detail">{{ entry.detail }}</span>
-                </component>
+                </button>
               </li>
             </ol>
           </li>

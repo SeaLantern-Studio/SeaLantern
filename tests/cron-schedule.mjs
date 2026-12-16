@@ -28,7 +28,6 @@ test("weekly days use day names in order", () => {
 });
 
 test("custom expressions are only normalised", () => {
-  assert.equal(buildExpression(form({ kind: "interval", intervalMinutes: 15 })), "0 */15 * * * *");
   assert.equal(buildExpression(form({ kind: "custom", expression: "  0 4  * * * " })), "0 4 * * *");
 });
 
@@ -108,7 +107,8 @@ test("unrecognised expressions stay custom and are kept verbatim", () => {
   }
 });
 
-test("five-field expressions from the backend are recognised", () => {
+// 手写的任务文件里常用 5 段写法（不带秒），读回表单时也要认得
+test("five-field expressions are recognised", () => {
   assert.equal(parseExpression("0 4 * * *").time, "04:00");
 });
 

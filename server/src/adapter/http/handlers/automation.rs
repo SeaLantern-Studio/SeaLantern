@@ -1,4 +1,7 @@
 //! 服务器自动任务 REST handler。参数和返回值与 Tauri 命令一致。
+//!
+//! 只有请求和回应，没有推送：页面提醒和任务状态变化网页模式收不到，列表靠定时刷新
+//! （等上游 #1052 的推送通道）。
 
 use axum::Json;
 use axum::extract::{Path, Query, State};

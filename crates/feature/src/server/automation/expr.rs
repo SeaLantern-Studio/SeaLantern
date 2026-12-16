@@ -18,7 +18,8 @@ use sealantern_contract::automation::{
 
 use super::event::{EventVariables, sanitize};
 
-/// 循环最多几轮。
+/// 循环最多几轮。次数保护只管任务多久触发一次，管不到一次执行里发多少命令，所以循环自己限；
+/// 每个循环各自算，嵌套时相乘。算出来超过时这一步失败，不悄悄截断。
 pub const LOOP_MAX_ROUNDS: u32 = 200;
 
 /// 结果保留几位小数。

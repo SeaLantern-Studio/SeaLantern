@@ -579,6 +579,7 @@ async function applyOpenQuery() {
   router.replace({ name: "automation" });
   if (typeof server === "string" && server !== serverId.value) {
     serverStore.setCurrentServer(server);
+    // 等切换服务器的 watch 先跑完（清筛选、关抽屉、清列表），不然它会把下面打开的抽屉关掉
     await nextTick();
   }
   await loadTasks(true, true);
@@ -815,7 +816,6 @@ onDeactivated(() => {
           @remove="deleteTarget = task"
           @history="openHistory(task)"
           @open-last="openHistory(task, true)"
-          @open-queue="openHistory(task)"
           @open-skipped="openHistory(task, false, 'skipped')"
           @duplicate="duplicateTask(task)"
         />

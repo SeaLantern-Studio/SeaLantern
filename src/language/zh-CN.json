@@ -1620,7 +1620,6 @@
       "run_detail_queued_for": "排队",
       "queued_count": "排队 {{n}} 次",
       "queued_hint": "上一次执行结束后依次开始",
-      "queue_open": "查看队列",
       "queue_title": "执行队列",
       "queue_cancel": "取消这次执行",
       "queue_remove": "移出队列",

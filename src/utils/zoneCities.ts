@@ -2,8 +2,8 @@
  * 时区对应的城市名，用来告诉用户定时按哪里的时间算（例如“上海时间”）。
  *
  * 浏览器的 Intl 只给得出“中国标准时间”这类名称，给不出城市，所以中文城市名取自
- * CLDR 46（cldr-dates-full 的 zh/timeZoneNames.json，exemplarCity）。英文直接用时区
- * 标识里的城市（`America/New_York` → New York）。
+ * CLDR 46（cldr-dates-full 的 zh 和 zh-Hant/timeZoneNames.json，exemplarCity）。其他语言
+ * 直接用时区标识里的城市（`America/New_York` → New York）。
  */
 
 /**

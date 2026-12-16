@@ -195,6 +195,7 @@ pub trait AutomationService: Send + Sync {
     fn parse_condition(&self, text: &str) -> ConditionTextParse;
 
     /// 订阅要告诉用户的事：执行失败、未执行、“桌面通知”动作。怎么显示由宿主决定。
+    /// 现在只有桌面端订阅；网页模式没有推送通道，收不到提醒（等上游 #1052 的推送）。
     fn subscribe_notices(&self) -> broadcast::Receiver<AutomationNotice>;
 
     /// 宿主已经订阅提醒、可以显示了。在这之前发出的提醒先存着（每条最多 5 秒），

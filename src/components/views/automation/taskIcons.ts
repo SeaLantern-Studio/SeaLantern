@@ -73,7 +73,7 @@ import {
 } from "lucide-vue-next";
 import type { AutomationTrigger } from "@api/automation";
 
-export interface IconGroup {
+interface IconGroup {
   /** 分组标题的 i18n 键后缀：automation.icon_group_<key>。 */
   key: string;
   icons: [name: string, component: Component][];

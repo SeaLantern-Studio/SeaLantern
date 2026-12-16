@@ -1622,7 +1622,6 @@
     "run_detail_queued_for": "Wartezeit",
     "queued_count": "{{n}} in Warteschlange",
     "queued_hint": "Starten nacheinander, sobald die aktuelle Ausführung endet",
-    "queue_open": "Warteschlange anzeigen",
     "queue_title": "Warteschlange",
     "queue_cancel": "Diese Ausführung abbrechen",
     "queue_remove": "Aus Warteschlange entfernen",

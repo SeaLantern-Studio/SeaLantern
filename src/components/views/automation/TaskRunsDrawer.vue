@@ -484,7 +484,6 @@ function missedMany(run: AutomationRun): number | null {
                       :is="RUN_STATUS_ICONS[run.status]"
                       :size="15"
                       class="auto-row-status"
-                      :class="{ 'auto-spin': run.status === 'running' }"
                     />
                   </cmz-tooltip>
                   <span v-if="missedMany(run)" class="auto-runs-detail">
@@ -501,11 +500,6 @@ function missedMany(run: AutomationRun): number | null {
                     <span class="auto-runs-detail-text">{{
                       describeRun(run, false) || i18n.t(`automation.status_${run.status}`)
                     }}</span>
-                    <span
-                      v-if="run.status === 'queued' && describeRun(run, false)"
-                      class="auto-tag"
-                      >{{ i18n.t("automation.status_queued") }}</span
-                    >
                   </span>
                 </button>
               </li>

@@ -51,6 +51,7 @@ pub fn setup(app: &AppHandle) {
     app.manage(ClickHandlers::default());
     let handle = app.clone();
     let registered = app.notification().on_action(move |performed| {
+        // 插件把点通知本身报成 "tap"，其他的是通知上的按钮
         if performed.action_id() != "tap" {
             return;
         }
