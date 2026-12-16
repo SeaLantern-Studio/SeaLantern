@@ -9,7 +9,7 @@ use sealantern_application::port::{AutomationService, InstanceService, SettingsS
 use sealantern_application::services::AppServices;
 use sealantern_contract::automation::{AutomationNotice, AutomationNoticeView, OpenTarget};
 use sealantern_core::instance::InstanceId;
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::broadcast::{Receiver, error::RecvError};
 
 use crate::desktop::automation_notice;
@@ -45,7 +45,11 @@ fn spawn_notice_forwarder(
                     let view = notice_view(&services, notice).await;
                     if deliver_by_system(view.notice.wants_system(), foreground) {
                         show_system_notice(&app, &view);
-                    } else if let Err(error) = app.emit("automation-notice", &view) {
+                    } else if let Some(view) = app
+                        .state::<automation_notice::PageNotices>()
+                        .offer(view, automation_notice::is_visible(&app))
+                        && let Err(error) = app.emit("automation-notice", &view)
+                    {
                         tracing::warn!(target: TARGET, error = %error, "failed to emit automation notice");
                     }
                 }

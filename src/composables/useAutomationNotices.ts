@@ -74,11 +74,22 @@ export function useAutomationNotices() {
     }
   }
 
+  /** 页面不在、窗口看不见时宿主存着的提示：开始监听之后取走弹出。 */
+  async function showHeld() {
+    try {
+      for (const view of await automationApi.takePageNotices()) showNotice(view);
+    } catch (error) {
+      console.error("Failed to take held automation notices:", error);
+    }
+  }
+
   onMounted(() => {
     stops.push(
       automationApi.onNotice(showNotice),
       automationApi.onOpenRequest(() => void openPending()),
     );
+    // 先监听再取：取走之后宿主直接发，中间发的也收得到
+    void showHeld();
     // 点通知时窗口可能是重新创建的：页面起来后看看有没有要打开的
     void openPending();
   });

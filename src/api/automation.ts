@@ -568,6 +568,14 @@ export const automationApi = {
   onOpenRequest(handler: () => void): () => void {
     return subscribe("automation-open", handler);
   },
+  /**
+   * 页面开始监听后调用：宿主之后直接发页面提示；取走之前存着的（页面还没加载、窗口不在时
+   * 发生的）。网页端没有推送通道，收不到提醒（等上游的推送通道），返回空。
+   */
+  async takePageNotices(): Promise<AutomationNoticeView[]> {
+    if (isBrowserEnv()) return [];
+    return tauriInvoke<AutomationNoticeView[]>("take_automation_page_notices");
+  },
   /** 取走点开系统通知要打开的记录（只有桌面端有系统通知）。 */
   async takeOpenTarget(): Promise<AutomationOpenTarget | null> {
     if (isBrowserEnv()) return null;

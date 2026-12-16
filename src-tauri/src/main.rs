@@ -138,6 +138,15 @@ fn main() {
             if window.label() != "main" {
                 return;
             }
+            match event {
+                WindowEvent::Focused(true) => {
+                    desktop::automation_notice::on_main_window_focused(window.app_handle());
+                }
+                WindowEvent::Destroyed => {
+                    desktop::automation_notice::on_main_window_destroyed(window.app_handle());
+                }
+                _ => {}
+            }
 
             if let WindowEvent::CloseRequested { api, .. } = event {
                 let listener_ready = app_handle_has_close_listener(window.app_handle());
@@ -289,6 +298,7 @@ fn main() {
             format_automation_condition,
             parse_automation_condition,
             desktop::automation_notice::take_automation_open_target,
+            desktop::automation_notice::take_automation_page_notices,
             //服务器类型目录契约命令
             catalog_details,
             catalog_server_types,
