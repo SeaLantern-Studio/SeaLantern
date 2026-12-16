@@ -2,16 +2,18 @@
  * 自动任务的页面提示：执行失败、没执行、“桌面通知”动作时在右上角弹提示框，
  * 点“查看”打开这个任务的记录。
  *
- * 发系统通知还是页面提示由宿主决定：桌面端想要系统通知、软件又不在前台时直接发系统通知
- * （文字由后端按同一份语言文件拼），不推到这里。
+ * 发系统通知还是页面提示由宿主决定：桌面端想要系统通知、软件又不在前台时直接发系统通知，
+ * 不推到这里。标题、正文和点开要打开的记录都由宿主按软件语言算好，这里只显示。
  */
 import { onMounted, onUnmounted } from "vue";
 import { useRouter } from "vue-router";
 import { useToast } from "cmzya-modern-ui";
 import { i18n } from "@language";
-import { useServerStore } from "@stores/serverStore";
-import { automationApi, type AutomationNotice, type AutomationOpenTarget } from "@api/automation";
-import { noticeTarget, noticeText } from "@components/views/automation/automationNotice";
+import {
+  automationApi,
+  type AutomationNoticeView,
+  type AutomationOpenTarget,
+} from "@api/automation";
 
 /**
  * 在根组件里调用一次，整个软件里都能收到提醒：
@@ -21,7 +23,6 @@ import { noticeTarget, noticeText } from "@components/views/automation/automatio
 export function useAutomationNotices() {
   const router = useRouter();
   const toast = useToast();
-  const serverStore = useServerStore();
   const stops: (() => void)[] = [];
 
   function open(target: AutomationOpenTarget) {
@@ -60,10 +61,8 @@ export function useAutomationNotices() {
 
   const tones = { failed: "error", skipped: "warning", message: "info" } as const;
 
-  function showNotice(notice: AutomationNotice) {
-    const server = serverStore.servers.find((item) => item.id === notice.server_id);
-    const { title, body } = noticeText(notice, server?.name ?? notice.server_id);
-    push(tones[notice.kind], title, body, noticeTarget(notice));
+  function showNotice(view: AutomationNoticeView) {
+    push(tones[view.notice.kind], view.title, view.body, view.target);
   }
 
   async function openPending() {

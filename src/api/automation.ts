@@ -556,7 +556,8 @@ export const automationApi = {
     return invoke("mark_automation_skipped_seen", { server_id: serverId, task_id: taskId });
   },
   /** 订阅提醒，返回取消订阅的函数。 */
-  onNotice(handler: (notice: AutomationNotice) => void): () => void {
+  /** 订阅提醒：标题、正文由宿主按软件语言拼好，页面直接显示。 */
+  onNotice(handler: (view: AutomationNoticeView) => void): () => void {
     return subscribe("automation-notice", handler);
   },
   /** 订阅任务状态变化，返回取消订阅的函数。 */
@@ -641,6 +642,14 @@ export interface SkippedTriggerPage {
  * 要告诉用户的事：执行失败、没执行、“桌面通知”动作。发系统通知还是页面提示由宿主决定
  * （桌面端：想要系统通知且软件不在前台时发系统通知，不推到这里；网页只有页面提示）。
  */
+/** 推给页面的提醒：宿主按软件语言拼好的标题和正文、点开要打开的记录。 */
+export interface AutomationNoticeView {
+  notice: AutomationNotice;
+  title: string;
+  body: string;
+  target: AutomationOpenTarget;
+}
+
 export type AutomationNotice =
   | {
       kind: "failed";

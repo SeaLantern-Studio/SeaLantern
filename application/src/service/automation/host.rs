@@ -51,6 +51,8 @@ pub trait AutomationHost: Send + Sync + 'static {
     async fn console_note(&self, server_id: &str, line: String);
     /// 每个任务最多保留几条未执行记录（全局设置）。
     async fn skip_keep(&self) -> u32;
+    /// 软件的语言（全局设置），控制台说明行用。
+    async fn language(&self) -> String;
 }
 
 /// 软件里真实的服务器。
@@ -134,5 +136,13 @@ impl AutomationHost for ServerHost {
             .map(|settings| settings.automation_skip_keep)
             .unwrap_or(500)
             .clamp(1, 100_000)
+    }
+
+    async fn language(&self) -> String {
+        self.settings
+            .get()
+            .await
+            .map(|settings| settings.language)
+            .unwrap_or_default()
     }
 }

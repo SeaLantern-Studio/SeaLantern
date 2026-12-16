@@ -97,8 +97,10 @@ pub async fn get_system_fonts(
     settings_service(&services).system_fonts().await
 }
 
+/// 设置变了以后同步给桌面端：自动轻量模式、托盘菜单的语言。
 fn sync_auto_lightweight(app: &AppHandle, settings: &AppSettings) {
     app.state::<AutoLightweightState>()
         .configure(settings.auto_lightweight_minutes);
     tray::schedule_auto_lightweight(app);
+    tray::set_language(app, &settings.language);
 }

@@ -425,17 +425,24 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
                 "failed to initialize persisted network settings; continuing with direct network"
             );
         }
-        match services.settings().get().await {
-            Ok(settings) => app_handle
-                .state::<AutoLightweightState>()
-                .configure(settings.auto_lightweight_minutes),
-            Err(error) => tracing::error!(
-                error = %error,
-                "failed to initialize automatic lightweight mode setting"
-            ),
-        }
-        Ok::<AppServices, std::io::Error>(services)
+        let language = match services.settings().get().await {
+            Ok(settings) => {
+                app_handle
+                    .state::<AutoLightweightState>()
+                    .configure(settings.auto_lightweight_minutes);
+                settings.language
+            }
+            Err(error) => {
+                tracing::error!(
+                    error = %error,
+                    "failed to initialize automatic lightweight mode setting"
+                );
+                String::new()
+            }
+        };
+        Ok::<(AppServices, String), std::io::Error>((services, language))
     })?;
+    let (services, language) = services;
 
     // 前端提供自定义标题栏；macOS 仍使用 Overlay 承载系统交通灯。
     #[cfg(not(target_os = "macos"))]
@@ -446,7 +453,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         return Err(error.into());
     }
 
-    if let Err(error) = desktop::tray::setup(app) {
+    if let Err(error) = desktop::tray::setup(app, &language) {
         shutdown_services(&services);
         return Err(error);
     }

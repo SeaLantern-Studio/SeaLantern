@@ -914,9 +914,18 @@ pub struct OpenTarget {
     pub skip_id: Option<String>,
 }
 
+/// 推给页面的提醒：宿主按软件语言拼好的标题和正文、点开要打开的记录。
+/// 系统通知用同样的文字和记录，页面只负责显示。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AutomationNoticeView {
+    pub notice: AutomationNotice,
+    pub title: String,
+    pub body: String,
+    pub target: OpenTarget,
+}
+
 impl OpenTarget {
-    /// 点开这条提醒要打开的记录（系统通知用）。页面提示在前端算
-    /// （`src/components/views/automation/automationNotice.ts` 的 `noticeTarget`），改这里时那边要一起改。
+    /// 点开这条提醒要打开的记录（系统通知和页面提示都用它）。
     pub fn for_notice(notice: &AutomationNotice) -> Self {
         match notice {
             AutomationNotice::Failed { server_id, task_id, run_id, .. }

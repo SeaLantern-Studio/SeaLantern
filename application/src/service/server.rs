@@ -718,19 +718,22 @@ impl CoreServerService {
                 managed.terminal.take_output(TerminalStream::Stderr),
             )
         };
-        // 控制台空行策略来自全局设置（读取失败时回落到默认丢弃）。
-        let drop_empty_line = self
-            .settings_service
-            .get()
-            .await
+        // 控制台空行策略、说明行的语言来自全局设置（读取失败时回落到默认）。
+        let settings = self.settings_service.get().await.ok();
+        let drop_empty_line = settings
+            .as_ref()
             .map(|settings| settings.console_drop_empty_line)
             .unwrap_or(true);
+        let language = settings
+            .map(|settings| settings.language)
+            .unwrap_or_default();
         let recorder = LogRecorder::start(
             id_str.clone(),
             &instance.directory,
             stdout,
             stderr,
             drop_empty_line,
+            sealantern_i18n::t(&language, "console.server_starting", &[]),
         )
         .await;
         if let Some(managed) = self.processes_lock()?.get_mut(&id_str) {

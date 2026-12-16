@@ -129,12 +129,14 @@ impl LogRecorder {
     ///
     /// `drop_empty_line` 为 `true` 时丢弃空白行（进程输出的空行通常无信息量）；
     /// 为 `false` 时原样保留（部分服务器可能输出有意义的空行）。
+    /// `starting_note` 是开头写的一行说明（「服务器启动中...」，按软件语言）。
     pub async fn start(
         instance_id: impl Into<String>,
         directory: &Path,
         stdout: Option<TerminalOutput>,
         stderr: Option<TerminalOutput>,
         drop_empty_line: bool,
+        starting_note: String,
     ) -> Self {
         let instance_id = instance_id.into();
         let database = match open_instance_database(directory).await {
@@ -192,7 +194,7 @@ impl LogRecorder {
         // 启动说明日志（Sea Lantern 来源）：落库后同样广播实时事件，
         // 与进程输出行的"持久化 + 推送"行为保持一致。
         if let Some(writer) = &writer {
-            submit_system_line(writer, instance_id.clone(), "服务器启动中...".to_owned());
+            submit_system_line(writer, instance_id.clone(), starting_note);
         }
 
         Self { instance_id, writer, readers }
@@ -300,7 +302,15 @@ mod tests {
         let stdout = terminal.take_output(TerminalStream::Stdout);
 
         let mut receiver = subscribe_log_events();
-        let recorder = LogRecorder::start("server-a", directory.path(), stdout, None, true).await;
+        let recorder = LogRecorder::start(
+            "server-a",
+            directory.path(),
+            stdout,
+            None,
+            true,
+            "服务器启动中...".to_owned(),
+        )
+        .await;
         // 给读取任务调度窗口，确保进程输出被读取后再收敛。
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         let _ = daemon.wait().expect("子进程应正常退出");

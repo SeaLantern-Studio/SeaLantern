@@ -63,6 +63,8 @@ struct FakeHost {
     print_ready: bool,
     /// 停止时服务器一直不退出。
     stop_hangs: std::sync::atomic::AtomicBool,
+    /// 软件语言。
+    language: std::sync::Mutex<String>,
 }
 
 fn log_event(line: &str) -> LogEvent {
@@ -90,6 +92,7 @@ impl FakeHost {
             lifecycle: broadcast::channel(16).0,
             print_ready,
             stop_hangs: std::sync::atomic::AtomicBool::new(false),
+            language: std::sync::Mutex::new("zh-CN".into()),
         }
     }
 
@@ -210,6 +213,10 @@ impl AutomationHost for FakeHost {
 
     async fn skip_keep(&self) -> u32 {
         500
+    }
+
+    async fn language(&self) -> String {
+        self.language.lock().unwrap().clone()
     }
 }
 
@@ -1335,6 +1342,25 @@ async fn each_step_leaves_a_line_in_the_console() {
             "[自动任务·每日公告] 结束任务，记为成功",
         ]
     );
+}
+
+/// 控制台说明按软件语言写。
+#[tokio::test]
+async fn console_lines_follow_the_language() {
+    let fixture = Fixture::new(false).await;
+    fixture.host().set_running(true);
+    *fixture.host().language.lock().unwrap() = "en-US".into();
+    let task = fixture
+        .service
+        .create(draft(vec![
+            command("a1", "say hi", WhenUnmet::Fail),
+            backup(BackupWhenRunning::Skip),
+        ]))
+        .await
+        .unwrap();
+    fixture.service.run_now(SERVER, &task.id).await.unwrap();
+    fixture.settle(&task.id).await;
+    assert_eq!(fixture.host().notes()[0], "[Automation · 每日公告] Send command: say hi");
 }
 
 #[tokio::test]

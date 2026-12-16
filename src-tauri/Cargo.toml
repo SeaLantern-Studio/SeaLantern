@@ -25,6 +25,7 @@ sealantern-core = { path = "../crates/core" }
 sealantern-infra = { path = "../crates/infra" }
 sealantern-application = { path = "../application" }
 sealantern-contract = { path = "../crates/contract" }
+sealantern-i18n = { path = "../crates/i18n" }
 async-trait = "0.1.91"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

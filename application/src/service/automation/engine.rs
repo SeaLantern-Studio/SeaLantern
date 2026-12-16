@@ -491,6 +491,7 @@ impl<H: AutomationHost> CoreAutomationService<H> {
             early: None,
             recording: None,
             task_name: run.task_name.clone(),
+            language: self.host.language().await,
             scopes: Scopes::new(run.trigger.variables.clone()),
             rounds: Vec::new(),
         };
@@ -602,6 +603,8 @@ struct Execution<'a, H: AutomationHost> {
     recording: Option<Recording>,
     /// 控制台说明行里显示的任务名（写说明的地方大多拿不到 `run`）。
     task_name: String,
+    /// 控制台说明行的语言（这次执行开始时的软件语言）。
+    language: String,
     /// 现在能用的变量（事件变量、监听匹配到的、循环变量、设置的）。
     scopes: Scopes,
     /// 所在的各层循环（由外到内）的第几轮。
@@ -647,12 +650,16 @@ impl<H: AutomationHost> Execution<'_, H> {
         }
     }
 
-    /// 在控制台写一行说明：`[自动任务·任务名] …`。
-    async fn note(&self, text: impl std::fmt::Display) {
-        self.service
-            .host
-            .console_note(self.server_id, format!("[自动任务·{}] {text}", self.task_name))
-            .await;
+    /// 按这次执行的语言取文字。
+    fn text(&self, key: &str, params: &[(&str, &str)]) -> String {
+        sealantern_i18n::t(&self.language, key, params)
+    }
+
+    /// 在控制台写一行说明：`[自动任务·任务名] …`，`key` 是说明的文字。
+    async fn note(&self, key: &str, params: &[(&str, &str)]) {
+        let text = self.text(key, params);
+        let line = self.text("automation.note_line", &[("task", &self.task_name), ("text", &text)]);
+        self.service.host.console_note(self.server_id, line).await;
     }
 
     fn subscribe(&self) -> Subscriptions {
@@ -714,12 +721,12 @@ impl<H: AutomationHost> Execution<'_, H> {
                     AutomationAction::RecordStart { .. } => {
                         let logs = self.service.host.subscribe_logs();
                         self.recording = Some(Recording::start(logs, self.server_id.to_owned()));
-                        self.note("开始记录").await;
+                        self.note("automation.note_record_start", &[]).await;
                         StepResult::Done(None)
                     }
                     AutomationAction::RecordStop { .. } => match self.recording.take() {
                         Some(recording) => {
-                            self.note("结束记录").await;
+                            self.note("automation.note_record_stop", &[]).await;
                             run.recordings.push(recording.finish().await);
                             StepResult::Done(None)
                         }
@@ -1034,7 +1041,8 @@ impl<H: AutomationHost> Execution<'_, H> {
                     if command.is_empty() {
                         continue;
                     }
-                    self.note(format!("发送命令：{command}")).await;
+                    self.note("automation.note_command", &[("command", command)])
+                        .await;
                     if let Err(error) = host.send_command(server, command).await {
                         return StepResult::Failed(
                             RunMessage::new("command_failed").with("detail", error.detail),
@@ -1044,7 +1052,8 @@ impl<H: AutomationHost> Execution<'_, H> {
                 StepResult::Done(None)
             }
             AutomationAction::Wait { seconds, .. } => {
-                self.note(format!("等待 {seconds} 秒")).await;
+                self.note("automation.note_wait", &[("seconds", &seconds.to_string())])
+                    .await;
                 if self.sleep(Duration::from_secs(u64::from(*seconds))).await {
                     StepResult::Done(None)
                 } else {
@@ -1060,7 +1069,7 @@ impl<H: AutomationHost> Execution<'_, H> {
                     Err(result) => return result,
                 }
                 let logs = host.subscribe_logs();
-                self.note("启动服务器").await;
+                self.note("automation.note_start", &[]).await;
                 if let Err(error) = host.start(server).await {
                     return StepResult::Failed(
                         RunMessage::new("start_failed").with("detail", error.detail),
@@ -1080,7 +1089,7 @@ impl<H: AutomationHost> Execution<'_, H> {
                 }
                 let force_after =
                     force_after_seconds.map(|seconds| Duration::from_secs(u64::from(seconds)));
-                self.note("停止服务器").await;
+                self.note("automation.note_stop", &[]).await;
                 // 等服务器退出时可以取消：取消后不再等，服务器自己继续关闭
                 let stopped = tokio::select! {
                     result = host.stop(server, force_after) => result,
@@ -1095,7 +1104,7 @@ impl<H: AutomationHost> Execution<'_, H> {
             }
             AutomationAction::Restart { wait_ready, timeout_seconds, .. } => {
                 let logs = host.subscribe_logs();
-                self.note("重启服务器").await;
+                self.note("automation.note_restart", &[]).await;
                 if let Err(error) = host.restart(server).await {
                     return StepResult::Failed(
                         RunMessage::new("restart_failed").with("detail", error.detail),
@@ -1118,7 +1127,7 @@ impl<H: AutomationHost> Execution<'_, H> {
                             return StepResult::Failed(RunMessage::new("server_running"));
                         }
                         BackupWhenRunning::StopAndResume => {
-                            self.note("备份前先停止服务器").await;
+                            self.note("automation.note_backup_stop_first", &[]).await;
                             // 和“停止服务器”一样可以取消；取消时不备份，也不再启动
                             let stopped = tokio::select! {
                                 result = host.stop(server, Some(BACKUP_STOP_FORCE_AFTER)) => result,
@@ -1134,12 +1143,13 @@ impl<H: AutomationHost> Execution<'_, H> {
                     },
                     Err(result) => return result,
                 };
-                self.note(format!("备份：{}", backup_contents(contents)))
+                let contents_text = backup_contents(&self.language, contents);
+                self.note("automation.note_backup", &[("contents", &contents_text)])
                     .await;
                 let backup = host.backup(server, contents).await;
                 // 备份失败也要把服务器启动回来
                 let resumed = if resume {
-                    self.note("备份结束，重新启动服务器").await;
+                    self.note("automation.note_backup_restart", &[]).await;
                     Some(host.start(server).await)
                 } else {
                     None
@@ -1161,25 +1171,35 @@ impl<H: AutomationHost> Execution<'_, H> {
             }
             AutomationAction::Listen { matcher, timeout_seconds, .. } => {
                 let subscriptions = self.early.take().unwrap_or_else(|| self.subscribe());
-                self.note(format!(
-                    "监听「{}」，最多 {timeout_seconds} 秒",
-                    describe_matcher(matcher)
-                ))
+                let event = describe_matcher(&self.language, matcher);
+                self.note(
+                    "automation.note_listen",
+                    &[("event", &event), ("seconds", &timeout_seconds.to_string())],
+                )
                 .await;
                 let result = self.listen(matcher, *timeout_seconds, subscriptions).await;
                 match &result {
-                    StepResult::Listened(Some(_), _) => self.note("监听结束：已等到").await,
+                    StepResult::Listened(Some(_), _) => {
+                        self.note("automation.note_listen_matched", &[]).await;
+                    }
                     StepResult::Listened(None, _) => {
-                        self.note(format!("监听结束：{timeout_seconds} 秒内没有等到"))
-                            .await;
+                        self.note(
+                            "automation.note_listen_timeout",
+                            &[("seconds", &timeout_seconds.to_string())],
+                        )
+                        .await;
                     }
                     _ => {}
                 }
                 result
             }
             AutomationAction::End { success, .. } => {
-                let outcome = if *success { "成功" } else { "失败" };
-                self.note(format!("结束任务，记为{outcome}")).await;
+                let key = if *success {
+                    "automation.note_end_success"
+                } else {
+                    "automation.note_end_failure"
+                };
+                self.note(key, &[]).await;
                 StepResult::End(*success)
             }
             AutomationAction::Notify { title, message, .. } => {
@@ -1191,7 +1211,8 @@ impl<H: AutomationHost> Execution<'_, H> {
                     Ok(rendered) => rendered,
                     Err(error) => return StepResult::Failed(error.message()),
                 };
-                self.note(format!("桌面通知：{title}")).await;
+                self.note("automation.note_notify", &[("title", &title)])
+                    .await;
                 self.service.notices.send(AutomationNotice::Message {
                     server_id: self.server_id.to_owned(),
                     task_id: self.task_id.to_owned(),
@@ -1334,54 +1355,55 @@ async fn until_cancelled(cancel: &mut watch::Receiver<bool>) {
     }
 }
 
-/// 控制台说明里的事件描述，和编辑页的中文名称一致。
-fn describe_matcher(matcher: &EventMatcher) -> String {
-    let label = match matcher.event {
-        AutomationEventKind::PlayerJoin => "玩家加入",
-        AutomationEventKind::PlayerLeave => "玩家退出",
-        AutomationEventKind::PlayerLogin => "玩家登录",
-        AutomationEventKind::PlayerChat => "玩家聊天",
-        AutomationEventKind::PlayerAdvancement => "获得进度",
-        AutomationEventKind::ServerReady => "启动完成",
-        AutomationEventKind::ServerLag => "服务器卡顿",
-        AutomationEventKind::ServerStarted => "服务器启动",
-        AutomationEventKind::ServerStopped => "服务器停止",
-        AutomationEventKind::ServerCrashed => "异常退出",
-        AutomationEventKind::Custom => {
-            let parts: Vec<String> =
-                [("前缀", &matcher.prefix_pattern), ("正文", &matcher.body_pattern)]
-                    .into_iter()
-                    .filter(|(_, pattern)| !pattern.trim().is_empty())
-                    .map(|(part, pattern)| format!("{part}匹配 {}", pattern.trim()))
-                    .collect();
-            return format!("日志{}", parts.join("、"));
-        }
-    };
+/// 控制台说明里的事件描述，事件名和编辑页的一致。
+fn describe_matcher(language: &str, matcher: &EventMatcher) -> String {
+    let t = |key: &str, params: &[(&str, &str)]| sealantern_i18n::t(language, key, params);
+    let list = t("common.list_separator", &[]);
+    if matcher.event == AutomationEventKind::Custom {
+        let parts: Vec<String> = [
+            ("automation.matcher_prefix", &matcher.prefix_pattern),
+            ("automation.matcher_body", &matcher.body_pattern),
+        ]
+        .into_iter()
+        .filter(|(_, pattern)| !pattern.trim().is_empty())
+        .map(|(key, pattern)| t(key, &[("pattern", pattern.trim())]))
+        .collect();
+        return t("automation.matcher_custom", &[("parts", &parts.join(&list))]);
+    }
+    let event = serde_json::to_value(matcher.event)
+        .ok()
+        .and_then(|value| value.as_str().map(str::to_owned))
+        .unwrap_or_default();
+    let label = t(&format!("automation.event_{event}"), &[]);
     let mut filters = Vec::new();
     if !matcher.players.is_empty() {
-        filters.push(matcher.players.join("、"));
+        filters.push(matcher.players.join(&list));
     }
     if matcher.event == AutomationEventKind::PlayerChat && !matcher.keyword.trim().is_empty() {
-        filters.push(format!("包含「{}」", matcher.keyword.trim()));
+        filters.push(t("automation.matcher_keyword", &[("keyword", matcher.keyword.trim())]));
     }
     if filters.is_empty() {
-        label.to_owned()
+        label
     } else {
-        format!("{label}（{}）", filters.join("，"))
+        let filters = filters.join(&t("common.clause_separator", &[]));
+        t("automation.matcher_filtered", &[("event", &label), ("filters", &filters)])
     }
 }
 
 /// 控制台说明里的备份内容。
-fn backup_contents(contents: &[BackupContentType]) -> String {
+fn backup_contents(language: &str, contents: &[BackupContentType]) -> String {
     contents
         .iter()
-        .map(|content| match content {
-            BackupContentType::World => "世界",
-            BackupContentType::Config => "配置",
-            BackupContentType::Plugins => "插件",
-            BackupContentType::Core => "核心",
-            BackupContentType::Logs => "日志",
+        .map(|content| {
+            let name = match content {
+                BackupContentType::World => "world",
+                BackupContentType::Config => "config",
+                BackupContentType::Plugins => "plugins",
+                BackupContentType::Core => "core",
+                BackupContentType::Logs => "logs",
+            };
+            sealantern_i18n::t(language, &format!("automation.backup_{name}"), &[])
         })
         .collect::<Vec<_>>()
-        .join("、")
+        .join(&sealantern_i18n::t(language, "common.list_separator", &[]))
 }

@@ -1,12 +1,13 @@
 //! 自动任务事件转发：把要告诉用户的事和状态变化推给前端。
 //!
-//! - `automation-notice`：执行失败、没执行、“桌面通知”动作（[`AutomationNotice`]）。
+//! - `automation-notice`：执行失败、没执行、“桌面通知”动作（[`AutomationNoticeView`]：
+//!   按软件语言拼好的标题、正文和点开要打开的记录，页面直接显示）。
 //!   发系统通知还是页面提示在这里决定（[`deliver_by_system`]），引擎不知道前台；
 //! - `automation-changed`：某个任务的进度、状态有变化，前端据此刷新。
 
 use sealantern_application::port::{AutomationService, InstanceService, SettingsService};
 use sealantern_application::services::AppServices;
-use sealantern_contract::automation::{AutomationNotice, OpenTarget};
+use sealantern_contract::automation::{AutomationNotice, AutomationNoticeView, OpenTarget};
 use sealantern_core::instance::InstanceId;
 use tauri::{AppHandle, Emitter};
 use tokio::sync::broadcast::{Receiver, error::RecvError};
@@ -41,9 +42,10 @@ fn spawn_notice_forwarder(
             match receiver.recv().await {
                 Ok(notice) => {
                     let foreground = automation_notice::is_foreground(&app);
-                    if deliver_by_system(notice.wants_system(), foreground) {
-                        show_system_notice(&app, &services, &notice).await;
-                    } else if let Err(error) = app.emit("automation-notice", &notice) {
+                    let view = notice_view(&services, notice).await;
+                    if deliver_by_system(view.notice.wants_system(), foreground) {
+                        show_system_notice(&app, &view);
+                    } else if let Err(error) = app.emit("automation-notice", &view) {
                         tracing::warn!(target: TARGET, error = %error, "failed to emit automation notice");
                     }
                 }
@@ -56,8 +58,8 @@ fn spawn_notice_forwarder(
     });
 }
 
-/// 按软件当前的语言拼好文字，发系统通知。
-async fn show_system_notice(app: &AppHandle, services: &AppServices, notice: &AutomationNotice) {
+/// 按软件当前的语言拼好标题和正文，算好点开要打开的记录。
+async fn notice_view(services: &AppServices, notice: AutomationNotice) -> AutomationNoticeView {
     let server_id = notice.server_id();
     let server_name = match InstanceId::new(server_id) {
         Ok(id) => services
@@ -76,12 +78,18 @@ async fn show_system_notice(app: &AppHandle, services: &AppServices, notice: &Au
         .await
         .map(|settings| settings.language)
         .unwrap_or_default();
-    let (title, body) = Texts::new(&language).notice(notice, &server_name);
+    let (title, body) = Texts::new(&language).notice(&notice, &server_name);
+    let target = OpenTarget::for_notice(&notice);
+    AutomationNoticeView { notice, title, body, target }
+}
+
+/// 发系统通知。
+fn show_system_notice(app: &AppHandle, view: &AutomationNoticeView) {
     let notification = SystemNotification {
-        title,
-        body,
+        title: view.title.clone(),
+        body: view.body.clone(),
         kind: automation_notice::NOTIFICATION_KIND.to_owned(),
-        data: serde_json::to_string(&OpenTarget::for_notice(notice)).unwrap_or_default(),
+        data: serde_json::to_string(&view.target).unwrap_or_default(),
     };
     notification::show(app, &notification);
 }

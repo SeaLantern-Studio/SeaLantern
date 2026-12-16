@@ -1,78 +1,30 @@
-//! 自动任务系统通知的文字。
+//! 自动任务提醒的文字（系统通知和页面提示共用）。
 //!
-//! 系统通知可能在页面不在时发出（轻量模式下窗口已销毁），所以由这里拼文字，
-//! 直接读前端的语言文件，写法和前端页面提示一致。页面提示的文字在
-//! `src/components/views/automation/automationNotice.ts` 的 `noticeText`，
-//! 改这里的文字时那边要一起改，反过来也一样。
-//! 自动任务的文案只有简体中文和英文，其他语言和前端一样回退到英文。
-
-use std::sync::LazyLock;
+//! 提醒可能在页面不在时发出（轻量模式下窗口已销毁），所以由宿主按软件语言拼好，
+//! 页面直接显示。文字在 `crates/i18n/locales/`；失败原因（`msg_*`）前端也有一份
+//! （执行详情用），改的时候两边一起改。
 
 use sealantern_contract::automation::{AutomationNotice, RunError, RunTriggerKind, SkippedTrigger};
-use serde_json::Value;
-
-const FALLBACK: &str = "en-US";
-
-static LOCALES: LazyLock<Vec<(&'static str, Value)>> = LazyLock::new(|| {
-    [
-        ("zh-CN", include_str!("../../../src/language/zh-CN.json")),
-        ("en-US", include_str!("../../../src/language/en-US.json")),
-    ]
-    .into_iter()
-    .map(|(code, raw)| {
-        let value = serde_json::from_str(raw).unwrap_or_else(|error| {
-            tracing::error!(code, %error, "failed to parse locale file");
-            Value::Null
-        });
-        (code, value)
-    })
-    .collect()
-});
 
 /// 某种语言的文案。
 pub struct Texts {
-    locale: &'static str,
+    locale: String,
 }
 
 impl Texts {
     pub fn new(language: &str) -> Self {
-        let locale = LOCALES
-            .iter()
-            .map(|(code, _)| *code)
-            .find(|code| *code == language)
-            .unwrap_or(FALLBACK);
-        Self { locale }
+        Self { locale: language.to_owned() }
     }
 
-    fn lookup(&self, key: &str, locale: &str) -> Option<String> {
-        let (_, root) = LOCALES.iter().find(|(code, _)| *code == locale)?;
-        key.split('.')
-            .try_fold(&root["sealantern"], |node, part| node.get(part))?
-            .as_str()
-            .map(str::to_owned)
-    }
-
-    fn has(&self, key: &str) -> bool {
-        self.lookup(key, self.locale)
-            .or_else(|| self.lookup(key, FALLBACK))
-            .is_some()
-    }
-
-    /// 取文案并填参数（`{{name}}`）；当前语言没有时用英文，都没有时返回键名。
+    /// 取文案并填参数（`%{name}`）；当前语言没有时用英文，都没有时返回键名。
     pub fn t(&self, key: &str, params: &[(&str, &str)]) -> String {
-        let template = self
-            .lookup(key, self.locale)
-            .or_else(|| self.lookup(key, FALLBACK))
-            .unwrap_or_else(|| key.to_owned());
-        params
-            .iter()
-            .fold(template, |text, (name, value)| text.replace(&format!("{{{{{name}}}}}"), value))
+        sealantern_i18n::t(&self.locale, key, params)
     }
 
     /// 后端给的说明代码翻成文字；没有译文时直接用代码。
     fn message(&self, code: &str, params: &[(&str, &str)]) -> String {
         let key = format!("automation.msg_{code}");
-        if self.has(&key) {
+        if sealantern_i18n::has(&self.locale, &key) {
             self.t(&key, params)
         } else {
             code.to_owned()
@@ -106,7 +58,7 @@ impl Texts {
                 .values()
                 .cloned()
                 .collect::<Vec<_>>()
-                .join("，"),
+                .join(&self.t("common.clause_separator", &[])),
         }
     }
 
@@ -215,9 +167,11 @@ mod tests {
     }
 
     #[test]
-    fn other_languages_fall_back_to_english() {
-        let (title, _) = Texts::new("ja-JP").notice(&failed(None), "s");
+    fn every_language_has_its_own_text() {
+        let (title, body) = Texts::new("ja-JP").notice(&failed(Some(1)), "s");
+        assert_ne!(title, Texts::new("en-US").t("automation.notice_failed_title", &[]));
+        assert!(!body.contains("%{"), "{body}");
+        let (title, _) = Texts::new("xx-YY").notice(&failed(None), "s");
         assert_eq!(title, Texts::new("en-US").t("automation.notice_failed_title", &[]));
-        assert_ne!(title, "automation.notice_failed_title");
     }
 }
