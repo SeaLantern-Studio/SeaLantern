@@ -6,6 +6,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use sealantern_contract::backup::{BackupContentType, CreateBackupRequest};
 use sealantern_contract::server::ServerState;
+use sealantern_contract::settings::AUTOMATION_SKIP_KEEP_MAX;
 use sealantern_core::instance::InstanceId;
 use tokio::sync::broadcast;
 
@@ -130,12 +131,13 @@ impl AutomationHost for ServerHost {
     }
 
     async fn skip_keep(&self) -> u32 {
+        // 保存时已经校验过范围；手改配置文件写出范围的仍按上下限算
         self.settings
             .get()
             .await
-            .map(|settings| settings.automation_skip_keep)
-            .unwrap_or(500)
-            .clamp(1, 100_000)
+            .unwrap_or_default()
+            .automation_skip_keep
+            .clamp(1, AUTOMATION_SKIP_KEEP_MAX)
     }
 
     async fn language(&self) -> String {

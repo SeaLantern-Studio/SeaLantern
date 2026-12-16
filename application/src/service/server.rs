@@ -218,6 +218,18 @@ impl CoreServerService {
             .send(ServerLifecycleEvent { instance_id: id.to_owned(), kind });
     }
 
+    /// 停止后台退出检查（服务容器关闭时调用）。没启动过时什么也不做。
+    pub fn stop_exit_watcher(&self) {
+        if let Some(task) = self
+            .exit_watcher
+            .lock()
+            .ok()
+            .and_then(|mut watcher| watcher.take())
+        {
+            task.abort();
+        }
+    }
+
     /// 启动后台退出检查：没有人查状态时也能及时发现进程退出。已经启动过时不重复启动。
     pub fn start_exit_watcher(self: &Arc<Self>) {
         let Ok(mut watcher) = self.exit_watcher.lock() else {

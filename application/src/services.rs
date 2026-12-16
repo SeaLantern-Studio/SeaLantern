@@ -239,11 +239,12 @@ impl AppServices {
 
     /// 停止由服务容器启动的后台任务并关闭活动在线隧道。
     ///
-    /// 所有步骤都是幂等的；自动任务和代理监控的停止不会失败，在线隧道的
+    /// 所有步骤都是幂等的；自动任务、服务器退出检查和代理监控的停止不会失败，在线隧道的
     /// 底层错误则返回给宿主记录。宿主退出前应调用此方法，而不是依赖
     /// 丢弃句柄触发后台任务结束。
     pub async fn shutdown(&self) -> Result<(), sealantern_contract::OnlineTunnelServiceError> {
         self.inner.automation.stop_scheduler().await;
+        self.inner.server.stop_exit_watcher();
         self.inner.proxy_monitoring.stop().await;
         self.inner.online_tunnel.shutdown().await
     }

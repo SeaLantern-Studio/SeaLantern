@@ -114,7 +114,7 @@ pub struct AppSettings {
     pub max_log_lines: u32,
     pub console_drop_empty_line: bool,
 
-    /// 每个自动任务最多保留几条未执行记录，超出删最旧的。
+    /// 每个自动任务最多保留几条未执行记录，超出删最旧的。范围见 [`AUTOMATION_SKIP_KEEP_MAX`]。
     pub automation_skip_keep: u32,
 
     pub background_image: String,
@@ -217,6 +217,9 @@ impl Default for AppSettings {
     }
 }
 
+/// 每个自动任务最多保留的未执行记录条数上限（下限是 1）。
+pub const AUTOMATION_SKIP_KEEP_MAX: u32 = 100_000;
+
 impl AppSettings {
     /// 校验写入配置文件前必须满足的业务不变量。
     pub fn validate(&self) -> Result<(), SettingsValidationError> {
@@ -248,6 +251,12 @@ impl AppSettings {
             return Err(SettingsValidationError::new(
                 "auto_lightweight_minutes",
                 "must be between 1 and 1440 when set",
+            ));
+        }
+        if !(1..=AUTOMATION_SKIP_KEEP_MAX).contains(&self.automation_skip_keep) {
+            return Err(SettingsValidationError::new(
+                "automation_skip_keep",
+                "must be between 1 and 100000",
             ));
         }
         self.proxy.validate().map_err(|error| {
@@ -412,8 +421,9 @@ mod tests {
     use crate::proxy::{ProxyMode, ProxySettings};
 
     use super::{
-        AppSettings, DEFAULT_ACRYLIC_BLUR_LEVEL, DEFAULT_TUNNEL_JOIN_PORT,
-        DEFAULT_TUNNEL_LINK_LIFETIME, InstanceRegistrySection, SettingsGroup,
+        AUTOMATION_SKIP_KEEP_MAX, AppSettings, DEFAULT_ACRYLIC_BLUR_LEVEL,
+        DEFAULT_TUNNEL_JOIN_PORT, DEFAULT_TUNNEL_LINK_LIFETIME, InstanceRegistrySection,
+        SettingsGroup,
     };
 
     #[test]
@@ -461,6 +471,19 @@ mod tests {
                 .field(),
             "tunnel_host_link_lifetime"
         );
+    }
+
+    #[test]
+    fn validation_rejects_automation_skip_keep_out_of_range() {
+        for (value, ok) in
+            [(0, false), (1, true), (AUTOMATION_SKIP_KEEP_MAX, true), (100_001, false)]
+        {
+            let settings = AppSettings {
+                automation_skip_keep: value,
+                ..AppSettings::default()
+            };
+            assert_eq!(settings.validate().is_ok(), ok, "{value}");
+        }
     }
 
     #[test]

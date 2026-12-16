@@ -43,8 +43,6 @@ const consoleFontFamily = ref("");
 const consoleLetterSpacing = ref("0");
 const maxLogLines = ref("5000");
 const skipKeep = ref("500");
-/** 和后端的上限一致。 */
-const SKIP_KEEP_MAX = 100_000;
 const bgOpacity = ref("0.3");
 const bgBlur = ref("0");
 const bgBrightness = ref("1.0");
@@ -318,10 +316,8 @@ async function saveSettings() {
   settings.value.console_font_family = consoleFontFamily.value;
   settings.value.console_letter_spacing = parseInt(consoleLetterSpacing.value) || 0;
   settings.value.max_log_lines = parseInt(maxLogLines.value) || 5000;
-  settings.value.automation_skip_keep = Math.min(
-    Math.max(parseInt(skipKeep.value) || 500, 1),
-    SKIP_KEEP_MAX,
-  );
+  // 范围由后端校验（1～100000），超出时保存失败并提示
+  settings.value.automation_skip_keep = parseInt(skipKeep.value) || 500;
   settings.value.background_opacity = parseFloat(bgOpacity.value) || 0.3;
   settings.value.background_blur = parseInt(bgBlur.value) || 0;
   settings.value.background_brightness = parseFloat(bgBrightness.value) || 1.0;

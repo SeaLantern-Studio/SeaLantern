@@ -13,6 +13,10 @@ use super::event::{compile_pattern, matcher_patterns};
 use super::expr::{self, LOOP_MAX_ROUNDS};
 use super::schedule::Schedule;
 
+/// 「单次任务时间已过」的问题代码：保存时单独报成 [`DraftProblem::OncePassed`]，
+/// 检查文件时不算文件有误（只是不会再执行）。
+pub const ONCE_PASSED: &str = "once_passed";
+
 /// 和编辑器输入框的范围一致。
 const NAME_MAX_CHARS: usize = 100;
 const QUEUE_LIMIT: (u32, u32) = (1, 100);
@@ -54,7 +58,7 @@ pub fn normalize_draft(
     let Some(issue) = check_draft(draft, now).into_iter().next() else {
         return Ok(());
     };
-    if issue.message.code == "once_passed" {
+    if issue.message.code == ONCE_PASSED {
         return Err(DraftProblem::OncePassed);
     }
     Err(invalid(format!(
@@ -130,10 +134,11 @@ pub fn check_draft(draft: &AutomationTaskDraft, now: DateTime<Utc>) -> Vec<Draft
                 RunMessage::new("schedule_invalid").with("detail", error),
             )),
             Ok(schedule) => {
-                let never = schedule.next_after(now).is_none();
-                if schedule.is_once() && draft.enabled && never {
-                    issues.push(task_issue(IssueField::Schedule, RunMessage::new("once_passed")));
-                } else if !schedule.is_once() && never {
+                if schedule.once_passed(now) {
+                    if draft.enabled {
+                        issues.push(task_issue(IssueField::Schedule, RunMessage::new(ONCE_PASSED)));
+                    }
+                } else if schedule.next_after(now).is_none() {
                     // 例如 2 月 31 日、只限定了已经过去的年份：永远不会触发
                     issues
                         .push(task_issue(IssueField::Schedule, RunMessage::new("schedule_never")));
@@ -467,11 +472,7 @@ fn collect_issues<'a>(
                 } else if times.contains('{') {
                     // 带变量、表达式的只能执行时检查范围
                     issues.texts(IssueField::Times, [times.as_str()]);
-                } else if !expr::parse_number(times).is_some_and(|number| {
-                    number.fract().is_zero()
-                        && number >= 1.into()
-                        && number <= LOOP_MAX_ROUNDS.into()
-                }) {
+                } else if expr::loop_rounds(times).is_none() {
                     issues.push(
                         IssueField::Times,
                         RunMessage::new("loop_times").with("max", LOOP_MAX_ROUNDS),

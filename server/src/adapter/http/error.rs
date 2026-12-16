@@ -64,9 +64,6 @@ impl HttpError {
             AutomationServiceError::StorageFailed => {
                 (StatusCode::INTERNAL_SERVER_ERROR, "storage_failed")
             }
-            AutomationServiceError::OperationFailed => {
-                (StatusCode::INTERNAL_SERVER_ERROR, "operation_failed")
-            }
         };
         Self { status, code, message: error.to_string() }
     }

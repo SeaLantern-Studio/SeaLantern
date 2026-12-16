@@ -7,16 +7,9 @@
 //! - 格式化：每个条件一行，连接符放行首；括号后换行，里面缩进两格，右括号单独一行。
 
 use sealantern_contract::automation::{
-    CompareOp, Condition, ConditionGroup, ConditionItem, ConditionJoin, RunMessage,
+    CompareOp, Condition, ConditionGroup, ConditionItem, ConditionJoin, ConditionTextError,
+    RunMessage,
 };
-
-/// 表达式写错的地方（行、列从 1 起，列按字符数），前端按 `automation.condition_text_<code>` 翻译。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TextError {
-    pub line: u32,
-    pub column: u32,
-    pub message: RunMessage,
-}
 
 const INDENT: &str = "  ";
 
@@ -137,7 +130,7 @@ enum Token {
 }
 
 /// 表达式解析成条件树。最外层不需要括号；空的表达式是一个空组（保存时会提示）。
-pub fn parse(text: &str) -> Result<ConditionGroup, TextError> {
+pub fn parse(text: &str) -> Result<ConditionGroup, ConditionTextError> {
     let mut parser = Parser {
         chars: text.chars().collect(),
         position: 0,
@@ -191,18 +184,19 @@ fn describe(token: &Token) -> String {
 }
 
 impl Parser {
-    fn error_at(&self, at: usize, message: RunMessage) -> TextError {
+    fn error_at(&self, at: usize, message: RunMessage) -> ConditionTextError {
         let before = &self.chars[..at.min(self.chars.len())];
         let line = before.iter().filter(|c| **c == '\n').count() + 1;
         let column = before.iter().rev().take_while(|c| **c != '\n').count() + 1;
-        TextError {
+        // 列按字符数
+        ConditionTextError {
             line: line as u32,
             column: column as u32,
             message,
         }
     }
 
-    fn peek(&mut self) -> Result<(Token, usize), TextError> {
+    fn peek(&mut self) -> Result<(Token, usize), ConditionTextError> {
         if self.peeked.is_none() {
             let token = self.lex()?;
             self.peeked = Some(token);
@@ -210,7 +204,7 @@ impl Parser {
         Ok(self.peeked.clone().expect("peeked above"))
     }
 
-    fn next(&mut self) -> Result<(Token, usize), TextError> {
+    fn next(&mut self) -> Result<(Token, usize), ConditionTextError> {
         let token = self.peek()?;
         self.peeked = None;
         Ok(token)
@@ -220,7 +214,7 @@ impl Parser {
         self.chars.get(self.position + offset).copied()
     }
 
-    fn lex(&mut self) -> Result<(Token, usize), TextError> {
+    fn lex(&mut self) -> Result<(Token, usize), ConditionTextError> {
         while self.char_at(0).is_some_and(char::is_whitespace) {
             self.position += 1;
         }
@@ -266,7 +260,7 @@ impl Parser {
         Ok((token, start))
     }
 
-    fn lex_quoted(&mut self, start: usize) -> Result<(Token, usize), TextError> {
+    fn lex_quoted(&mut self, start: usize) -> Result<(Token, usize), ConditionTextError> {
         self.position += 1;
         let mut value = String::new();
         loop {
@@ -289,7 +283,7 @@ impl Parser {
     }
 
     /// 没有引号的值：`{…}`（里面什么都可以有，大括号配对）和普通字符连在一起，到空格或特殊符号为止。
-    fn lex_bare(&mut self, start: usize) -> Result<(Token, usize), TextError> {
+    fn lex_bare(&mut self, start: usize) -> Result<(Token, usize), ConditionTextError> {
         let mut value = String::new();
         while let Some(c) = self.char_at(0) {
             if c == '{' {
@@ -326,26 +320,27 @@ impl Parser {
         Ok((Token::Value(value), start))
     }
 
-    fn parse_or(&mut self) -> Result<ConditionItem, TextError> {
-        self.parse_chain(ConditionJoin::Any)
+    /// `a || b || …`：`||` 优先级最低，每一项是一串 `&&`。
+    fn parse_or(&mut self) -> Result<ConditionItem, ConditionTextError> {
+        self.parse_joined(Token::Or, ConditionJoin::Any, Self::parse_and)
     }
 
-    /// `a || b || …`（`Any`）或 `a && b && …`（`All`）；只有一项时就是那一项本身。
-    fn parse_chain(&mut self, join: ConditionJoin) -> Result<ConditionItem, TextError> {
-        let (separator, inner) = match join {
-            ConditionJoin::Any => (Token::Or, ConditionJoin::All),
-            ConditionJoin::All => (Token::And, ConditionJoin::All),
-        };
-        let mut items = vec![match join {
-            ConditionJoin::Any => self.parse_chain(inner)?,
-            ConditionJoin::All => self.parse_primary()?,
-        }];
+    /// `a && b && …`：每一项是一个比较或括号。
+    fn parse_and(&mut self) -> Result<ConditionItem, ConditionTextError> {
+        self.parse_joined(Token::And, ConditionJoin::All, Self::parse_primary)
+    }
+
+    /// 用 `separator` 连起来的若干项，连成 `join` 组；只有一项时就是那一项本身。
+    fn parse_joined(
+        &mut self,
+        separator: Token,
+        join: ConditionJoin,
+        item: fn(&mut Self) -> Result<ConditionItem, ConditionTextError>,
+    ) -> Result<ConditionItem, ConditionTextError> {
+        let mut items = vec![item(self)?];
         while self.peek()?.0 == separator {
             self.next()?;
-            items.push(match join {
-                ConditionJoin::Any => self.parse_chain(inner)?,
-                ConditionJoin::All => self.parse_primary()?,
-            });
+            items.push(item(self)?);
         }
         Ok(if items.len() == 1 {
             items.pop().expect("one item")
@@ -355,7 +350,7 @@ impl Parser {
     }
 
     /// 括号里的一组，或者一个比较。括号总是一个子组（括号里只有一个比较也算一组）。
-    fn parse_primary(&mut self) -> Result<ConditionItem, TextError> {
+    fn parse_primary(&mut self) -> Result<ConditionItem, ConditionTextError> {
         let (token, at) = self.next()?;
         match token {
             Token::Open => {

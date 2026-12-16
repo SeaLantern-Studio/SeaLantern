@@ -9,8 +9,8 @@
 //!   （[`EvalError`]），这一步按失败处理。
 
 use std::cmp::Ordering;
-use std::str::FromStr;
 
+use rust_decimal::prelude::ToPrimitive;
 use rust_decimal::{Decimal, RoundingStrategy};
 use sealantern_contract::automation::{
     CompareOp, ConditionCheck, ConditionGroup, ConditionItem, ConditionJoin, RunMessage,
@@ -272,16 +272,12 @@ pub fn parse_number(text: &str) -> Option<Decimal> {
     Decimal::from_str_exact(text).ok()
 }
 
-/// 保留 6 位小数、去掉末尾的 0，整数不带小数点。
+/// 保留 6 位小数、去掉末尾的 0，整数不带小数点。`normalize` 同时把 -0 变成 0。
 pub fn format_number(value: Decimal) -> String {
-    let value = value
+    value
         .round_dp_with_strategy(DECIMAL_PLACES, RoundingStrategy::MidpointAwayFromZero)
-        .normalize();
-    if value.is_zero() {
-        "0".to_owned()
-    } else {
-        value.to_string()
-    }
+        .normalize()
+        .to_string()
 }
 
 // ---------------------------------------------------------------------------
@@ -579,11 +575,16 @@ fn compare(left: &str, op: CompareOp, right: &str) -> Result<bool, EvalError> {
 /// 循环次数：替换后必须是 1 到 200 的整数。
 pub fn loop_times(text: &str, scopes: &Scopes) -> Result<u32, EvalError> {
     let value = render(text, scopes, true)?;
-    parse_number(&value)
+    loop_rounds(&value).ok_or(EvalError::LoopTimes { value })
+}
+
+/// 一段（已经替换过变量的）文字作为循环次数：1 到 200 的整数，否则为空。
+/// 保存时检查直接写的次数、执行时检查算出来的次数都用这一份规则。
+pub fn loop_rounds(value: &str) -> Option<u32> {
+    parse_number(value)
         .filter(|number| number.fract().is_zero())
-        .and_then(|number| u32::from_str(&number.normalize().to_string()).ok())
+        .and_then(|number| number.to_u32())
         .filter(|times| (1..=LOOP_MAX_ROUNDS).contains(times))
-        .ok_or(EvalError::LoopTimes { value })
 }
 
 #[cfg(test)]
@@ -700,6 +701,15 @@ mod tests {
         }
     }
 
+    #[test]
+    fn formatted_numbers_have_no_trailing_zeros_or_negative_zero() {
+        let number = |text: &str| Decimal::from_str_exact(text).unwrap();
+        assert_eq!(format_number(number("2.500")), "2.5");
+        assert_eq!(format_number(number("3.0")), "3");
+        assert_eq!(format_number(number("-0.0000001")), "0");
+        assert_eq!(format_number(number("0.1234567")), "0.123457");
+    }
+
     fn condition(left: &str, op: CompareOp, right: &str) -> Condition {
         Condition {
             left: left.into(),
@@ -795,6 +805,7 @@ mod tests {
         assert_eq!(loop_times("20", &vars), Ok(20));
         assert_eq!(loop_times("{= {n} * 2}", &vars), Ok(8));
         assert_eq!(loop_times("{= {n} / 2}", &vars), Ok(2));
+        assert_eq!(loop_times("3.0", &vars), Ok(3));
         for bad in ["0", "201", "2.5", "{= {n} / 3}", "abc", "-1"] {
             assert!(matches!(loop_times(bad, &vars), Err(EvalError::LoopTimes { .. })), "{bad}");
         }

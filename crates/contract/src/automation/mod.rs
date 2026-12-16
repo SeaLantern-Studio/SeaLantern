@@ -615,7 +615,7 @@ pub struct ConditionTextParse {
     pub error: Option<ConditionTextError>,
 }
 
-/// 表达式写错的地方（行、列从 1 起），前端按 `automation.condition_text_<code>` 翻译。
+/// 表达式写错的地方（行、列从 1 起，列按字符数），前端按 `automation.condition_text_<code>` 翻译。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConditionTextError {
     pub line: u32,

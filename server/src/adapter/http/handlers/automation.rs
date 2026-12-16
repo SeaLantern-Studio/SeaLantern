@@ -346,7 +346,7 @@ pub struct PatternTestRequest {
     /// 这个正则匹配一行日志的哪一段。
     pub part: LogPart,
     pub pattern: String,
-    #[serde(default)]
+    /// 和 Tauri 命令一样必填（前端总会带上，没有日志时是空数组）。
     pub lines: Vec<String>,
 }
 

@@ -114,6 +114,11 @@ impl Schedule {
         matches!(self, Self::Cron { once: true, .. })
     }
 
+    /// 单次执行、而且时间已经过了（不会再执行，不能启用）。
+    pub fn once_passed(&self, now: DateTime<Utc>) -> bool {
+        self.is_once() && self.next_after(now).is_none()
+    }
+
     /// `after` 之后（不含）的下一次触发时间；以后不会再触发时为空。
     pub fn next_after(&self, after: DateTime<Utc>) -> Option<DateTime<Utc>> {
         self.next_after_in(&Local, after)

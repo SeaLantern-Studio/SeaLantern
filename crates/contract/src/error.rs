@@ -35,7 +35,7 @@ impl std::error::Error for PlayerLookupError {}
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AutomationServiceError {
-    /// 指定的任务或执行记录不存在。
+    /// 指定的任务不存在。
     TaskNotFound,
     /// 指定的服务器不存在或不受信任。
     ServerNotFound,
@@ -49,8 +49,6 @@ pub enum AutomationServiceError {
     StorageFailed,
     /// 任务文件在打开之后被软件外面改过（或改坏、删掉），不覆盖。
     FileChanged,
-    /// 未分类的内部操作失败。
-    OperationFailed,
 }
 
 impl std::fmt::Display for AutomationServiceError {
@@ -63,7 +61,6 @@ impl std::fmt::Display for AutomationServiceError {
             Self::OncePassed => "one-time schedule is in the past",
             Self::StorageFailed => "automation storage failed",
             Self::FileChanged => "automation task file was changed outside the app",
-            Self::OperationFailed => "automation operation failed",
         };
         formatter.write_str(message)
     }

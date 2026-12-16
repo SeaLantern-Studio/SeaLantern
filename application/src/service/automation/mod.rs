@@ -30,9 +30,9 @@ use sealantern_contract::AutomationServiceError;
 use sealantern_contract::automation::{
     AutomationAction, AutomationChanged, AutomationFileProblem, AutomationLogFormat,
     AutomationNotice, AutomationPlannedRun, AutomationRun, AutomationRunPage, AutomationTask,
-    AutomationTaskDraft, AutomationTrigger, ConditionGroup, ConditionTextError, ConditionTextParse,
-    DraftInspection, LogPart, PatternTest, RunError, RunMessage, RunNowOutcome, RunStatus,
-    RunTrigger, RunningState, SkippedTrigger, SkippedTriggerPage,
+    AutomationTaskDraft, AutomationTrigger, ConditionGroup, ConditionTextParse, DraftInspection,
+    LogPart, PatternTest, RunError, RunMessage, RunNowOutcome, RunStatus, RunTrigger, RunningState,
+    SkippedTrigger, SkippedTriggerPage,
 };
 use sealantern_core::instance::InstanceId;
 use sealantern_feature::config::instance::DocumentStore;
@@ -40,8 +40,8 @@ use sealantern_feature::server::automation::event::is_ready_line;
 use sealantern_feature::server::automation::task_file::renumber_ids;
 use sealantern_feature::server::automation::task_store::{self, Fingerprint, TaskFile};
 use sealantern_feature::server::automation::{
-    AutomationTaskEntry, CompiledMatcher, DraftProblem, FileProblem, MissedTimes, ParsedLine,
-    Schedule, check_draft, condition_text, local_time_zone, normalize_draft, store,
+    AutomationTaskEntry, CompiledMatcher, DraftProblem, FileProblem, MissedTimes, ONCE_PASSED,
+    ParsedLine, Schedule, check_draft, condition_text, local_time_zone, normalize_draft, store,
 };
 use sealantern_feature::server::{
     InstanceDatabase, instance_database_exists, open_instance_database,
@@ -654,9 +654,7 @@ impl<H: AutomationHost> CoreAutomationService<H> {
         let draft = entry.to_draft(&server_id);
         let once_passed = match &draft.trigger {
             AutomationTrigger::Schedule { cron_expression } => Schedule::parse(cron_expression)
-                .is_ok_and(|schedule| {
-                    schedule.is_once() && schedule.next_after(Utc::now()).is_none()
-                }),
+                .is_ok_and(|schedule| schedule.once_passed(Utc::now())),
             AutomationTrigger::Event(_) => false,
         };
         Ok(AutomationTask {
@@ -1146,7 +1144,7 @@ fn load_files(server_id: &str, files: Vec<TaskFile>, now: DateTime<Utc>) -> Load
         let _ = normalize_draft(&mut draft, now);
         let issue = check_draft(&draft, now)
             .into_iter()
-            .find(|issue| issue.message.code != "once_passed");
+            .find(|issue| issue.message.code != ONCE_PASSED);
         if let Some(issue) = issue {
             let step = issue
                 .action_id
@@ -1441,9 +1439,10 @@ impl<H: AutomationHost> AutomationService for CoreAutomationService<H> {
                     .get(&key)
                     .ok_or(AutomationServiceError::TaskNotFound)?;
                 if enabled
-                    && slot.schedule.as_ref().is_some_and(|schedule| {
-                        schedule.is_once() && schedule.next_after(now).is_none()
-                    })
+                    && slot
+                        .schedule
+                        .as_ref()
+                        .is_some_and(|schedule| schedule.once_passed(now))
                 {
                     return Err(AutomationServiceError::OncePassed);
                 }
@@ -1841,14 +1840,7 @@ impl<H: AutomationHost> AutomationService for CoreAutomationService<H> {
     fn parse_condition(&self, text: &str) -> ConditionTextParse {
         match condition_text::parse(text) {
             Ok(condition) => ConditionTextParse { condition: Some(condition), error: None },
-            Err(error) => ConditionTextParse {
-                condition: None,
-                error: Some(ConditionTextError {
-                    line: error.line,
-                    column: error.column,
-                    message: error.message,
-                }),
-            },
+            Err(error) => ConditionTextParse { condition: None, error: Some(error) },
         }
     }
 

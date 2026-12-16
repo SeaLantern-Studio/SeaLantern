@@ -24,4 +24,4 @@ pub use store::TaskCounters;
 pub use task_file::{
     AutomationFileSettings, AutomationTaskEntry, DetectedFormat, FileProblem, TaskDocument,
 };
-pub use validate::{DraftProblem, check_draft, normalize_draft};
+pub use validate::{DraftProblem, ONCE_PASSED, check_draft, normalize_draft};
