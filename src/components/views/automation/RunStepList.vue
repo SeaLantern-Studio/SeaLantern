@@ -1,5 +1,6 @@
 <script setup lang="ts">
 /** 执行详情里的步骤列表（递归）：循环下面按轮折叠，失败的那一轮默认展开。 */
+import { ref } from "vue";
 import { CircleAlert, CircleCheck, Loader, SkipForward } from "lucide-vue-next";
 import { i18n } from "@language";
 import type { RunStep } from "@api/automation";
@@ -20,6 +21,25 @@ function stepTime(iso: string): string {
     minute: "2-digit",
     second: "2-digit",
   });
+}
+
+/**
+ * 每一轮展开了没有（点过的记在这里，没点过的按“失败的那一轮展开”）。收起的轮不渲染里面的
+ * 步骤：几万步的循环全渲染出来，打开详情要卡很久。
+ */
+const openRounds = ref(new Map<string, boolean>());
+
+function roundKey(index: number, round: number): string {
+  return `${index}-${round}`;
+}
+
+function roundOpen(index: number, group: { round: number; nodes: StepNode[] }): boolean {
+  return openRounds.value.get(roundKey(index, group.round)) ?? hasFailedStep(group.nodes);
+}
+
+function onToggle(index: number, round: number, event: Event) {
+  const open = (event.target as HTMLDetailsElement).open;
+  openRounds.value = new Map(openRounds.value).set(roundKey(index, round), open);
 }
 
 /** 步骤编号，在循环里时带上第几轮，例如“4（第 2 轮）”。 */
@@ -62,10 +82,11 @@ function numberText(step: RunStep): string {
             v-for="group in node.rounds"
             :key="group.round"
             class="auto-run-round"
-            :open="hasFailedStep(group.nodes)"
+            :open="roundOpen(index, group)"
+            @toggle="onToggle(index, group.round, $event)"
           >
             <summary>{{ i18n.t("automation.round_n", { n: group.round }) }}</summary>
-            <RunStepList :nodes="group.nodes" />
+            <RunStepList v-if="roundOpen(index, group)" :nodes="group.nodes" />
           </details>
         </div>
       </div>

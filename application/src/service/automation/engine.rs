@@ -130,6 +130,19 @@ enum Decision {
     Reject(AutomationServiceError),
 }
 
+/// 会停下来等一阵的步骤（等待、监听、启停服务器、备份）。
+fn blocks(action: &AutomationAction) -> bool {
+    matches!(
+        action,
+        AutomationAction::Wait { .. }
+            | AutomationAction::Listen { .. }
+            | AutomationAction::Start { .. }
+            | AutomationAction::Stop { .. }
+            | AutomationAction::Restart { .. }
+            | AutomationAction::Backup { .. }
+    )
+}
+
 /// 一次执行刚开始时的进度；任务没有动作时为空（读文件时会检查，这里只是兜底）。
 /// 排队数不在这里记，读的时候按队列长度填（`task_view`）。
 fn initial_progress(actions: &[AutomationAction], run_id: &str) -> Option<RunningState> {
@@ -564,6 +577,7 @@ impl<H: AutomationHost> CoreAutomationService<H> {
             language: self.host.language().await,
             scopes: Scopes::new(run.trigger.variables.clone()),
             rounds: Vec::new(),
+            last_saved: None,
         };
         context.save(&mut run).await;
         let mut flow = context.run_list(&mut run, &actions, 1).await;
@@ -604,7 +618,7 @@ impl<H: AutomationHost> CoreAutomationService<H> {
             Flow::Failed(error) => (RunStatus::Failed, Some(error)),
             Flow::Cancelled => (RunStatus::Cancelled, None),
         };
-        context.save(&mut run).await;
+        context.write(&mut run).await;
         if let (Some(database), Some(keep)) = (&database, settings.keep_runs)
             && let Err(error) = store::trim_runs(database, task_id, keep).await
         {
@@ -699,7 +713,13 @@ struct Execution<'a, H: AutomationHost> {
     scopes: Scopes,
     /// 所在的各层循环（由外到内）的第几轮。
     rounds: Vec<LoopRound>,
+    /// 上次把这次执行写进数据库、通知界面的时间；没写过为空。
+    last_saved: Option<std::time::Instant>,
 }
+
+/// 连续的快步骤（循环里设置变量等）最多多久写一次：每一步都整条重写的话，
+/// 几万步的循环会越跑越慢（记录越来越长，每一步都要重写一遍）。
+const SAVE_EVERY: Duration = Duration::from_secs(1);
 
 impl<H: AutomationHost> Execution<'_, H> {
     fn cancelled(&self) -> bool {
@@ -707,7 +727,17 @@ impl<H: AutomationHost> Execution<'_, H> {
     }
 
     /// 写库，并把内存里的进度更新成这一次的最新状态。
-    async fn save(&self, run: &mut AutomationRun) {
+    /// 记下进度：距上次写入不到 [`SAVE_EVERY`] 时先不写（改动留在 `run` 里，下一次写时一起写）。
+    async fn save(&mut self, run: &mut AutomationRun) {
+        if self.last_saved.is_some_and(|at| at.elapsed() < SAVE_EVERY) {
+            return;
+        }
+        self.write(run).await;
+    }
+
+    /// 马上写进数据库、通知界面（要停下来等的步骤开始前、执行结束时）。
+    async fn write(&mut self, run: &mut AutomationRun) {
+        self.last_saved = Some(std::time::Instant::now());
         {
             let mut runtime = self.service.runtime.lock().await;
             if let Some(active) = runtime
@@ -790,7 +820,12 @@ impl<H: AutomationHost> Execution<'_, H> {
                     checks: Vec::new(),
                 });
                 let step_index = run.steps.len() - 1;
-                self.save(run).await;
+                // 要停下来等的步骤马上写，界面上能看到正在等哪一步；快的步骤合并着写
+                if blocks(action) {
+                    self.write(run).await;
+                } else {
+                    self.save(run).await;
+                }
 
                 if matches!(action, AutomationAction::Loop { .. }) {
                     let flow = self.run_loop(run, action, step_index, current).await;
