@@ -66,6 +66,7 @@ _version: 1
 "automation.note_backup": "Sauvegarde : %{contents}"
 "automation.note_backup_restart": "Sauvegarde terminée, redémarrage du serveur"
 "automation.note_backup_stop_first": "Arrêter le serveur avant la sauvegarde"
+"automation.note_calibrate": "[Automatisation] Détection du format du journal"
 "automation.note_command": "Envoyer la commande : %{command}"
 "automation.note_end_failure": "Terminer la tâche comme échouée"
 "automation.note_end_success": "Terminer la tâche comme réussie"

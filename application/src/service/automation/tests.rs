@@ -2231,6 +2231,34 @@ async fn exit_unmet_branch_runs_only_when_all_rounds_pass() {
 }
 
 #[tokio::test]
+async fn before_round_exit_met_in_the_last_round_is_not_unmet() {
+    // “最多重试 3 次，都不成功才提醒”：第 3 次成功了不该提醒
+    let until_ok = LoopExit {
+        check: ExitCheck::BeforeRound,
+        condition: condition("{ok}", CompareOp::Eq, "1"),
+    };
+    let (fixture, run) = run_once(vec![
+        set("init", "ok", "0"),
+        repeat(
+            "loop",
+            "3",
+            Some(until_ok),
+            vec![when(
+                "last",
+                condition("{i}", CompareOp::Eq, "3"),
+                vec![set("done", "ok", "1")],
+                vec![],
+            )],
+            vec![say("unmet", "都失败了")],
+        ),
+    ])
+    .await;
+    assert!(fixture.host().commands().is_empty());
+    assert_eq!(run.steps[1].message.as_ref().unwrap().code, "loop_exit_after");
+    assert_eq!(run.steps[1].message.as_ref().unwrap().params["round"], "3");
+}
+
+#[tokio::test]
 async fn exit_unmet_branch_is_kept_but_never_runs_without_an_exit_condition() {
     // 编辑页关掉退出条件时分支里的步骤留着（灰显），执行时不会走到
     let (fixture, run) = run_once(vec![
@@ -2727,6 +2755,63 @@ async fn vanished_task_files_mark_their_runs() {
         .await
         .unwrap();
     assert!(!page.runs[0].task_deleted);
+}
+
+/// 用完次数自动停用后，在文件里改回启用：和在软件里重新启用一样重新计数，触发照常执行。
+#[tokio::test]
+async fn re_enabling_in_the_file_restarts_the_count() {
+    let fixture = Fixture::new(false).await;
+    let mut once = draft(vec![wait("w", 1)]);
+    once.settings.max_runs = Some(1);
+    let task = fixture.service.create(once).await.unwrap();
+    let task_key = key(&task.id);
+    let auto = || {
+        fixture
+            .service
+            .trigger(&task_key, schedule_trigger(), TriggerMode::Auto)
+    };
+    assert_eq!(auto().await.unwrap(), Accepted::Started);
+    fixture.settle(&task.id).await;
+    let path = task_store::tasks_dir(&fixture.dir).join("每日公告.yaml");
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("enabled: false"), "{text}");
+
+    std::fs::write(&path, text.replace("enabled: false\n", "")).unwrap();
+    fixture.service.reload_all().await.unwrap();
+    let viewed = fixture
+        .service
+        .get(SERVER, &task.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(viewed.draft.enabled);
+    assert_eq!(viewed.run_count, 0);
+    assert_eq!(auto().await.unwrap(), Accepted::Started);
+}
+
+/// 执行中文件被外面删掉：这次跑完，排队的移出，不再接受触发（不然会一直排队、一直执行）。
+#[tokio::test]
+async fn a_running_task_whose_file_vanishes_stops_taking_triggers() {
+    let fixture = Fixture::new(false).await;
+    let mut queued = draft(vec![wait("w", 3600)]);
+    queued.settings.when_running = WhenRunning::Queue;
+    let task = fixture.service.create(queued).await.unwrap();
+    let task_key = key(&task.id);
+    let auto = || {
+        fixture
+            .service
+            .trigger(&task_key, schedule_trigger(), TriggerMode::Auto)
+    };
+    assert_eq!(auto().await.unwrap(), Accepted::Started);
+    fixture.first_step_started(&task.id).await;
+    assert_eq!(auto().await.unwrap(), Accepted::Queued);
+
+    let path = task_store::tasks_dir(&fixture.dir).join("每日公告.yaml");
+    std::fs::remove_file(&path).unwrap();
+    fixture.service.reload_all().await.unwrap();
+    assert!(auto().await.is_err(), "no more triggers once the file is gone");
+    let active = fixture.service.active_runs(SERVER, &task.id).await.unwrap();
+    assert_eq!(active.len(), 1, "the queued run was dropped");
 }
 
 /// 总执行次数只记开始执行的；排队的占名额，移出队列后名额空出来，实际执行次数等于设定（问题 8）。

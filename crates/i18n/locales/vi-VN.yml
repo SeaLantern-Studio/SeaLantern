@@ -66,6 +66,7 @@ _version: 1
 "automation.note_backup": "Sao lưu: %{contents}"
 "automation.note_backup_restart": "Sao lưu xong, khởi động lại máy chủ"
 "automation.note_backup_stop_first": "Dừng máy chủ trước khi sao lưu"
+"automation.note_calibrate": "[Tác vụ tự động] Đang nhận diện định dạng nhật ký"
 "automation.note_command": "Gửi lệnh: %{command}"
 "automation.note_end_failure": "Kết thúc tác vụ, ghi là thất bại"
 "automation.note_end_success": "Kết thúc tác vụ, ghi là thành công"

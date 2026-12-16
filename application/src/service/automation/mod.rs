@@ -194,6 +194,14 @@ impl Slot {
         self.active.is_some() || !self.queue.is_empty()
     }
 
+    /// 任务文件写坏、没了，或服务器不再可用，而这个任务还在执行：这次跑完，排队的移出，
+    /// 不再接受触发。文件恢复正常后读文件时清掉标记、重新算下次时间。
+    fn stop_triggers(&mut self) {
+        self.broken = true;
+        self.drop_queue();
+        self.next_due = None;
+    }
+
     /// 正在执行时，现在手动执行能不能排到后面：设成排队等待、队列没满。
     fn can_enqueue(&self) -> bool {
         self.entry.settings.when_running == WhenRunning::Queue
@@ -402,6 +410,7 @@ impl<H: AutomationHost> CoreAutomationService<H> {
         let checked = self.saved_checkpoints(server_id, dir, &entries).await;
         let mut vanished = Vec::new();
         let mut appeared = Vec::new();
+        let mut recounted = Vec::new();
         {
             let mut runtime = self.runtime.lock().await;
             let runtime = &mut *runtime;
@@ -413,15 +422,15 @@ impl<H: AutomationHost> CoreAutomationService<H> {
                 if loaded.known_ids.contains(&key.task_id) {
                     // 文件写坏了：和停用一样，正在执行的那次跑完，排队的移出；不再触发
                     if slot.is_busy() {
-                        slot.broken = true;
-                        slot.drop_queue();
-                        slot.next_due = None;
+                        slot.stop_triggers();
                         return true;
                     }
                     return false;
                 }
-                // 文件没了（手删、恢复了旧备份）：没在执行就移出内存，记录标成已删除
+                // 文件没了（手删、恢复了旧备份）：没在执行就移出内存，记录标成已删除。
+                // 正在执行的和文件写坏一样：这次跑完，排队的移出，不再触发；跑完后下一次读文件时移出
                 if slot.is_busy() {
+                    slot.stop_triggers();
                     return true;
                 }
                 vanished.push(key.task_id.clone());
@@ -435,6 +444,19 @@ impl<H: AutomationHost> CoreAutomationService<H> {
                         let timing_changed = slot.entry.trigger != entry.trigger
                             || slot.entry.enabled != entry.enabled
                             || slot.broken;
+                        // 在文件里改启用、总执行次数，和在软件里改一样：停用时排队的移出，
+                        // 重新启用或改了次数就重新计数（否则用完次数自动停用的任务手动改回
+                        // 启用后，所有触发都被悄悄忽略）
+                        // （用完次数自动停用时内存里已经是停用，不算这种变化，排队的照样执行）
+                        if slot.entry.enabled && !entry.enabled {
+                            slot.drop_queue();
+                        }
+                        if slot.entry.settings.max_runs != entry.settings.max_runs
+                            || (entry.enabled && !slot.entry.enabled)
+                        {
+                            slot.started = Some(0);
+                            recounted.push(key.task_id.clone());
+                        }
                         slot.file = file;
                         slot.entry = entry;
                         slot.dir = dir.to_path_buf();
@@ -477,6 +499,16 @@ impl<H: AutomationHost> CoreAutomationService<H> {
         }
         if (!vanished.is_empty() || !appeared.is_empty()) && instance_database_exists(dir) {
             self.update_deleted_marks(dir, &vanished, &appeared).await;
+        }
+        if !recounted.is_empty()
+            && instance_database_exists(dir)
+            && let Ok(database) = self.database(dir).await
+        {
+            for task_id in &recounted {
+                if let Err(error) = store::reset_run_count(&database, task_id).await {
+                    tracing::warn!(target: TARGET, task_id, error = %error, "failed to reset the run count");
+                }
+            }
         }
         Ok(())
     }
@@ -597,7 +629,15 @@ impl<H: AutomationHost> CoreAutomationService<H> {
         }
         let mut runtime = self.runtime.lock().await;
         runtime.tasks.retain(|key, slot| {
-            slot.is_busy() || servers.iter().any(|(id, _)| id == &key.server_id)
+            if servers.iter().any(|(id, _)| id == &key.server_id) {
+                return true;
+            }
+            // 服务器删了或不再受信任：正在执行的那次跑完，排队的移出，不再触发
+            if slot.is_busy() {
+                slot.stop_triggers();
+                return true;
+            }
+            false
         });
         runtime
             .problems

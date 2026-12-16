@@ -2000,6 +2000,7 @@
     "schedule_error_minute": "0에서 59 사이의 분 값을 입력하세요",
     "schedule_error_date": "날짜를 선택하세요",
     "error_once_passed": "이미 지난 시간입니다. 이후 시간을 선택하세요",
+    "file_problem_file_unreadable": "파일을 읽을 수 없습니다 (권한 없음 또는 사용 중)",
     "service_error_queue_full": "대기열이 가득 찼습니다",
     "recent_logs_unavailable": "이 서버의 최근 로그를 읽지 못했습니다. 아래에 로그를 붙여 넣어 테스트하세요.",
     "pattern_sample_chat": "!접속",

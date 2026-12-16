@@ -66,6 +66,7 @@ _version: 1
 "automation.note_backup": "Sichern: %{contents}"
 "automation.note_backup_restart": "Sicherung fertig, Server wird wieder gestartet"
 "automation.note_backup_stop_first": "Server vor der Sicherung stoppen"
+"automation.note_calibrate": "[Automatisierung] Log-Format wird erkannt"
 "automation.note_command": "Befehl senden: %{command}"
 "automation.note_end_failure": "Aufgabe beenden, als fehlgeschlagen"
 "automation.note_end_success": "Aufgabe beenden, als erfolgreich"

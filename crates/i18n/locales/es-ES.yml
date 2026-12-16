@@ -66,6 +66,7 @@ _version: 1
 "automation.note_backup": "Copia de seguridad: %{contents}"
 "automation.note_backup_restart": "Copia terminada, iniciando el servidor de nuevo"
 "automation.note_backup_stop_first": "Detener el servidor antes de la copia"
+"automation.note_calibrate": "[Automatización] Detectando el formato del registro"
 "automation.note_command": "Enviar comando: %{command}"
 "automation.note_end_failure": "Terminar la tarea como fallida"
 "automation.note_end_success": "Terminar la tarea como correcta"

@@ -2000,6 +2000,7 @@
     "schedule_error_minute": "0～59 の分を入力してください",
     "schedule_error_date": "日付を選択してください",
     "error_once_passed": "この時刻は既に過ぎています。これより後の時刻を選択してください",
+    "file_problem_file_unreadable": "ファイルを読めません（権限がないか使用中）",
     "service_error_queue_full": "キューがいっぱいです",
     "recent_logs_unavailable": "このサーバーの最近のログを読み込めません。下にログを貼り付けてテストできます。",
     "pattern_sample_chat": "!オンライン",

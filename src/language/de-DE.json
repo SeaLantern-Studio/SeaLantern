@@ -2000,6 +2000,7 @@
     "schedule_error_minute": "Bitte eine Minute von 0 bis 59 eingeben",
     "schedule_error_date": "Bitte ein Datum wählen",
     "error_once_passed": "Dieser Zeitpunkt ist bereits vorbei. Bitte wähle einen späteren.",
+    "file_problem_file_unreadable": "Datei nicht lesbar (keine Berechtigung oder in Verwendung)",
     "service_error_queue_full": "Die Warteschlange ist voll",
     "recent_logs_unavailable": "Das aktuelle Log dieses Servers ist nicht lesbar. Logzeilen zum Testen unten einfügen.",
     "pattern_sample_chat": "!online",

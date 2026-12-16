@@ -123,9 +123,50 @@ pub async fn scan(instance_dir: &Path) -> Result<Vec<TaskFile>, TaskStoreError> 
     paths.sort();
     let mut files = Vec::with_capacity(paths.len());
     for path in paths {
-        files.push(read_file(path).await?);
+        match read_file(path.clone()).await {
+            Ok(file) => files.push(file),
+            // 列出来之后、读之前被删了：当它不在
+            Err(TaskStoreError::Io { source, .. })
+                if source.kind() == std::io::ErrorKind::NotFound => {}
+            // 一个文件读不了（没有权限、被占用）只影响它自己，别的任务照常读
+            Err(error) => files.push(unreadable(path, &error)),
+        }
     }
     Ok(files)
+}
+
+/// 只读文件开头一段，尽量认出任务 ID 和名字。
+async fn read_head(path: &Path) -> (Option<String>, Option<String>) {
+    use tokio::io::AsyncReadExt;
+    const HEAD_BYTES: u64 = 64 * 1024;
+    let mut head = Vec::new();
+    let read = async {
+        tokio::fs::File::open(path)
+            .await?
+            .take(HEAD_BYTES)
+            .read_to_end(&mut head)
+            .await
+    };
+    if read.await.is_err() {
+        return (None, None);
+    }
+    task_file::lenient_identity(&String::from_utf8_lossy(&head))
+}
+
+/// 读不了的文件：列为文件有误，拿不到任务 ID。
+fn unreadable(path: PathBuf, error: &TaskStoreError) -> TaskFile {
+    TaskFile {
+        revision: format!("unreadable-{error}"),
+        file_created: Utc::now(),
+        parsed: Err(FileProblem {
+            line: None,
+            column: None,
+            message: sealantern_contract::automation::RunMessage::new("file_unreadable"),
+        }),
+        fallback_id: None,
+        fallback_name: None,
+        path,
+    }
 }
 
 /// 读一个任务文件。
@@ -137,6 +178,8 @@ pub async fn read_file(path: PathBuf) -> Result<TaskFile, TaskStoreError> {
         .map(DateTime::<Utc>::from)
         .unwrap_or_else(|_| Utc::now());
     if metadata.len() > FILE_MAX_BYTES {
+        // 太大的不整个读进来，只看开头认出是哪个任务（id、name 在文件开头）
+        let (fallback_id, fallback_name) = read_head(&path).await;
         return Ok(TaskFile {
             revision: format!("size-{}", metadata.len()),
             file_created,
@@ -145,8 +188,8 @@ pub async fn read_file(path: PathBuf) -> Result<TaskFile, TaskStoreError> {
                 column: None,
                 message: sealantern_contract::automation::RunMessage::new("file_too_large"),
             }),
-            fallback_id: None,
-            fallback_name: None,
+            fallback_id,
+            fallback_name,
             path,
         });
     }
@@ -162,15 +205,21 @@ pub async fn read_file(path: PathBuf) -> Result<TaskFile, TaskStoreError> {
             };
             (parsed, id, name)
         }
-        Err(_) => (
-            Err(FileProblem {
-                line: None,
-                column: None,
-                message: sealantern_contract::automation::RunMessage::new("file_not_utf8"),
-            }),
-            None,
-            None,
-        ),
+        Err(error) => {
+            // 编码不对（比如记事本存成了 GBK）也尽量认出是哪个任务：不然会当成文件没了，
+            // 执行记录标成已删除、次数清零
+            let (id, name) =
+                task_file::lenient_identity(&String::from_utf8_lossy(error.as_bytes()));
+            (
+                Err(FileProblem {
+                    line: None,
+                    column: None,
+                    message: sealantern_contract::automation::RunMessage::new("file_not_utf8"),
+                }),
+                id,
+                name,
+            )
+        }
     };
     Ok(TaskFile {
         path,
@@ -390,5 +439,39 @@ mod tests {
         assert!(file_matches_name(Path::new("/x/每日备份-3.yaml"), "每日备份"));
         assert!(!file_matches_name(Path::new("/x/每日备份-1.yaml"), "每日备份"));
         assert!(!file_matches_name(Path::new("/x/晚间.yaml"), "每日备份"));
+    }
+
+    /// 编码不对、太大的文件也认出是哪个任务；一个文件读不了不影响别的文件。
+    #[tokio::test]
+    async fn bad_files_keep_their_identity_and_do_not_block_others() {
+        let instance = tempfile::tempdir().unwrap();
+        let dir = tasks_dir(instance.path());
+        std::fs::create_dir_all(&dir).unwrap();
+        // GBK 存的中文名
+        let mut gbk = b"version: 1\nid: gbk-task\nname: '".to_vec();
+        gbk.extend_from_slice(&[0xc3, 0xbf, 0xc8, 0xd5]);
+        gbk.extend_from_slice(b"'\n");
+        std::fs::write(dir.join("a.yaml"), gbk).unwrap();
+        let mut big = b"version: 1\nid: big-task\nname: big\n#".to_vec();
+        big.resize(FILE_MAX_BYTES as usize + 10, b'x');
+        std::fs::write(dir.join("b.yaml"), big).unwrap();
+        std::fs::create_dir(dir.join("c.yaml")).ok();
+        std::fs::write(dir.join("d.yaml"), "version: 1\nid: locked\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(dir.join("d.yaml"), std::fs::Permissions::from_mode(0o000))
+                .unwrap();
+        }
+
+        let files = scan(instance.path()).await.unwrap();
+        let ids: Vec<_> = files.iter().map(|file| file.fallback_id.clone()).collect();
+        assert_eq!(ids[..2], [Some("gbk-task".into()), Some("big-task".into())]);
+        #[cfg(unix)]
+        {
+            assert_eq!(files.len(), 3);
+            let locked = files[2].parsed.as_ref().unwrap_err();
+            assert_eq!(locked.message.code, "file_unreadable");
+        }
     }
 }

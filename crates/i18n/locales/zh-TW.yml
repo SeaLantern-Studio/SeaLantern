@@ -66,6 +66,7 @@ _version: 1
 "automation.note_backup": "備份：%{contents}"
 "automation.note_backup_restart": "備份結束，重新啟動伺服器"
 "automation.note_backup_stop_first": "備份前先停止伺服器"
+"automation.note_calibrate": "[自動任務] 偵測日誌格式"
 "automation.note_command": "傳送指令：%{command}"
 "automation.note_end_failure": "結束任務，記為失敗"
 "automation.note_end_success": "結束任務，記為成功"

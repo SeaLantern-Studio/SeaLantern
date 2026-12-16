@@ -66,6 +66,7 @@ _version: 1
 "automation.note_backup": "Back up: %{contents}"
 "automation.note_backup_restart": "Backup done, starting the server again"
 "automation.note_backup_stop_first": "Stop the server before backing up"
+"automation.note_calibrate": "[Automation] Detecting the log format"
 "automation.note_command": "Send command: %{command}"
 "automation.note_end_failure": "End the task as failed"
 "automation.note_end_success": "End the task as succeeded"

@@ -66,6 +66,7 @@ _version: 1
 "automation.note_backup": "Резервная копия: %{contents}"
 "automation.note_backup_restart": "Резервное копирование завершено, сервер запускается снова"
 "automation.note_backup_stop_first": "Остановка сервера перед резервным копированием"
+"automation.note_calibrate": "[Автозадача] Определение формата лога"
 "automation.note_command": "Отправка команды: %{command}"
 "automation.note_end_failure": "Завершить задачу как неудачную"
 "automation.note_end_success": "Завершить задачу как успешную"

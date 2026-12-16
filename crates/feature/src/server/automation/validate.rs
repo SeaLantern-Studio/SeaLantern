@@ -9,7 +9,7 @@ use sealantern_contract::automation::{
 };
 
 use super::condition_text;
-use super::event::{compile_pattern, matcher_patterns, matcher_variable_names};
+use super::event::{compile_pattern, is_player_event, matcher_patterns, matcher_variable_names};
 use super::expr::{self, LOOP_MAX_ROUNDS};
 use super::schedule::{INTERVAL_MAX_MINUTES, Schedule, every_minutes};
 
@@ -50,6 +50,10 @@ pub fn normalize_draft(
     now: DateTime<Utc>,
 ) -> Result<(), DraftProblem> {
     draft.name = draft.name.trim().to_owned();
+    if let AutomationTrigger::Event(matcher) = &mut draft.trigger {
+        clear_unused_options(matcher);
+    }
+    clear_listen_options(&mut draft.actions);
     if let AutomationTrigger::Schedule { cron_expression } = &draft.trigger
         && Schedule::parse(cron_expression).is_ok_and(|schedule| schedule.is_once())
     {
@@ -67,6 +71,42 @@ pub fn normalize_draft(
         issue.field,
         issue.message.code
     )))
+}
+
+/// 去掉这种事件用不上的选项：编辑页换了事件后，之前填的玩家、关键词、正则还留在数据里
+/// （界面上已经隐藏），写进文件后读文件时会报「这个事件不能用这个选项」，任务就读不出来了。
+fn clear_unused_options(matcher: &mut EventMatcher) {
+    if !is_player_event(matcher.event) {
+        matcher.players.clear();
+    }
+    if matcher.event != AutomationEventKind::PlayerChat {
+        matcher.keyword.clear();
+    }
+    if matcher.event != AutomationEventKind::Custom {
+        matcher.prefix_pattern.clear();
+        matcher.body_pattern.clear();
+    }
+}
+
+fn clear_listen_options(actions: &mut [AutomationAction]) {
+    for action in actions {
+        match action {
+            AutomationAction::Listen { matcher, on_match, on_timeout, .. } => {
+                clear_unused_options(matcher);
+                clear_listen_options(on_match);
+                clear_listen_options(on_timeout);
+            }
+            AutomationAction::If { on_true, on_false, .. } => {
+                clear_listen_options(on_true);
+                clear_listen_options(on_false);
+            }
+            AutomationAction::Loop { body, on_exit_unmet, .. } => {
+                clear_listen_options(body);
+                clear_listen_options(on_exit_unmet);
+            }
+            _ => {}
+        }
+    }
 }
 
 fn task_issue(field: IssueField, message: RunMessage) -> DraftIssue {
@@ -920,6 +960,41 @@ mod tests {
             vec![(IssueField::Condition, "condition_required".to_owned())]
         );
         assert!(codes(with_group(condition().items)).is_empty());
+    }
+
+    #[test]
+    fn options_the_event_cannot_use_are_dropped_when_saving() {
+        let leftover = |event| EventMatcher {
+            event,
+            players: vec!["Steve".into()],
+            keyword: "hi".into(),
+            prefix_pattern: "p".into(),
+            body_pattern: "b".into(),
+        };
+        let mut listen_step = listen(1);
+        if let AutomationAction::Listen { matcher, .. } = &mut listen_step {
+            *matcher = leftover(AutomationEventKind::ServerCrashed);
+        }
+        let mut task = draft(
+            AutomationTrigger::Event(leftover(AutomationEventKind::PlayerJoin)),
+            vec![repeat("2", "i", vec![listen_step])],
+        );
+        normalize_draft(&mut task, Utc::now()).unwrap();
+        let AutomationTrigger::Event(trigger) = &task.trigger else {
+            unreachable!()
+        };
+        assert_eq!(
+            (trigger.players.len(), trigger.keyword.as_str(), trigger.body_pattern.as_str()),
+            (1, "", "")
+        );
+        let AutomationAction::Loop { body, .. } = &task.actions[0] else {
+            unreachable!()
+        };
+        let AutomationAction::Listen { matcher, .. } = &body[0] else {
+            unreachable!()
+        };
+        assert!(matcher.players.is_empty() && matcher.keyword.is_empty());
+        assert!(matcher.prefix_pattern.is_empty() && matcher.body_pattern.is_empty());
     }
 
     #[test]

@@ -248,8 +248,12 @@ impl Recording {
         let (stop, mut stopped) = oneshot::channel();
         let task = tokio::spawn(async move {
             let mut lines = Vec::new();
+            // 只记服务器自己的输出：软件写的说明行（这个任务和别的任务的）不是要记的内容
             let keep = |event: LogEvent, lines: &mut Vec<String>| {
-                if event.instance_id == server_id && lines.len() < RECORDING_MAX_LINES {
+                if event.instance_id == server_id
+                    && event.line.source == "server"
+                    && lines.len() < RECORDING_MAX_LINES
+                {
                     lines.push(event.line.line);
                 }
             };
@@ -562,7 +566,17 @@ impl<H: AutomationHost> CoreAutomationService<H> {
             rounds: Vec::new(),
         };
         context.save(&mut run).await;
-        let flow = context.run_list(&mut run, &actions, 1).await;
+        let mut flow = context.run_list(&mut run, &actions, 1).await;
+        // 取消时最后一步正好是不能中途停下的（备份、重启等），它做完后整次执行照样算取消，
+        // 不能因为后面没有步骤了就记成成功
+        if context.cancelled()
+            && matches!(
+                flow,
+                Flow::Next | Flow::BreakLoop | Flow::NextRound | Flow::End { success: true, .. }
+            )
+        {
+            flow = Flow::Cancelled;
+        }
         // 没有「结束记录」的记录在任务结束时结束
         if let Some(recording) = context.recording.take() {
             run.recordings.push(recording.finish().await);
@@ -613,6 +627,8 @@ impl<H: AutomationHost> CoreAutomationService<H> {
                 };
                 next.status = RunStatus::Running;
                 next.started_at = record_time();
+                // 排队期间可能改过任务名
+                next.task_name = slot.entry.name.clone();
                 // 排队的自动触发现在才开始：现在才计数（名额排队时已经占了）
                 let counted = next.trigger.kind != RunTriggerKind::Manual;
                 if counted {
@@ -966,8 +982,31 @@ impl<H: AutomationHost> Execution<'_, H> {
                 }
             }
         }
-        if matches!(end, LoopEnd::Finished) && exit.is_some() && stopped.is_none() {
-            end = LoopEnd::ExitUnmet;
+        if let Some(exit) = exit.as_ref().filter(|_| matches!(end, LoopEnd::Finished))
+            && stopped.is_none()
+        {
+            // 「每轮开始前」判断的，跑满后再按最后一轮的变量判断一次：条件是在最后一轮里
+            // 变成满足的，不能算「跑满仍未满足」（比如“最多重试 3 次，都失败就提醒”，第 3 次成功了）
+            let met = if exit.check == ExitCheck::BeforeRound {
+                self.scopes
+                    .push(EventVariables::from([(variable.clone(), times.to_string())]));
+                let result = expr::evaluate(&exit.condition, &self.scopes);
+                self.scopes.pop();
+                match result {
+                    Ok(outcome) => {
+                        checks = outcome.checks;
+                        outcome.met
+                    }
+                    Err(error) => return self.fail_step(run, step_index, current, &error).await,
+                }
+            } else {
+                false
+            };
+            end = if met {
+                LoopEnd::ExitMet { round: times, before: false }
+            } else {
+                LoopEnd::ExitUnmet
+            };
         }
 
         let step = &mut run.steps[step_index];

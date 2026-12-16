@@ -2000,6 +2000,7 @@
     "schedule_error_minute": "Hãy nhập phút từ 0 đến 59",
     "schedule_error_date": "Hãy chọn ngày",
     "error_once_passed": "Thời điểm này đã qua, hãy chọn một thời điểm sau đó",
+    "file_problem_file_unreadable": "Không đọc được tệp (không có quyền hoặc đang dùng)",
     "service_error_queue_full": "Hàng đợi đã đầy",
     "recent_logs_unavailable": "Không đọc được nhật ký gần đây của máy chủ. Hãy dán nhật ký vào bên dưới để thử.",
     "pattern_sample_chat": "!online",

@@ -1998,6 +1998,7 @@
       "schedule_error_minute": "请输入 0 到 59 之间的分钟",
       "schedule_error_date": "请选择日期",
       "error_once_passed": "这个时间已经过去了，请选择之后的时间",
+      "file_problem_file_unreadable": "文件读不了（没有权限或被占用）",
       "service_error_queue_full": "排队已满",
       "recent_logs_unavailable": "读不到这台服务器最近的日志，可以把日志粘贴到下面测试。",
       "pattern_sample_chat": "!在线",

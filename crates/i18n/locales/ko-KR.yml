@@ -66,6 +66,7 @@ _version: 1
 "automation.note_backup": "백업: %{contents}"
 "automation.note_backup_restart": "백업 완료, 서버를 다시 시작"
 "automation.note_backup_stop_first": "백업 전에 서버 중지"
+"automation.note_calibrate": "[자동 작업] 로그 형식 감지 중"
 "automation.note_command": "명령 보내기: %{command}"
 "automation.note_end_failure": "작업 종료(실패)"
 "automation.note_end_success": "작업 종료(성공)"

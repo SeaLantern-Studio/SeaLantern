@@ -2000,6 +2000,7 @@
     "schedule_error_minute": "Saisissez une minute entre 0 et 59",
     "schedule_error_date": "Choisissez une date",
     "error_once_passed": "Cette heure est déjà passée, choisissez une heure ultérieure",
+    "file_problem_file_unreadable": "Fichier illisible (pas d'autorisation ou utilisé)",
     "service_error_queue_full": "La file d'attente est pleine",
     "recent_logs_unavailable": "Impossible de lire le journal récent du serveur. Collez des lignes ci-dessous pour tester.",
     "pattern_sample_chat": "!enligne",

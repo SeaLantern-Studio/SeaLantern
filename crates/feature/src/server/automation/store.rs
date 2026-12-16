@@ -7,7 +7,7 @@
 use chrono::{DateTime, TimeZone, Utc};
 use rusqlite::Row;
 use sealantern_contract::automation::{
-    AutomationRun, LastRun, RunStatus, SkipReason, SkippedTrigger, TimeSegment,
+    AutomationRun, LastRun, RunStatus, RunStep, SkipReason, SkippedTrigger, StepStatus, TimeSegment,
 };
 use sealantern_infra::persistence::{Migration, PersistenceError, SqlValue, SqliteDatabase};
 use serde::Serialize;
@@ -200,9 +200,17 @@ pub async fn save_run(
 ) -> Result<(), PersistenceError> {
     database
         .execute(
+            // 已有的记录不改任务名：执行中改了任务名时 `rename_task` 已经改过，
+            // 执行里拿着的是开始时的旧名字，不能写回去
             format!(
-                "INSERT OR REPLACE INTO automation_runs ({RUN_COLUMNS}) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)"
+                "INSERT INTO automation_runs ({RUN_COLUMNS}) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13) \
+                 ON CONFLICT(id) DO UPDATE SET task_id = excluded.task_id, \
+                 task_deleted = excluded.task_deleted, trigger = excluded.trigger, \
+                 queued_at = excluded.queued_at, started_at = excluded.started_at, \
+                 finished_at = excluded.finished_at, status = excluded.status, \
+                 error = excluded.error, steps = excluded.steps, \
+                 recordings = excluded.recordings, missed = excluded.missed"
             ),
             run_values(run),
         )
@@ -300,13 +308,42 @@ pub async fn interrupt_unfinished(
     error: &sealantern_contract::automation::RunError,
 ) -> Result<usize, PersistenceError> {
     // 只改 `now` 之前开始的：恢复期间刚开始的执行不是上次没跑完的。排队中的不落库
-    database
-        .execute(
-            "UPDATE automation_runs SET status = ?1, finished_at = ?2, error = ?3 \
-             WHERE status = 'running' AND started_at < ?2",
-            [enum_text(RunStatus::Interrupted), millis(now), json(error)],
+    let unfinished: Vec<(String, i64, Vec<RunStep>)> = database
+        .query(
+            "SELECT id, started_at, steps FROM automation_runs \
+             WHERE status = 'running' AND started_at < ?1",
+            [millis(now)],
+            |row| Ok((row.get(0)?, row.get(1)?, parse_json(row, 2)?)),
         )
-        .await
+        .await?;
+    let count = unfinished.len();
+    for (id, started_at, mut steps) in unfinished {
+        // 还标着执行中的步骤（最后那一步和外面的循环）改成跳过，不然详情里一直转圈。
+        // 结束时间按最后一步开始的时间算：真正停下的时刻不知道，用下次启动的时间会把
+        // 软件关着的时间都算进用时
+        let mut last = started_at;
+        for step in &mut steps {
+            last = last.max(step.at.timestamp_millis());
+            if step.status == StepStatus::Running {
+                step.status = StepStatus::Skipped;
+                step.message = Some(error.message.clone());
+            }
+        }
+        database
+            .execute(
+                "UPDATE automation_runs SET status = ?1, finished_at = ?2, error = ?3, steps = ?4 \
+                 WHERE id = ?5 AND status = 'running'",
+                [
+                    enum_text(RunStatus::Interrupted),
+                    SqlValue::Integer(last),
+                    json(error),
+                    json(&steps),
+                    text(&id),
+                ],
+            )
+            .await?;
+    }
+    Ok(count)
 }
 
 /// 只保留某个任务最近 `keep` 次执行。
@@ -597,7 +634,9 @@ pub async fn rename_task(
 mod tests {
     use std::collections::BTreeMap;
 
-    use sealantern_contract::automation::{RunError, RunMessage, RunTrigger, RunTriggerKind};
+    use sealantern_contract::automation::{
+        AutomationAction, RunError, RunMessage, RunTrigger, RunTriggerKind,
+    };
 
     use super::*;
     use crate::server::database::open_instance_database;
@@ -666,6 +705,13 @@ mod tests {
         assert_eq!(last.status, RunStatus::Succeeded);
         assert_eq!(get_run(&database, "r1").await.unwrap().unwrap().started_at, from_millis(1000));
 
+        // 执行中改了任务名，之后再保存这次执行不把旧名字写回去
+        rename_task(&database, "t1", "新名字").await.unwrap();
+        save_run(&database, &run("r1", "t1", 1000, RunStatus::Succeeded))
+            .await
+            .unwrap();
+        assert_eq!(get_run(&database, "r1").await.unwrap().unwrap().task_name, "新名字");
+
         trim_runs(&database, "t1", 2).await.unwrap();
         assert_eq!(
             runs_between(&database, from_millis(0), from_millis(10_000))
@@ -680,9 +726,17 @@ mod tests {
     async fn unfinished_runs_are_interrupted_on_start() {
         let directory = tempfile::tempdir().unwrap();
         let database = open_instance_database(directory.path()).await.unwrap();
-        save_run(&database, &run("r1", "t1", 1000, RunStatus::Running))
-            .await
-            .unwrap();
+        let mut unfinished = run("r1", "t1", 1000, RunStatus::Running);
+        unfinished.steps = vec![RunStep {
+            number: 1,
+            rounds: vec![],
+            action: AutomationAction::Wait { id: "w".into(), seconds: 60 },
+            status: StepStatus::Running,
+            at: from_millis(1500),
+            message: None,
+            checks: vec![],
+        }];
+        save_run(&database, &unfinished).await.unwrap();
         let error = RunError {
             step: None,
             message: RunMessage::new("interrupted"),
@@ -696,6 +750,10 @@ mod tests {
         let stored = get_run(&database, "r1").await.unwrap().unwrap();
         assert_eq!(stored.status, RunStatus::Interrupted);
         assert_eq!(stored.error, Some(error));
+        // 没跑完的那一步不再显示成执行中；结束时间是最后一步开始的时间，不是下次启动的时间
+        assert_eq!(stored.steps[0].status, StepStatus::Skipped);
+        assert_eq!(stored.steps[0].message.as_ref().unwrap().code, "interrupted");
+        assert_eq!(stored.finished_at, Some(from_millis(1500)));
     }
 
     #[tokio::test]

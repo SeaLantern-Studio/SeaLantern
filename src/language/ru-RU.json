@@ -2000,6 +2000,7 @@
     "schedule_error_minute": "Введите минуту от 0 до 59",
     "schedule_error_date": "Выберите дату",
     "error_once_passed": "Это время уже прошло, выберите более позднее",
+    "file_problem_file_unreadable": "Файл не читается (нет доступа или занят)",
     "service_error_queue_full": "Очередь заполнена",
     "recent_logs_unavailable": "Не удалось прочитать свежий лог сервера. Вставьте строки ниже для проверки.",
     "pattern_sample_chat": "!онлайн",

@@ -32,8 +32,6 @@ const CALIBRATE_TIMEOUT: Duration = Duration::from_secs(10);
 /// 规则和前缀测试最多测几行、每行最多多少字符，防止一次传进来太多。
 const PATTERN_TEST_MAX_LINES: usize = 500;
 const PATTERN_TEST_MAX_CHARS: usize = 2000;
-/// 校准前写进控制台的说明。
-const CALIBRATE_NOTE: &str = "[自动任务] 检测日志格式";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Calibration {
@@ -301,9 +299,9 @@ impl<H: AutomationHost> CoreAutomationService<H> {
     async fn calibrate(&self, server_id: String) {
         // 先订阅再发 `list`：广播只收订阅之后的消息，回应来得快的话会错过
         let mut logs = self.host.subscribe_logs();
-        self.host
-            .console_note(&server_id, CALIBRATE_NOTE.to_owned())
-            .await;
+        let note =
+            sealantern_i18n::t(&self.host.language().await, "automation.note_calibrate", &[]);
+        self.host.console_note(&server_id, note).await;
         let mut calibrated = None;
         if let Err(error) = self.host.send_command(&server_id, "list").await {
             tracing::warn!(target: TARGET, server_id, error = error.detail, "failed to send list for log format");

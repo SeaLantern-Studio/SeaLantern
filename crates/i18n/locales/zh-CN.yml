@@ -66,6 +66,7 @@ _version: 1
 "automation.note_backup": "备份：%{contents}"
 "automation.note_backup_restart": "备份结束，重新启动服务器"
 "automation.note_backup_stop_first": "备份前先停止服务器"
+"automation.note_calibrate": "[自动任务] 检测日志格式"
 "automation.note_command": "发送命令：%{command}"
 "automation.note_end_failure": "结束任务，记为失败"
 "automation.note_end_success": "结束任务，记为成功"
