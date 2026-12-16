@@ -47,6 +47,8 @@ const testText = ref("");
 /** `result` 测的是哪段文字。 */
 const testedText = ref("");
 const loadingLogs = ref(false);
+/** 读不到最近的日志（网页版目前没有这个接口）：提示可以自己粘贴。 */
+const logsUnavailable = ref(false);
 const result = ref<PatternTest | null>(null);
 const saving = ref(false);
 let timer: ReturnType<typeof setTimeout> | undefined;
@@ -106,8 +108,10 @@ async function reloadLogs() {
   loadingLogs.value = true;
   try {
     testText.value = (await recentServerLines(props.serverId, RECENT_LOG_LINES)).join("\n");
+    logsUnavailable.value = false;
   } catch (error) {
     console.warn("[automation] failed to load recent logs for log prefix test", error);
+    logsUnavailable.value = true;
   } finally {
     loadingLogs.value = false;
   }
@@ -217,7 +221,9 @@ async function save() {
     <div class="auto-log-format">
       <div v-if="mode === 'auto'" class="auto-log-format-current">
         <span>{{
-          pendingAuto ? i18n.t("automation.log_format_auto_after_save") + statusText : statusText
+          pendingAuto
+            ? i18n.t("automation.log_format_auto_after_save", { status: statusText })
+            : statusText
         }}</span>
         <code v-if="autoPrefix" class="auto-mono">{{ autoPrefix }}</code>
       </div>
@@ -244,6 +250,9 @@ async function save() {
         <p v-if="testing" class="auto-hint">{{ i18n.t("automation.log_format_test_legend") }}</p>
         <p v-else-if="mode === 'manual'" class="auto-hint">
           {{ i18n.t("automation.log_format_test_idle") }}
+        </p>
+        <p v-if="logsUnavailable" class="auto-hint">
+          {{ i18n.t("automation.recent_logs_unavailable") }}
         </p>
         <div ref="editorHost" class="auto-pattern-dialog-editor auto-log-format-editor"></div>
       </section>

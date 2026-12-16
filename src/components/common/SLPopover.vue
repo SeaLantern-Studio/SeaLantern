@@ -46,7 +46,8 @@ function onPointerDown(event: PointerEvent) {
  * 在 window 的捕获阶段先接住，弹窗挂在 document 上的处理就收不到了。
  */
 function onKeydown(event: KeyboardEvent) {
-  if (event.key !== "Escape") return;
+  // 输入法组字时的 Esc 是取消组字，不收面板
+  if (event.key !== "Escape" || event.isComposing) return;
   event.stopPropagation();
   open.value = false;
 }
@@ -63,6 +64,8 @@ watch(open, async (value) => {
     document.addEventListener("pointerdown", onPointerDown, true);
     window.addEventListener("keydown", onKeydown, true);
     window.addEventListener("resize", position);
+    // 面板是 fixed 定位，触发元素所在的区域滚动时跟着重新定位（捕获阶段才收得到各层的滚动）
+    window.addEventListener("scroll", position, true);
   } else {
     cleanup();
   }
@@ -74,6 +77,7 @@ function cleanup() {
   document.removeEventListener("pointerdown", onPointerDown, true);
   window.removeEventListener("keydown", onKeydown, true);
   window.removeEventListener("resize", position);
+  window.removeEventListener("scroll", position, true);
 }
 
 onUnmounted(cleanup);
@@ -105,7 +109,11 @@ defineExpose({ close: () => (open.value = false) });
 
 .sl-popover-panel {
   position: fixed;
-  z-index: 9000;
+  /*
+   * 在组件库的弹窗之上（SLDialog、cmz-modal 里也会打开），在 toast（--cmz-z-toast）之下，
+   * 免得盖住提示
+   */
+  z-index: calc(var(--cmz-z-modal, 900) + 10);
   background: var(--sl-surface);
   border: 1px solid var(--sl-border);
   border-radius: var(--sl-radius-lg);

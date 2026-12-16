@@ -38,6 +38,7 @@ const { layerStyle } = useScopedLayer(
           class="sl-drawer"
           :style="{ width: `min(${width}, calc(100% - 16px))` }"
           role="dialog"
+          aria-modal="true"
           :aria-label="title"
         >
           <header class="sl-drawer-header">

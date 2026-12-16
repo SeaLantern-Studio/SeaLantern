@@ -105,8 +105,14 @@ function reset() {
           <Search :size="14" />
           <input v-model="query" :placeholder="i18n.t('automation.filter_search')" />
         </label>
-        <div class="auto-filter-scroll">
-          <div v-for="[group, options] in visibleGroups" :key="group" class="auto-filter-group">
+        <div class="auto-filter-scroll" role="menu">
+          <div
+            v-for="[group, options] in visibleGroups"
+            :key="group"
+            class="auto-filter-group"
+            role="group"
+            :aria-label="group || undefined"
+          >
             <span v-if="group" class="auto-filter-group-label">{{ group }}</span>
             <button
               v-for="option in options"

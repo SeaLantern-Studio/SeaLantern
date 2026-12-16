@@ -31,18 +31,27 @@ const props = defineProps<{
   errors?: Partial<Record<"prefix_pattern" | "body_pattern", string>>;
 }>();
 
-const playersText = ref(props.matcher.players.join(", "));
-watch(
-  () => props.matcher.players,
-  (players) => {
-    if (players.join(", ") !== playersText.value) playersText.value = players.join(", ");
-  },
-);
-watch(playersText, (text) => {
-  props.matcher.players = text
+/** 输入框里的文字拆成名字列表（逗号、空格都能分隔）。 */
+const splitPlayers = (text: string) =>
+  text
     .split(/[,，\s]+/)
     .map((name) => name.trim())
     .filter(Boolean);
+
+const playersText = ref(props.matcher.players.join(", "));
+// 外面换了名单（打开别的任务、撤销）才改写输入框；和正在输入的文字拆出来一样时不动，
+// 否则打 `Steve,A` 会被整串改写成 `Steve, A`、光标跳到末尾
+watch(
+  () => props.matcher.players,
+  (players) => {
+    if (splitPlayers(playersText.value).join("\n") !== players.join("\n")) {
+      playersText.value = players.join(", ");
+    }
+  },
+);
+watch(playersText, (text) => {
+  const players = splitPlayers(text);
+  if (players.join("\n") !== props.matcher.players.join("\n")) props.matcher.players = players;
 });
 
 const isPlayerEvent = computed(() => PLAYER_EVENTS.includes(props.matcher.event));

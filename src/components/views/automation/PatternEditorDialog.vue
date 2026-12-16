@@ -43,14 +43,18 @@ const emit = defineEmits<{
 
 /** 测试时最多放几行最近的日志。 */
 const RECENT_LOG_LINES = 100;
-/** 服务器还没有日志时的示例：只有正文，不管这台服务器是什么格式都能测。 */
-const SAMPLE_LOG = [
-  "Steve joined the game",
-  "<Steve> !在线",
-  "Alex has made the advancement [Stone Age]",
-  "Saved the game",
-  "Can't keep up! Is the server overloaded? Running 2034ms or 40 ticks behind",
-].join("\n");
+/**
+ * 服务器还没有日志时的示例：只有正文，不管这台服务器是什么格式都能测。
+ * 服务端日志本身是英文的，只有玩家打的聊天随界面语言。
+ */
+const sampleLog = () =>
+  [
+    "Steve joined the game",
+    `<Steve> ${i18n.t("automation.pattern_sample_chat")}`,
+    "Alex has made the advancement [Stone Age]",
+    "Saved the game",
+    "Can't keep up! Is the server overloaded? Running 2034ms or 40 ticks behind",
+  ].join("\n");
 /** 输入停下来多久再测。 */
 const TEST_DELAY_MS = 200;
 /** 命名分组的颜色种数，超出后循环使用。 */
@@ -75,6 +79,8 @@ const draft = ref("");
 /** 测试区域的文字，和编辑器双向同步。 */
 const testText = ref("");
 const loadingLogs = ref(false);
+/** 读不到最近的日志（网页版目前没有这个接口）：提示可以自己粘贴。 */
+const logsUnavailable = ref(false);
 const result = ref<PatternTest | null>(null);
 /** `result` 测的是哪段文字，按行拆开。 */
 const testedLines = ref<string[]>([]);
@@ -87,10 +93,12 @@ async function loadRecentLogs() {
   loadingLogs.value = true;
   try {
     const recent = serverId ? await recentServerLines(serverId, RECENT_LOG_LINES) : [];
-    testText.value = recent.length > 0 ? recent.join("\n") : SAMPLE_LOG;
+    testText.value = recent.length > 0 ? recent.join("\n") : sampleLog();
+    logsUnavailable.value = false;
   } catch (error) {
     console.warn("[automation] failed to load recent logs for pattern test", error);
-    testText.value = SAMPLE_LOG;
+    testText.value = sampleLog();
+    logsUnavailable.value = true;
   } finally {
     loadingLogs.value = false;
   }
@@ -252,6 +260,9 @@ function apply() {
             <button type="button" class="auto-link-btn" @click="emit('editLogFormat')">
               {{ i18n.t("automation.log_format_open") }}
             </button>
+          </p>
+          <p v-if="logsUnavailable" class="auto-hint">
+            {{ i18n.t("automation.recent_logs_unavailable") }}
           </p>
           <div ref="editorHost" class="auto-pattern-dialog-editor"></div>
         </section>

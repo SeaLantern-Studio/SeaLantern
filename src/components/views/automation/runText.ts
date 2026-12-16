@@ -34,7 +34,10 @@ import {
   describeAction,
   describeCondition,
   eventLabel,
+  labelValue,
+  listText,
   skippedTrigger,
+  valuesText,
 } from "./automationText";
 
 /** 动作的一句话名称：类型加内容，例如“发送命令：say hi”。 */
@@ -157,7 +160,7 @@ export const SKIP_REASON_ICONS: Record<SkipReason, Component> = {
 export function describeSkip(item: SkippedTrigger): string {
   const reason = i18n.t(`automation.skip_reason_${item.reason}`);
   const trigger = skippedTrigger(item);
-  return trigger ? `${reason}：${trigger}` : reason;
+  return trigger ? labelValue(reason, trigger) : reason;
 }
 
 /** 结果标签的颜色，和任务卡片上的一致。 */
@@ -193,9 +196,9 @@ export function describeRun(run: AutomationRun, withEvent = true): string {
   const vars = Object.entries(run.trigger.variables);
   if (run.trigger.kind === "event" && run.trigger.event) {
     const label = eventLabel(run.trigger.event);
-    const values = vars.map(([, value]) => value).join("，");
+    const values = valuesText(vars.map(([, value]) => value));
     if (!withEvent) return values;
-    return vars.length > 0 ? `${label}：${values}` : label;
+    return vars.length > 0 ? labelValue(label, values) : label;
   }
   return "";
 }
@@ -302,14 +305,14 @@ export function hasFailedStep(nodes: StepNode[]): boolean {
 
 /** 判断、循环退出条件的实际值，例如「5 > 3（成立）、Steve = Alex（不成立）」。 */
 export function checksText(checks: ConditionCheck[]): string {
-  return checks
-    .map((check) =>
+  return listText(
+    checks.map((check) =>
       i18n.t("automation.check_item", {
         condition: describeCondition(check),
         result: i18n.t(check.met ? "automation.check_met" : "automation.check_unmet"),
       }),
-    )
-    .join("、");
+    ),
+  );
 }
 
 /** 正在执行到哪一步，例如“第 4/6 步（第 3/20 轮）：发送命令：say hi”。卡片和记录抽屉共用。 */

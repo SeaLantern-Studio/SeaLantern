@@ -206,6 +206,7 @@ function worst(statuses: EntryStatus[]): EntryStatus {
     "missed",
     "skipped",
     "succeeded_with_skips",
+    "cancelled",
     "running",
     "queued",
   ] as const) {

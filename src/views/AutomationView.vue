@@ -1,5 +1,14 @@
 <script setup lang="ts">
-import { computed, nextTick, onActivated, onDeactivated, onMounted, ref, watch } from "vue";
+import {
+  computed,
+  nextTick,
+  onActivated,
+  onDeactivated,
+  onMounted,
+  reactive,
+  ref,
+  watch,
+} from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { useToast } from "cmzya-modern-ui";
 import { CalendarClock, Plus, Search, SearchX, X } from "lucide-vue-next";
@@ -30,6 +39,7 @@ import {
   actionKindLabel,
   describeTrigger,
   eventLabel,
+  labelValue,
   serviceErrorText,
 } from "@components/views/automation/automationText";
 import { flatten } from "@components/views/automation/actionTree";
@@ -79,9 +89,10 @@ const planned = ref<AutomationPlannedRun[]>([]);
 const loading = ref(false);
 const loaded = ref(false);
 const now = ref(Date.now());
-const busyId = ref<string | null>(null);
-const togglingId = ref<string | null>(null);
-const cancellingId = ref<string | null>(null);
+// 正在处理的任务：几张卡片可以同时在处理，各记各的（只记一个的话，先完成的会把后点的那张的状态清掉）
+const busyIds = reactive(new Set<string>());
+const togglingIds = reactive(new Set<string>());
+const cancellingIds = reactive(new Set<string>());
 const deleteTarget = ref<AutomationTask | null>(null);
 
 /** 确认弹窗的说明按 HTML 显示（v-html），任务名是用户填的，要转义。 */
@@ -161,6 +172,13 @@ const categories = computed<FilterCategory[]>(() => {
   for (const item of [...runs.value, ...skipped.value]) {
     if (item.task_deleted) deleted.set(item.task_id, item.task_name);
   }
+  // 选着的已删除任务在新区间里没有记录时也留在选项里，筛选标签才有名字（不显示成 ID）
+  for (const id of runFilters.value.tasks ?? []) {
+    const name = seenTaskNames.get(id);
+    if (!deleted.has(id) && name !== undefined && !tasks.value.some((task) => task.id === id)) {
+      deleted.set(id, name);
+    }
+  }
   return [
     {
       key: "tasks",
@@ -181,9 +199,12 @@ const categories = computed<FilterCategory[]>(() => {
         "succeeded",
         "succeeded_with_skips",
         "failed",
+        "interrupted",
         "missed",
         "skipped",
         "cancelled",
+        "running",
+        "queued",
         "planned",
       ].map((value) => ({ value, label: i18n.t(`automation.status_${value}`) })),
     },
@@ -198,13 +219,24 @@ const categories = computed<FilterCategory[]>(() => {
   ];
 });
 
+/** 见过的已删除任务的名字：换了区间后记录里没有它了，筛选标签仍显示名字。 */
+const seenTaskNames = reactive(new Map<string, string>());
+watch([runs, skipped], () => {
+  for (const item of [...runs.value, ...skipped.value]) {
+    if (item.task_deleted) seenTaskNames.set(item.task_id, item.task_name);
+  }
+});
+
 /** 已生效的筛选条件，显示成可以单独删除的小标签。 */
 const chips = computed(() =>
   categories.value.flatMap((category) =>
     (filters.value[category.key] ?? []).map((value) => ({
       category: category.key,
       value,
-      text: `${category.label}：${category.options.find((option) => option.value === value)?.label ?? value}`,
+      text: labelValue(
+        category.label,
+        category.options.find((option) => option.value === value)?.label ?? value,
+      ),
     })),
   ),
 );
@@ -343,7 +375,17 @@ async function loadRuns() {
   }
 }
 
-watch([tab, () => range.value, serverId], () => loadRuns());
+// 区间起止也算进来：页面开着过了午夜，「最近」「今天」这类区间往后挪一天，要重新取
+watch(
+  [
+    tab,
+    () => range.value,
+    serverId,
+    () => bounds.value.from.getTime(),
+    () => bounds.value.to.getTime(),
+  ],
+  () => loadRuns(),
+);
 
 // 计划时间由后端按任务定义算：启停、改定时、改次数、删除任务后要重新取。
 // 桌面端这些变化后端都会推送，收到后连同计划时间一起刷新（watchChanges）；
@@ -379,7 +421,14 @@ watch(serverId, () => {
   runFilters.value = { tasks: [], results: [], triggers: [] };
   detailOpen.value = false;
   historyOpen.value = false;
+  // 上一台服务器的任务和记录不能留着：新的还没回来或加载失败时，会被当成这台的来操作
+  tasks.value = [];
   fileProblems.value = [];
+  runs.value = [];
+  skipped.value = [];
+  planned.value = [];
+  seenTaskNames.clear();
+  loaded.value = false;
   loadTasks();
 });
 
@@ -397,7 +446,7 @@ function cardFailed(task: AutomationTask, action: CardAction, error: unknown) {
 }
 
 async function toggleEnabled(task: AutomationTask, enabled: boolean) {
-  togglingId.value = task.id;
+  togglingIds.add(task.id);
   cardError.value = null;
   const queued = task.running?.queued ?? 0;
   try {
@@ -413,12 +462,12 @@ async function toggleEnabled(task: AutomationTask, enabled: boolean) {
   } catch (error) {
     cardFailed(task, "toggle", error);
   } finally {
-    togglingId.value = null;
+    togglingIds.delete(task.id);
   }
 }
 
 async function runNow(task: AutomationTask) {
-  busyId.value = task.id;
+  busyIds.add(task.id);
   cardError.value = null;
   try {
     const result = await automationApi.run(task.server_id, task.id);
@@ -431,14 +480,14 @@ async function runNow(task: AutomationTask) {
   } catch (error) {
     cardFailed(task, "run", error);
   } finally {
-    busyId.value = null;
+    busyIds.delete(task.id);
   }
 }
 
 async function cancelRun(task: AutomationTask) {
   const running = task.running;
   if (!running) return;
-  cancellingId.value = task.id;
+  cancellingIds.add(task.id);
   cardError.value = null;
   try {
     await automationApi.cancel(task.server_id, task.id, running.run_id);
@@ -446,7 +495,7 @@ async function cancelRun(task: AutomationTask) {
   } catch (error) {
     cardFailed(task, "cancel", error);
   } finally {
-    cancellingId.value = null;
+    cancellingIds.delete(task.id);
   }
 }
 
@@ -754,9 +803,9 @@ onDeactivated(() => {
           :key="task.id"
           :task="task"
           :now="now"
-          :busy="busyId === task.id"
-          :toggling="togglingId === task.id"
-          :cancelling="cancellingId === task.id"
+          :busy="busyIds.has(task.id)"
+          :toggling="togglingIds.has(task.id)"
+          :cancelling="cancellingIds.has(task.id)"
           :highlighted="highlightId === task.id"
           :error="cardError?.taskId === task.id ? cardError : null"
           @toggle="(v: boolean) => toggleEnabled(task, v)"

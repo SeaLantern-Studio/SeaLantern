@@ -55,6 +55,8 @@ export function useScopedLayer(scope: () => LayerScope, open: Ref<boolean>, onEs
   );
 
   function onKeydown(event: KeyboardEvent) {
+    // 输入法组字时的 Esc 是取消组字，不关弹窗
+    if (event.isComposing) return;
     if (event.key === "Escape" && openLayers.at(-1) === layer) onEscape();
   }
 

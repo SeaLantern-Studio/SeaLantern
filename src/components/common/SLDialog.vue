@@ -6,6 +6,7 @@
  * 区域外的界面照常可用；不指定时盖住整个窗口。定位见 useScopedLayer。
  * 按 Esc 或点关闭按钮关闭；点遮罩是否关闭由 `closeOnMask` 决定（有未保存的编辑时应关掉）。
  */
+import { nextTick, ref, watch } from "vue";
 import { X } from "lucide-vue-next";
 import { i18n } from "@language";
 import { useScopedLayer, type LayerScope } from "@composables/useScopedLayer";
@@ -29,6 +30,29 @@ function close() {
 }
 
 const { layerStyle } = useScopedLayer(() => props.scope, open, close);
+
+/**
+ * 焦点：打开时移进弹窗（键盘和读屏从弹窗开始，Tab 不会落在被遮住的界面上），
+ * 关闭时还给打开前的元素。弹窗里已经有元素自己拿了焦点（autofocus）就不抢。
+ */
+const dialogRef = ref<HTMLElement>();
+let returnFocus: HTMLElement | null = null;
+watch(
+  open,
+  async (value) => {
+    if (value) {
+      returnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      await nextTick();
+      if (dialogRef.value && !dialogRef.value.contains(document.activeElement)) {
+        dialogRef.value.focus({ preventScroll: true });
+      }
+    } else {
+      if (returnFocus?.isConnected) returnFocus.focus({ preventScroll: true });
+      returnFocus = null;
+    }
+  },
+  { immediate: true },
+);
 </script>
 
 <template>
@@ -37,6 +61,8 @@ const { layerStyle } = useScopedLayer(() => props.scope, open, close);
       <div v-if="open" class="sl-dialog-layer" :style="layerStyle">
         <div class="sl-dialog-mask" @click="closeOnMask && close()"></div>
         <section
+          ref="dialogRef"
+          tabindex="-1"
           class="sl-dialog"
           :style="{
             width: `min(${width}, calc(100% - 32px))`,
@@ -105,6 +131,11 @@ const { layerStyle } = useScopedLayer(() => props.scope, open, close);
   border-radius: var(--sl-radius-lg);
   box-shadow: var(--sl-shadow-lg);
   overflow: hidden;
+}
+
+/* 焦点只是放在弹窗上作为起点，不画焦点框 */
+.sl-dialog:focus {
+  outline: none;
 }
 
 /* 高级材质下 --sl-surface 是半透明的，弹窗换近实底，和其他浮层一致 */

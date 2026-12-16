@@ -6,6 +6,7 @@
  */
 import { computed, nextTick, ref, watch } from "vue";
 import { Clock } from "lucide-vue-next";
+import { i18n } from "@language";
 import SLPopover from "./SLPopover.vue";
 
 const model = defineModel<string>({ required: true });
@@ -109,10 +110,8 @@ function onKeydown(event: KeyboardEvent) {
     event.preventDefault();
     commit();
     open.value = false;
-  } else if (event.key === "Escape") {
-    draft.value = current.value;
-    open.value = false;
   }
+  // Esc 由 SLPopover 接住并收起面板（不往外传），这里收不到
 }
 
 function onBlur() {
@@ -144,7 +143,12 @@ function onBlur() {
     </template>
     <!-- mousedown 阻止默认行为：点面板时输入框不失焦，面板不会被关掉 -->
     <div class="sl-time-panel" @mousedown.prevent>
-      <ul ref="hourList" class="sl-time-column" role="listbox" aria-label="hour">
+      <ul
+        ref="hourList"
+        class="sl-time-column"
+        :aria-label="i18n.t('automation.time_input_hour')"
+        role="listbox"
+      >
         <li
           v-for="hour in HOURS"
           :key="hour"
@@ -157,7 +161,12 @@ function onBlur() {
           {{ pad(hour) }}
         </li>
       </ul>
-      <ul ref="minuteList" class="sl-time-column" role="listbox" aria-label="minute">
+      <ul
+        ref="minuteList"
+        class="sl-time-column"
+        :aria-label="i18n.t('automation.time_input_minute')"
+        role="listbox"
+      >
         <li
           v-for="minute in MINUTES"
           :key="minute"

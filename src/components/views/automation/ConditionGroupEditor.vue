@@ -3,7 +3,7 @@
  * 条件编辑弹窗里的一组条件（递归）：组头选“全部／任一”，下面一行一个条件，子组画成一个框。
  * 每一行前面写连接词（且／或），读起来像一句话。
  */
-import { computed, ref } from "vue";
+import { computed, ref, toRaw } from "vue";
 import { ChevronDown, ChevronUp, Plus, Trash2, X } from "lucide-vue-next";
 import { i18n } from "@language";
 import type { Condition, ConditionGroup } from "@api/automation";
@@ -22,6 +22,22 @@ const emit = defineEmits<{
   /** 某个输入框拿到焦点：变量点一下插入到这里。 */
   focusField: [condition: Condition, side: "left" | "right", input: HTMLInputElement];
 }>();
+
+/**
+ * 每一项一个固定的 key：用下标的话删掉中间一项，后面各项的输入框状态（光标、子组收起）
+ * 会错位到别的项上。按对象本身记，对象没了自动回收。
+ */
+const itemKeys = new WeakMap<object, number>();
+let nextKey = 0;
+function itemKey(item: object): number {
+  const raw = toRaw(item);
+  let key = itemKeys.get(raw);
+  if (key === undefined) {
+    key = nextKey++;
+    itemKeys.set(raw, key);
+  }
+  return key;
+}
 
 /** 子组可以收起，收起后组头只显示这一组条件的摘要。只是界面状态，不保存。 */
 const collapsed = ref(false);
@@ -94,7 +110,7 @@ function removeItem(index: number) {
     </header>
 
     <template v-if="!collapsed">
-      <div v-for="(item, index) in group.items" :key="index" class="auto-cond-item">
+      <div v-for="(item, index) in group.items" :key="itemKey(item)" class="auto-cond-item">
         <span class="auto-cond-joiner" :class="{ 'is-first': index === 0 }">{{ joiner }}</span>
         <div v-if="item.kind === 'condition'" class="auto-cond-row">
           <cmz-input

@@ -15,7 +15,7 @@ import { i18n } from "@language";
 import { automationApi, type Condition, type ConditionGroup } from "@api/automation";
 import SLDialog from "@components/common/SLDialog.vue";
 import ConditionGroupEditor from "./ConditionGroupEditor.vue";
-import { COMPARE_OPS } from "./automationText";
+import { COMPARE_OPS, serviceErrorText } from "./automationText";
 
 const props = defineProps<{
   visible: boolean;
@@ -85,19 +85,47 @@ const modeTabs = computed(() => [
 
 const reference = computed(() => (mode.value === "text" ? TEXT_REFERENCE : VISUAL_REFERENCE));
 
+/** 调后端转换失败（不是表达式写错）时的提示。 */
+function serviceFailed(error: unknown) {
+  textError.value = i18n.t("automation.condition_convert_failed", {
+    error: serviceErrorText(error),
+  });
+}
+
+/** 每次打开递增：上一次打开时发出的转换晚回来，不能写进这一次。 */
+let openToken = 0;
+
 watch(
   () => props.visible,
   async (visible) => {
     if (!visible) return;
+    const token = ++openToken;
     draft.value = copy(props.group);
+    // 先清空：转换结果回来之前，不能留着上次（可能是取消掉的）文字被点“应用”
+    text.value = "";
     textError.value = "";
-    if (mode.value === "text") text.value = await automationApi.formatCondition(draft.value);
+    if (mode.value !== "text") return;
+    busy.value = true;
+    try {
+      const formatted = await automationApi.formatCondition(draft.value);
+      if (token === openToken) text.value = formatted;
+    } catch (error) {
+      if (token === openToken) serviceFailed(error);
+    } finally {
+      if (token === openToken) busy.value = false;
+    }
   },
 );
 
-/** 解析表达式；写错时记下错误，返回 null。 */
+/** 解析表达式；写错或解析失败时记下错误，返回 null。 */
 async function parseText(): Promise<ConditionGroup | null> {
-  const result = await automationApi.parseCondition(text.value);
+  let result;
+  try {
+    result = await automationApi.parseCondition(text.value);
+  } catch (error) {
+    serviceFailed(error);
+    return null;
+  }
   if (result.error) {
     const { line, column, message } = result.error;
     textError.value = i18n.t("automation.condition_text_error", {
@@ -116,7 +144,13 @@ async function switchMode(next: Mode) {
   busy.value = true;
   try {
     if (next === "text") {
-      text.value = await automationApi.formatCondition(draft.value);
+      try {
+        text.value = await automationApi.formatCondition(draft.value);
+        textError.value = "";
+      } catch (error) {
+        serviceFailed(error);
+        return;
+      }
     } else {
       const parsed = await parseText();
       if (!parsed) return;
@@ -219,6 +253,8 @@ async function apply() {
           />
           <p v-if="textError" class="auto-error">{{ textError }}</p>
         </div>
+        <!-- 切到表达式时转换失败：还停在可视化编辑，提示也显示在这里 -->
+        <p v-if="mode === 'visual' && textError" class="auto-error">{{ textError }}</p>
       </section>
 
       <aside class="auto-pattern-dialog-side">

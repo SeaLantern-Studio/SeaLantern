@@ -19,3 +19,10 @@ test("zones without a city give nothing", () => {
   assert.equal(zoneCity("UTC", "zh-CN"), null);
   assert.equal(zoneCity("Etc/GMT+8", "en-US"), null);
 });
+
+test("traditional Chinese uses its own city names", () => {
+  assert.equal(zoneCity("America/New_York", "zh-TW"), "紐約");
+  assert.equal(zoneCity("Japan", "zh-TW"), "東京");
+  // 繁简相同的用简体表里的
+  assert.equal(zoneCity("Asia/Shanghai", "zh-TW"), "上海");
+});

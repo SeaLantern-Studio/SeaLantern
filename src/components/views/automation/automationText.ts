@@ -87,7 +87,7 @@ export function describeMatcher(matcher: EventMatcher): string {
   if (PLAYER_EVENTS.includes(matcher.event) && matcher.players.length > 0) {
     text = i18n.t("automation.matcher_players", {
       event: text,
-      players: matcher.players.join("、"),
+      players: listText(matcher.players),
     });
   }
   return text;
@@ -159,7 +159,7 @@ export function describeAction(action: AutomationAction): string {
         ? i18n.t("automation.force_after", { n: action.force_after_seconds })
         : "";
     case "backup":
-      return action.contents.map((item) => i18n.t(`automation.backup_${item}`)).join("、");
+      return listText(action.contents.map((item) => i18n.t(`automation.backup_${item}`)));
     case "notify":
       return action.title;
     case "listen":
@@ -214,7 +214,22 @@ export function describeConditions(group: ConditionGroup): string {
 export function skippedTrigger(item: SkippedTrigger): string {
   if (item.trigger.kind === "manual") return i18n.t("automation.detail_manual");
   if (item.trigger.kind === "schedule") return i18n.t("automation.skip_trigger_schedule");
-  return Object.values(item.trigger.variables).join("，");
+  return valuesText(Object.values(item.trigger.variables));
+}
+
+/** 并列的几项（玩家名、备份内容、检查结果）连成一串，分隔符随界面语言（中文用顿号）。 */
+export function listText(items: string[]): string {
+  return items.join(i18n.t("automation.list_separator"));
+}
+
+/** 事件带的几个值（玩家名、聊天内容）连成一串，分隔符随界面语言。 */
+export function valuesText(items: string[]): string {
+  return items.join(i18n.t("automation.value_separator"));
+}
+
+/** 「标签：内容」，冒号随界面语言。 */
+export function labelValue(label: string, value: string): string {
+  return i18n.t("automation.label_value", { label, value });
 }
 
 /** 自动任务接口的错误代码，和后端英文说明的对应（网页端收到的是说明）。 */
