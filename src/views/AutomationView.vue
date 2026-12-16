@@ -30,9 +30,10 @@ import {
   actionKindLabel,
   describeTrigger,
   eventLabel,
+  serviceErrorText,
 } from "@components/views/automation/automationText";
 import { flatten } from "@components/views/automation/actionTree";
-import type { RunRecord } from "@components/views/automation/runText";
+import { isPlanned, isSkip, type RunRecord } from "@components/views/automation/runText";
 import {
   defaultRange,
   rangeBounds,
@@ -304,7 +305,7 @@ async function loadTasks(silent = false, reorder = !silent) {
     if (reorder) resort();
   } catch (error) {
     if (seq === tasksSeq && !silent)
-      toast.error(`${i18n.t("automation.load_failed")}：${String(error)}`);
+      toast.error(i18n.t("automation.load_failed_reason", { error: serviceErrorText(error) }));
   } finally {
     if (seq === tasksSeq) {
       loading.value = false;
@@ -334,6 +335,12 @@ async function loadRuns() {
   runs.value = runList;
   skipped.value = skippedList;
   if (plannedAt === plannedSeq) planned.value = plannedList;
+  // 正在看的那次执行还在跑：详情跟着换成最新的
+  const open = detailRecord.value;
+  if (detailOpen.value && open && !isSkip(open) && !isPlanned(open)) {
+    const latest = runList.find((run) => run.id === open.id);
+    if (latest) detailRecord.value = latest;
+  }
 }
 
 watch([tab, () => range.value, serverId], () => loadRuns());
@@ -385,7 +392,7 @@ function cardFailed(task: AutomationTask, action: CardAction, error: unknown) {
   cardError.value = {
     taskId: task.id,
     action,
-    message: i18n.t(`automation.${action}_failed`, { error: String(error) }),
+    message: i18n.t(`automation.${action}_failed`, { error: serviceErrorText(error) }),
   };
 }
 
@@ -453,7 +460,7 @@ async function confirmDelete() {
     toast.success(i18n.t("automation.delete_success", { name: task.name }));
     deleteTarget.value = null;
   } catch (error) {
-    deleteError.value = i18n.t("automation.delete_failed", { error: String(error) });
+    deleteError.value = i18n.t("automation.delete_failed", { error: serviceErrorText(error) });
   } finally {
     deleting.value = false;
   }
@@ -581,7 +588,11 @@ function startClock() {
   stopClock();
   timer = setInterval(() => {
     now.value = Date.now();
-    loadTasks(true);
+    // 桌面端有推送，状态变了会通知；网页端没有推送通道，靠这里定时刷新任务和日程
+    if (isBrowserEnv()) {
+      loadTasks(true);
+      loadRuns();
+    }
   }, 30_000);
   watchChanges();
 }
@@ -589,6 +600,8 @@ function startClock() {
 function stopClock() {
   if (timer) clearInterval(timer);
   timer = null;
+  if (changeTimer) clearTimeout(changeTimer);
+  changeTimer = null;
   stopChanges?.();
   stopChanges = null;
 }

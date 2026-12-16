@@ -3,13 +3,20 @@
 import { computed, nextTick, ref } from "vue";
 import { ArrowDown, ArrowUp, Pencil, Trash2 } from "lucide-vue-next";
 import { i18n } from "@language";
-import type { BackupContent, ConditionGroup } from "@api/automation";
+import type { AutomationAction, BackupContent, ConditionGroup } from "@api/automation";
 import EventMatcherFields from "./EventMatcherFields.vue";
 import ConditionEditorDialog from "./ConditionEditorDialog.vue";
 import NumberField from "./NumberField.vue";
 import FieldLabel from "./FieldLabel.vue";
 import { ACTION_ICONS, actionKindLabel, describeConditions } from "./automationText";
-import { emptyConditionGroup, flatten, type ActionLocation, type StepErrors } from "./actionTree";
+import SLPopover from "@components/common/SLPopover.vue";
+import {
+  branchesOf,
+  emptyConditionGroup,
+  flatten,
+  type ActionLocation,
+  type StepErrors,
+} from "./actionTree";
 
 /** 变量在命令里的写法，例如 {player}。 */
 const varToken = (name: string) => `{${name}}`;
@@ -83,15 +90,27 @@ const exitCheckOptions = computed(() => [
   { value: "after_round", label: i18n.t("automation.exit_after_round") },
 ]);
 
-/** 打开或关掉循环的退出条件；关掉时“跑满仍未满足退出条件”分支一起清空。 */
+/**
+ * 打开或关掉循环的退出条件。关掉时“跑满仍未满足退出条件”分支里的步骤留着（列表里灰显、
+ * 执行时不会走到），重新打开就恢复。
+ */
 function toggleExit(on: boolean) {
   if (action.value.kind !== "loop") return;
-  if (on) {
-    action.value.exit = { check: "before_round", condition: emptyConditionGroup() };
-  } else {
-    action.value.exit = null;
-    action.value.on_exit_unmet = [];
-  }
+  action.value.exit = on ? { check: "before_round", condition: emptyConditionGroup() } : null;
+}
+
+/** 分支里有步骤时，删除要先在气泡里确认（会连分支里的步骤一起删掉）。 */
+const removeConfirmOpen = ref(false);
+const hasBranchSteps = computed(() => branchesOf(action.value).some((list) => list.length > 0));
+
+function requestRemove() {
+  if (hasBranchSteps.value) removeConfirmOpen.value = !removeConfirmOpen.value;
+  else emit("remove");
+}
+
+function confirmRemove() {
+  removeConfirmOpen.value = false;
+  emit("remove");
 }
 
 /** 正在用弹窗编辑的条件：判断的条件，或循环的退出条件。 */
@@ -117,11 +136,22 @@ function applyCondition(group: ConditionGroup) {
   else if (current.kind === "loop" && current.exit) current.exit.condition = group;
 }
 
-/** 循环里没有“等待”时，所有轮次会一口气跑完。 */
+/** 会停下来等的步骤：等待、监听，和等启动完成的启动 / 重启。循环里一个都没有时所有轮次会一口气跑完。 */
+function waits(inner: AutomationAction): boolean {
+  switch (inner.kind) {
+    case "wait":
+    case "listen":
+      return true;
+    case "start":
+    case "restart":
+      return inner.wait_ready;
+    default:
+      return false;
+  }
+}
+
 const loopWithoutWait = computed(
-  () =>
-    action.value.kind === "loop" &&
-    !flatten(action.value.body).some((inner) => inner.kind === "wait"),
+  () => action.value.kind === "loop" && !flatten(action.value.body).some(waits),
 );
 </script>
 
@@ -158,18 +188,33 @@ const loopWithoutWait = computed(
             <ArrowDown :size="15" />
           </cmz-button>
         </cmz-tooltip>
-        <cmz-tooltip :content="i18n.t('automation.remove_step')">
-          <cmz-button
-            variant="ghost"
-            size="sm"
-            icon-only
-            class="auto-danger-btn"
-            :aria-label="i18n.t('automation.remove_step')"
-            @click="emit('remove')"
-          >
-            <Trash2 :size="15" />
-          </cmz-button>
-        </cmz-tooltip>
+        <SLPopover v-model:open="removeConfirmOpen" align="end">
+          <template #trigger>
+            <cmz-tooltip :content="i18n.t('automation.remove_step')">
+              <cmz-button
+                variant="ghost"
+                size="sm"
+                icon-only
+                class="auto-danger-btn"
+                :aria-label="i18n.t('automation.remove_step')"
+                @click="requestRemove"
+              >
+                <Trash2 :size="15" />
+              </cmz-button>
+            </cmz-tooltip>
+          </template>
+          <div class="auto-confirm-bubble">
+            <p>{{ i18n.t("automation.remove_step_with_branches") }}</p>
+            <div class="auto-confirm-actions">
+              <cmz-button size="sm" variant="outline" @click="removeConfirmOpen = false">
+                {{ i18n.t("automation.cancel") }}
+              </cmz-button>
+              <cmz-button size="sm" variant="solid" color="var(--sl-error)" @click="confirmRemove">
+                {{ i18n.t("automation.remove_step_confirm") }}
+              </cmz-button>
+            </div>
+          </div>
+        </SLPopover>
       </div>
     </header>
 

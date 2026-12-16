@@ -41,7 +41,7 @@ use sealantern_feature::server::automation::task_file::renumber_ids;
 use sealantern_feature::server::automation::task_store::{self, Fingerprint, TaskFile};
 use sealantern_feature::server::automation::{
     AutomationTaskEntry, CompiledMatcher, DraftProblem, FileProblem, MissedTimes, ParsedLine,
-    Schedule, check_draft, condition_text, normalize_draft, store,
+    Schedule, check_draft, condition_text, local_time_zone, normalize_draft, store,
 };
 use sealantern_feature::server::{
     InstanceDatabase, instance_database_exists, open_instance_database,
@@ -669,6 +669,7 @@ impl<H: AutomationHost> CoreAutomationService<H> {
             running,
             once_passed,
             revision,
+            time_zone: local_time_zone(),
         })
     }
 
@@ -1829,6 +1830,7 @@ impl<H: AutomationHost> AutomationService for CoreAutomationService<H> {
             issues: check_draft(draft, now),
             next_run_at,
             early_listens,
+            time_zone: local_time_zone(),
         }
     }
 

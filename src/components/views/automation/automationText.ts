@@ -31,7 +31,7 @@ import type {
 } from "@api/automation";
 import { LOG_PARTS } from "@api/automation";
 import { parseExpression } from "@utils/cronSchedule";
-import { describeSchedule } from "./scheduleText";
+import { describeSchedule, scheduleTimeZone, zoneLabel } from "./scheduleText";
 
 /** 事件分组：编辑器的事件选择和筛选菜单共用。 */
 export const EVENT_GROUPS: { key: string; events: AutomationEventKind[] }[] = [
@@ -93,10 +93,17 @@ export function describeMatcher(matcher: EventMatcher): string {
   return text;
 }
 
-export function describeTrigger(trigger: AutomationTrigger): string {
-  if (trigger.kind === "schedule")
-    return describeSchedule(parseExpression(trigger.cron_expression));
-  return describeMatcher(trigger);
+/**
+ * 触发方式的一句话说明。`timeZone` 是后端的时区：和浏览器不同时（网页端），定时的说明后面
+ * 注明按哪里的时间，免得把「每天 04:00」当成浏览器这边的 4 点。
+ */
+export function describeTrigger(trigger: AutomationTrigger, timeZone?: string | null): string {
+  if (trigger.kind !== "schedule") return describeMatcher(trigger);
+  const text = describeSchedule(parseExpression(trigger.cron_expression));
+  const zone = scheduleTimeZone(timeZone);
+  return zone
+    ? i18n.t("automation.schedule_in_zone", { text, zone: zoneLabel(undefined, zone) })
+    : text;
 }
 
 export const ACTION_ICONS: Record<AutomationActionKind, Component> = {
@@ -208,4 +215,27 @@ export function skippedTrigger(item: SkippedTrigger): string {
   if (item.trigger.kind === "manual") return i18n.t("automation.detail_manual");
   if (item.trigger.kind === "schedule") return i18n.t("automation.skip_trigger_schedule");
   return Object.values(item.trigger.variables).join("，");
+}
+
+/** 自动任务接口的错误代码，和后端英文说明的对应（网页端收到的是说明）。 */
+const SERVICE_ERRORS: [code: string, display: string][] = [
+  ["task_not_found", "automation task not found"],
+  ["server_not_found", "server not found"],
+  ["invalid_input", "invalid automation task"],
+  ["task_running", "automation task is running"],
+  ["once_passed", "one-time schedule is in the past"],
+  ["storage_failed", "automation storage failed"],
+  ["file_changed", "automation task file was changed outside the app"],
+];
+
+/**
+ * 接口报错写成界面语言的一句话：认得的错误代码翻译，认不出的原样显示。
+ * 桌面端收到的是代码（`task_running`），网页端是后端的英文说明，两种都认。
+ */
+export function serviceErrorText(error: unknown): string {
+  const text = String(error)
+    .replace(/^Error:\s*/, "")
+    .trim();
+  const found = SERVICE_ERRORS.find(([code, display]) => text === code || text === display);
+  return found ? i18n.t(`automation.service_error_${found[0]}`) : text;
 }

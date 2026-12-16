@@ -237,7 +237,8 @@ pub enum AutomationAction {
     },
     /// 循环：最多 `times` 轮（可以带变量和表达式，算出来必须是 1 到 200 的整数）。
     /// 每轮的轮次（从 1 起）放在变量 `variable` 里，只在循环里可用。
-    /// 设了退出条件时，跑满还没满足就执行 `on_exit_unmet`（没设退出条件时必须为空）；
+    /// 设了退出条件时，跑满还没满足就执行 `on_exit_unmet`；没设退出条件时这个分支不会执行，
+    /// 内容保留（编辑页灰显，重新打开退出条件就恢复）。
     /// 满足退出条件或被“跳出循环”打断都直接往下走。
     Loop {
         id: String,
@@ -533,6 +534,8 @@ pub struct AutomationTask {
     /// 任务文件内容的版本号。保存时带回来：文件在这之后被软件外面改过就拒绝保存
     /// （[`crate::AutomationServiceError::FileChanged`]），不覆盖别人的修改。
     pub revision: String,
+    /// 定时按哪个时区算（后端本机的）；网页端浏览器在别的时区时，界面按它说明时间。
+    pub time_zone: Option<String>,
 }
 
 /// 一个读不出来、不会运行的任务文件（或写坏了的设置文件）。改好后自动恢复。
@@ -629,6 +632,8 @@ pub struct DraftInspection {
     pub next_run_at: Option<DateTime<Utc>>,
     /// 会在命令发出前就开始监听的监听步骤（紧跟在发送命令后面），编辑页提示用。
     pub early_listens: Vec<String>,
+    /// 定时按哪个时区算（后端本机的，如 `Asia/Shanghai`）；取不到时为空。
+    pub time_zone: Option<String>,
 }
 
 /// 编辑页上的一个问题：哪一步（任务本身的问题为空）、哪个输入项、什么问题
@@ -1022,6 +1027,7 @@ mod tests {
             running: None,
             once_passed: false,
             revision: "r1".into(),
+            time_zone: None,
         };
         let value = serde_json::to_value(&task).unwrap();
         assert_eq!(value["server_id"], "s1");

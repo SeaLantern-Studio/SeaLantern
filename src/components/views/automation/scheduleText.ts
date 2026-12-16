@@ -57,15 +57,29 @@ export function formatLongDate(date: Date): string {
   });
 }
 
-/** 绝对时间，例如「12月7日 周一 04:00」。 */
-export function formatDateTime(date: Date): string {
+/** 绝对时间，例如「12月7日 周一 04:00」。`timeZone` 给定时按那个时区显示（默认本机）。 */
+export function formatDateTime(date: Date, timeZone?: string | null): string {
   return date.toLocaleString(i18n.getLocale(), {
     month: "short",
     day: "numeric",
     weekday: "short",
     hour: "2-digit",
     minute: "2-digit",
+    ...(timeZone ? { timeZone } : {}),
   });
+}
+
+/** 浏览器所在的时区。 */
+export function browserTimeZone(): string {
+  return Intl.DateTimeFormat().resolvedOptions().timeZone;
+}
+
+/**
+ * 定时按后端本机的时区算。网页端浏览器可能在别的时区：两者不同时返回后端的时区，
+ * 界面上按它显示、说明；相同（桌面端都是）或取不到时返回 null，按本机显示即可。
+ */
+export function scheduleTimeZone(timeZone: string | null | undefined): string | null {
+  return timeZone && timeZone !== browserTimeZone() ? timeZone : null;
 }
 
 const RELATIVE_UNITS: [Intl.RelativeTimeFormatUnit, number][] = [
@@ -86,9 +100,31 @@ export function formatRelative(date: Date, now = Date.now()): string {
   return formatter.format(0, "minute");
 }
 
+/** 某时区在某一刻比 UTC 快多少分钟。 */
+function zoneOffsetMinutes(at: Date, timeZone: string): number {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone,
+    hourCycle: "h23",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+  }).formatToParts(at);
+  const part = (type: string) => Number(parts.find((item) => item.type === type)?.value ?? 0);
+  const local = Date.UTC(
+    part("year"),
+    part("month") - 1,
+    part("day"),
+    part("hour"),
+    part("minute"),
+  );
+  return Math.round((local - Math.floor(at.getTime() / 60_000) * 60_000) / 60_000);
+}
+
 /** 时区偏移，例如 "UTC+8"、"UTC+5:30"、"UTC"，按给定时刻（夏令时会变）。 */
-function offsetLabel(at: Date): string {
-  const offset = -at.getTimezoneOffset();
+function offsetLabel(at: Date, timeZone?: string | null): string {
+  const offset = timeZone ? zoneOffsetMinutes(at, timeZone) : -at.getTimezoneOffset();
   if (offset === 0) return "UTC";
   const sign = offset > 0 ? "+" : "-";
   const hours = Math.floor(Math.abs(offset) / 60);
@@ -96,9 +132,12 @@ function offsetLabel(at: Date): string {
   return `UTC${sign}${hours}${minutes ? `:${pad(minutes)}` : ""}`;
 }
 
-/** 定时按哪里的时间算，例如“上海时间 UTC+8”；时区没有对应城市时只写偏移。 */
-export function zoneLabel(at = new Date()): string {
-  const offset = offsetLabel(at);
-  const city = zoneCity(Intl.DateTimeFormat().resolvedOptions().timeZone, i18n.getLocale());
+/**
+ * 定时按哪里的时间算，例如“上海时间 UTC+8”；时区没有对应城市时只写偏移。
+ * `timeZone` 是后端的时区（和浏览器不同时，见 [`scheduleTimeZone`]），默认本机。
+ */
+export function zoneLabel(at = new Date(), timeZone?: string | null): string {
+  const offset = offsetLabel(at, timeZone);
+  const city = zoneCity(timeZone ?? browserTimeZone(), i18n.getLocale());
   return city ? i18n.t("automation.schedule_zone_city", { city, offset }) : offset;
 }

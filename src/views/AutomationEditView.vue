@@ -13,6 +13,7 @@ import {
 import { i18n } from "@language";
 import { useServerStore } from "@stores/serverStore";
 import { TASK_SERVER } from "@components/views/automation/taskServer";
+import { serviceErrorText } from "@components/views/automation/automationText";
 import {
   automationApi,
   defaultAutomationSettings,
@@ -42,6 +43,7 @@ import ActionStepEditor from "@components/views/automation/ActionStepEditor.vue"
 import AdvancedSettings from "@components/views/automation/AdvancedSettings.vue";
 import {
   createAction,
+  flatten,
   locate,
   matcherVariables,
   stepNumbers,
@@ -248,6 +250,11 @@ onMounted(async () => {
     fill(formFromTask(task));
     loadedRevision.value = task.revision;
     takeSnapshot();
+  } catch (error) {
+    // 读不到任务时回列表，不留一张空表单（那时点保存会用空内容覆盖原任务）
+    toast.error(i18n.t("automation.load_task_failed", { error: serviceErrorText(error) }));
+    saved.value = true;
+    router.replace({ name: "automation" });
   } finally {
     loading.value = false;
   }
@@ -285,6 +292,55 @@ function moveSelected(delta: -1 | 1) {
 
 const submitted = ref(false);
 const expressionTouched = ref(false);
+
+/**
+ * 点过保存之后新出现的输入框（新加的步骤、换了定时方式或事件后的输入框）先不报错，
+ * 填过或再点一次保存才报（12-06 定的规则）。这里记下点保存那一刻已经在的。
+ */
+const submittedSteps = ref(new Set<string>());
+const submittedTrigger = ref("");
+/** 点保存之后改过内容的新步骤。 */
+const touchedSteps = ref(new Set<string>());
+
+const triggerShape = () =>
+  form.triggerKind === "schedule"
+    ? `schedule:${form.schedule.kind}`
+    : `event:${form.matcher.event}`;
+
+const BRANCH_KEYS = new Set([
+  "on_match",
+  "on_timeout",
+  "on_true",
+  "on_false",
+  "body",
+  "on_exit_unmet",
+]);
+/** 一步自己的内容（不含分支里的步骤，改分支里的步骤不算改了这一步）。 */
+const ownContent = (action: AutomationAction) =>
+  JSON.stringify(action, (key, value) => (BRANCH_KEYS.has(key) ? undefined : value));
+
+function markSubmitted() {
+  submitted.value = true;
+  submittedSteps.value = new Set(flatten(form.actions).map((action) => action.id));
+  submittedTrigger.value = triggerShape();
+  touchedSteps.value = new Set();
+}
+
+/** 这一步的问题现在显示不显示。 */
+const stepShown = (id: string) =>
+  submitted.value && (submittedSteps.value.has(id) || touchedSteps.value.has(id));
+/** 触发方式的问题现在显示不显示：换了定时方式或事件后，新出现的输入框等再点保存。 */
+const triggerShown = computed(() => submitted.value && submittedTrigger.value === triggerShape());
+
+// 新步骤填过就开始报错（见 stepShown）：选中的步骤内容变了就记下
+watch(
+  () => (selected.value ? [selected.value.action.id, ownContent(selected.value.action)] : null),
+  (now, before) => {
+    if (submitted.value && now && before && now[0] === before[0] && now[1] !== before[1]) {
+      touchedSteps.value.add(now[0]);
+    }
+  },
+);
 
 watch(
   () => form.schedule.kind,
@@ -325,9 +381,17 @@ function buildDraft(): AutomationTaskDraft {
  * 后端对整个任务的查询结果（规则只在后端一份）：所有问题、下次执行时间、提前监听的步骤。
  * 每次修改停顿 0.3 秒再查。问题在第一次点保存之后才显示；下次执行时间和提前监听一直显示。
  */
-const inspection = ref<DraftInspection>({ issues: [], next_run_at: null, early_listens: [] });
+const inspection = ref<DraftInspection>({
+  issues: [],
+  next_run_at: null,
+  early_listens: [],
+  time_zone: null,
+});
 let inspectToken = 0;
 let inspectTimer: ReturnType<typeof setTimeout> | undefined;
+
+/** 检查结果是不是和现在的内容对得上：查询失败时作废，不拿旧的结果拦着保存。 */
+let inspectionStale = false;
 
 async function inspect() {
   const token = ++inspectToken;
@@ -336,9 +400,13 @@ async function inspect() {
     result = await automationApi.inspectDraft(buildDraft());
   } catch {
     // 查不到时不拦着，保存时后端还会再检查一次
+    if (token === inspectToken) inspectionStale = true;
     return;
   }
-  if (token === inspectToken) inspection.value = result;
+  if (token === inspectToken) {
+    inspection.value = result;
+    inspectionStale = false;
+  }
 }
 
 watch(
@@ -370,7 +438,9 @@ const scheduleErrors = computed(() => {
   if (form.triggerKind !== "schedule") return {};
   const formError = scheduleFormError.value;
   if (formError) {
-    return submitted.value ? { [formError]: i18n.t(`automation.schedule_error_${formError}`) } : {};
+    return triggerShown.value
+      ? { [formError]: i18n.t(`automation.schedule_error_${formError}`) }
+      : {};
   }
   const issue = taskIssue("schedule");
   if (!issue) return {};
@@ -378,14 +448,14 @@ const scheduleErrors = computed(() => {
   // 单次时间已过一直提示；自定义表达式写错了离开输入框就提示（没填在点保存之后）；其他在点保存之后
   const code = issue.message.code;
   const show =
-    submitted.value ||
+    triggerShown.value ||
     code === "once_passed" ||
     (custom && expressionTouched.value && code !== "schedule_required");
   return show ? { [custom ? "expression" : "time"]: issueText(issue) } : {};
 });
 
 const matcherErrors = computed(() => {
-  if (!submitted.value || form.triggerKind !== "event") return {};
+  if (!triggerShown.value || form.triggerKind !== "event") return {};
   const errors: Partial<Record<"prefix_pattern" | "body_pattern", string>> = {};
   for (const field of ["prefix_pattern", "body_pattern"] as const) {
     const issue = taskIssue(field);
@@ -408,10 +478,12 @@ const stepProblems = computed(() => {
 
 const earlyListens = computed(() => new Set(inspection.value.early_listens));
 
-const invalidIds = computed(() => new Set(submitted.value ? stepProblems.value.keys() : []));
+const invalidIds = computed(() => new Set([...stepProblems.value.keys()].filter(stepShown)));
 
 const selectedErrors = computed(() =>
-  submitted.value && selectedId.value ? (stepProblems.value.get(selectedId.value) ?? {}) : {},
+  selectedId.value && stepShown(selectedId.value)
+    ? (stepProblems.value.get(selectedId.value) ?? {})
+    : {},
 );
 
 const nameError = computed(() => {
@@ -435,7 +507,8 @@ const settingErrors = computed(() => {
 });
 
 function hasProblems(): boolean {
-  return scheduleFormError.value !== null || inspection.value.issues.length > 0;
+  if (scheduleFormError.value !== null) return true;
+  return !inspectionStale && inspection.value.issues.length > 0;
 }
 
 // ---------------------------------------------------------------- 保存与离开
@@ -446,10 +519,14 @@ function clone<T>(value: T): T {
 }
 
 async function save() {
-  submitted.value = true;
+  // 检查要等后端回来：等的期间再点保存不能再发一次（否则新建出两个任务）
+  if (saving.value) return;
+  saving.value = true;
+  markSubmitted();
   clearTimeout(inspectTimer);
   await inspect();
   if (hasProblems()) {
+    saving.value = false;
     const first = [...stepProblems.value.keys()][0];
     if (first) selectedId.value = first;
     // 执行规则默认收起，有问题时展开，不然看不到是哪一项
@@ -458,7 +535,6 @@ async function save() {
     return;
   }
   const draft = buildDraft();
-  saving.value = true;
   try {
     const task = isNew.value
       ? await automationApi.create(draft)
@@ -477,7 +553,7 @@ async function save() {
       // 软件外面改过任务文件：不覆盖，回列表重新打开
       toast.error(i18n.t("automation.save_file_changed"));
     } else {
-      toast.error(`${i18n.t("automation.save_failed")}：${String(error)}`);
+      toast.error(i18n.t("automation.save_failed_reason", { error: serviceErrorText(error) }));
     }
   } finally {
     saving.value = false;
@@ -630,6 +706,7 @@ watch(
               :schedule="form.schedule"
               :errors="scheduleErrors"
               :next-run-at="scheduleFormError ? null : inspection.next_run_at"
+              :time-zone="inspection.time_zone"
               @expression-blur="expressionTouched = !!form.schedule.expression.trim()"
             />
             <EventMatcherFields v-else :matcher="form.matcher" :errors="matcherErrors" />

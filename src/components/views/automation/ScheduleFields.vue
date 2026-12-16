@@ -10,7 +10,13 @@ import {
   type ScheduleKind,
 } from "@utils/cronSchedule";
 import { toDateKey } from "@utils/dateKey";
-import { describeSchedule, formatDateTime, formatLongDate, zoneLabel } from "./scheduleText";
+import {
+  describeSchedule,
+  formatDateTime,
+  formatLongDate,
+  scheduleTimeZone,
+  zoneLabel,
+} from "./scheduleText";
 import SLPopover from "@components/common/SLPopover.vue";
 import SLDateRangeCalendar from "@components/common/SLDateRangeCalendar.vue";
 import SLTimeInput from "@components/common/SLTimeInput.vue";
@@ -21,8 +27,10 @@ const props = defineProps<{
   errors: Partial<
     Record<"date" | "time" | "weekdays" | "expression" | "interval" | "minute", string>
   >;
-  /** 下次执行时间，后端按保存后的规则算的；算不出来（写法有误、时间已过）时为空。 */
+  /** 下次执行时间，后端按正在编辑的内容算的；算不出来（写法有误、时间已过）时为空。 */
   nextRunAt: string | null;
+  /** 定时按哪个时区算（后端本机的）；取不到时为空。 */
+  timeZone: string | null;
 }>();
 
 const emit = defineEmits<{ expressionBlur: [] }>();
@@ -37,7 +45,14 @@ const weekdayOrder = [1, 2, 3, 4, 5, 6, 0];
 
 /** 单次执行的日期：日历只有一个日期，from 和 to 都指向它。 */
 const dateOpen = ref(false);
-const todayKey = toDateKey(new Date());
+/** 定时按后端的时区算：网页端浏览器在别的时区时按后端的显示（见 scheduleTimeZone）。 */
+const zone = computed(() => scheduleTimeZone(props.timeZone));
+/** 后端那边的今天（单次执行最早能选的日期）。 */
+const todayKey = computed(() =>
+  zone.value
+    ? new Intl.DateTimeFormat("en-CA", { timeZone: zone.value }).format(new Date())
+    : toDateKey(new Date()),
+);
 const dateModel = computed({
   get: () => props.schedule.date,
   set: (value: string) => (props.schedule.date = value),
@@ -63,8 +78,8 @@ const nextRun = computed(() =>
 const preview = computed(() => {
   if (!nextRun.value) return "";
   return i18n.t("automation.schedule_preview_next", {
-    time: formatDateTime(nextRun.value),
-    zone: zoneLabel(nextRun.value),
+    time: formatDateTime(nextRun.value, zone.value),
+    zone: zoneLabel(nextRun.value, zone.value),
   });
 });
 </script>
@@ -182,7 +197,7 @@ const preview = computed(() => {
       />
       <p v-if="errors.expression" class="auto-error">{{ errors.expression }}</p>
       <p class="auto-hint">
-        {{ i18n.t("automation.schedule_expression_hint", { zone: zoneLabel() }) }}
+        {{ i18n.t("automation.schedule_expression_hint", { zone: zoneLabel(undefined, zone) }) }}
       </p>
     </div>
   </div>

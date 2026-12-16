@@ -19,7 +19,7 @@ pub use event::{
     family_for_core, family_for_ecosystems,
 };
 pub use missed::MissedTimes;
-pub use schedule::{INTERVAL_MAX_MINUTES, InvalidSchedule, Schedule};
+pub use schedule::{INTERVAL_MAX_MINUTES, InvalidSchedule, Schedule, local_time_zone};
 pub use store::TaskCounters;
 pub use task_file::{
     AutomationFileSettings, AutomationTaskEntry, DetectedFormat, FileProblem, TaskDocument,

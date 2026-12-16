@@ -177,7 +177,7 @@ const problem = computed(() => {
       heading: i18n.t("automation.run_detail_reason"),
       text: i18n.t("automation.detail_missed"),
       hint: "",
-      warning: false,
+      warning: true,
     };
   }
   if (!current.error) return null;

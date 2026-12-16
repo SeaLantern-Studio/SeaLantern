@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { serviceErrorText } from "./automationText";
 /**
  * 一台服务器的前缀规则（界面上叫“前缀规则”）：自动识别，或者手动填写前缀的正则。
  * 弹窗里不放说明文字，只让用户知道这里是改日志前缀匹配的（用户要求）。
@@ -92,7 +93,7 @@ watch(
       mode.value = format.status === "manual" ? "manual" : "auto";
       draft.value = format.status === "manual" ? (format.prefix ?? "") : "";
     } catch (error) {
-      toast.error(i18n.t("automation.log_format_load_failed", { error: String(error) }));
+      toast.error(i18n.t("automation.log_format_load_failed", { error: serviceErrorText(error) }));
       emit("close");
       return;
     }
@@ -186,7 +187,7 @@ async function save() {
     emit("saved", format);
     emit("close");
   } catch (error) {
-    toast.error(i18n.t("automation.log_format_save_failed", { error: String(error) }));
+    toast.error(i18n.t("automation.log_format_save_failed", { error: serviceErrorText(error) }));
   } finally {
     saving.value = false;
   }

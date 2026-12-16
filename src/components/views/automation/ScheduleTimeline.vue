@@ -288,7 +288,8 @@ const groups = computed<DayGroup[]>(() => {
         date,
         rows,
         nowIndex: nowIndex === null ? null : nowIndex < 0 ? rows.length : nowIndex,
-        hasFailure: rows.some((row) => row.status === "failed" || row.status === "missed"),
+        // 错过不算失败（用警告色），只有执行出错的才标
+        hasFailure: rows.some((row) => row.status === "failed"),
       };
     })
     .toSorted((a, b) => a.date.getTime() - b.date.getTime());
@@ -301,8 +302,10 @@ const rangeDays = computed(() =>
 const collapsedDays = ref(new Set<string>());
 const expandedRows = ref(new Set<string>());
 
+// 只在换了日期范围时重置：区间的起止随「现在」一起刷新（每 30 秒、每次推送），
+// 按日期比较才不会把展开、收起的状态一直重置掉
 watch(
-  () => [props.from.getTime(), props.to.getTime()],
+  () => `${dayKey(props.from)}~${dayKey(props.to)}`,
   () => {
     expandedRows.value = new Set();
     const today = dayKey(new Date(props.now));

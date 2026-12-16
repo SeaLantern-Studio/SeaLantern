@@ -58,9 +58,14 @@ interface Branch {
   label: string;
   actions: AutomationAction[];
   inLoop: boolean;
+  /** 执行时走不到（关掉了退出条件的循环的第二个分支）：灰显，仍可编辑，保存时照样检查。 */
+  unreachable?: boolean;
 }
 
-/** 一个步骤下面挂的分支。循环的第二个分支只在设了退出条件时出现。 */
+/**
+ * 一个步骤下面挂的分支。循环的第二个分支在设了退出条件时出现；关掉退出条件后
+ * 里面还有步骤就灰显留着，空的就不显示。
+ */
 function branches(action: AutomationAction): Branch[] {
   const t = (key: string) => i18n.t(`automation.${key}`);
   switch (action.kind) {
@@ -107,7 +112,7 @@ function branches(action: AutomationAction): Branch[] {
           actions: action.body,
           inLoop: true,
         },
-        ...(action.exit
+        ...(action.exit || action.on_exit_unmet.length > 0
           ? [
               {
                 key: "unmet",
@@ -115,6 +120,7 @@ function branches(action: AutomationAction): Branch[] {
                 label: t("branch_exit_unmet"),
                 actions: action.on_exit_unmet,
                 inLoop: props.inLoop,
+                unreachable: !action.exit,
               },
             ]
           : []),
@@ -163,7 +169,7 @@ function branches(action: AutomationAction): Branch[] {
           v-for="branch in branches(action)"
           :key="branch.key"
           class="auto-branch"
-          :class="branch.tone"
+          :class="[branch.tone, { 'is-unreachable': branch.unreachable }]"
         >
           <span class="auto-branch-label">{{ branch.label }}</span>
           <ActionList

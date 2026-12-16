@@ -19,7 +19,7 @@ import {
 import SLDrawer from "@components/common/SLDrawer.vue";
 import RunDetail from "./RunDetail.vue";
 import TaskIcon from "./TaskIcon.vue";
-import { skippedTrigger } from "./automationText";
+import { serviceErrorText, skippedTrigger } from "./automationText";
 import {
   RUN_STATUS_ICONS,
   SKIP_REASON_ICONS,
@@ -31,6 +31,8 @@ import {
   runningText,
   describeRun,
   fullTime,
+  isPlanned,
+  isSkip,
 } from "./runText";
 import { missedCount, missedRangeText } from "./missedTimes";
 
@@ -60,6 +62,13 @@ const selectedHead = computed(() => (selected.value ? recordHead(selected.value)
 /** 防止切换任务后，上一个任务的请求结果覆盖进来。 */
 let token = 0;
 
+/** 加载或操作失败的原因，显示在抽屉顶部。 */
+const failure = ref("");
+
+function failed(key: "runs_load_failed" | "runs_action_failed", error: unknown) {
+  failure.value = i18n.t(`automation.${key}`, { error: serviceErrorText(error) });
+}
+
 async function load(reset: boolean) {
   const task = props.task;
   if (!task) return;
@@ -71,6 +80,8 @@ async function load(reset: boolean) {
     if (current !== token) return;
     runs.value = reset ? page.runs : [...runs.value, ...page.runs];
     hasMore.value = page.has_more;
+  } catch (error) {
+    if (current === token) failed("runs_load_failed", error);
   } finally {
     if (current === token) loading.value = false;
   }
@@ -84,8 +95,12 @@ async function loadActive() {
   const task = props.task;
   if (!task) return;
   const current = ++activeToken;
-  const list = task.running ? await automationApi.activeRuns(task.server_id, task.id) : [];
-  if (current === activeToken) active.value = list;
+  try {
+    const list = task.running ? await automationApi.activeRuns(task.server_id, task.id) : [];
+    if (current === activeToken) active.value = list;
+  } catch (error) {
+    if (current === activeToken) failed("runs_load_failed", error);
+  }
 }
 
 type Tab = "runs" | "skipped";
@@ -114,6 +129,8 @@ async function loadSkipped(reset: boolean) {
     skipped.value = reset ? page.items : [...skipped.value, ...page.items];
     skippedHasMore.value = page.has_more;
     skippedLoaded = true;
+  } catch (error) {
+    if (current === skippedToken) failed("runs_load_failed", error);
   } finally {
     if (current === skippedToken) skippedLoading.value = false;
   }
@@ -131,8 +148,12 @@ async function enterSkipped() {
     pendingSkipFocus = null;
   }
   if (props.task && props.task.skipped_unseen > 0) {
-    await automationApi.markSkippedSeen(props.task.server_id, props.task.id);
-    emit("changed");
+    try {
+      await automationApi.markSkippedSeen(props.task.server_id, props.task.id);
+      emit("changed");
+    } catch (error) {
+      failed("runs_action_failed", error);
+    }
   }
 }
 
@@ -143,6 +164,7 @@ watch(tab, (value) => {
 // 每次打开先清空上一次的内容，再按要求的标签页加载
 watch(open, async (value) => {
   if (!value) return;
+  failure.value = "";
   runs.value = [];
   active.value = [];
   skipped.value = [];
@@ -165,16 +187,34 @@ watch(open, async (value) => {
   }
 });
 
-// 列表页定时刷新任务状态，执行进度或队列变了就跟着更新
+// 任务状态变了（执行进度、队列、又跑完了一次）：执行记录、正在看的那次都跟着更新，
+// 刚跑完的那次从「正在执行」挪到记录里，不会消失
 watch(
   () => {
-    const running = props.task?.running;
-    return running ? `${running.step}/${running.action.id}/${running.queued}` : "";
+    const task = props.task;
+    const running = task?.running;
+    const progress = running
+      ? `${running.run_id}/${running.step}/${running.round?.current ?? 0}/${running.queued}`
+      : "";
+    return `${progress}|${task?.last_run?.id ?? ""}|${task?.last_run?.status ?? ""}`;
   },
   () => {
-    if (open.value) loadActive();
+    if (!open.value) return;
+    void Promise.all([load(true), loadActive()]).then(refreshSelected);
   },
 );
+
+/** 正在看的是一次执行时换成最新的（执行中的详情会一直变）。 */
+async function refreshSelected() {
+  const current = selected.value;
+  const task = props.task;
+  if (!current || !task || isSkip(current) || isPlanned(current)) return;
+  const latest =
+    runs.value.find((run) => run.id === current.id) ??
+    active.value.find((run) => run.id === current.id) ??
+    (await automationApi.getRun(task.server_id, current.id).catch(() => null));
+  if (latest && selected.value?.id === current.id) selected.value = latest;
+}
 
 const queuedCount = computed(() => active.value.filter((run) => run.status === "queued").length);
 
@@ -184,10 +224,13 @@ const busy = ref<string | null>(null);
 async function act(key: string, action: () => Promise<void>) {
   if (busy.value) return;
   busy.value = key;
+  failure.value = "";
   try {
     await action();
     emit("changed");
     await Promise.all([load(true), loadActive()]);
+  } catch (error) {
+    failed("runs_action_failed", error);
   } finally {
     busy.value = null;
   }
@@ -281,6 +324,7 @@ function missedMany(run: AutomationRun): number | null {
       </div>
     </template>
 
+    <p v-if="failure" class="auto-error auto-runs-failure">{{ failure }}</p>
     <RunDetail v-if="selected" :record="selected" />
 
     <template v-else>

@@ -258,6 +258,8 @@ export interface AutomationTask extends AutomationTaskDraft {
   once_passed: boolean;
   /** 任务文件内容的版本号：保存时带回去，文件在这之后被软件外面改过就拒绝保存（file_changed）。 */
   revision: string;
+  /** 定时按哪个时区算（后端本机的）；网页端浏览器在别的时区时按它说明时间。 */
+  time_zone: string | null;
   /** 正在执行时的进度。 */
   running: {
     /** 正在执行的这一次（取消时传给后端，确认取消的是这一次）。 */
@@ -315,6 +317,8 @@ export interface DraftInspection {
   next_run_at: string | null;
   /** 会在命令发出前就开始监听的监听步骤。 */
   early_listens: string[];
+  /** 定时按哪个时区算（后端本机的）；取不到时为空。 */
+  time_zone: string | null;
 }
 
 /**

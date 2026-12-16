@@ -2487,6 +2487,19 @@ button.auto-subrow {
   --branch-color: var(--sl-warning);
 }
 
+/* 执行时走不到的分支（关掉了退出条件的循环）：线、标签和里面的步骤都灰掉，仍可点开编辑 */
+.auto-branch.is-unreachable {
+  --branch-color: var(--sl-text-tertiary);
+}
+
+.auto-branch.is-unreachable > .auto-steps {
+  opacity: 0.5;
+}
+
+.auto-branch.is-match:has(+ .auto-branch.is-unreachable) > .auto-steps > li:last-child::after {
+  border-left-color: var(--sl-text-tertiary);
+}
+
 .auto-branch-label {
   position: relative;
   align-self: flex-start;
@@ -2926,4 +2939,30 @@ button.auto-subrow {
   font-size: var(--sl-font-size-xs);
   color: var(--sl-text-primary);
   overflow-wrap: anywhere;
+}
+
+/* 删除带分支的步骤前的确认气泡 */
+.auto-confirm-bubble {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-width: 260px;
+  padding: 12px 14px;
+}
+
+.auto-confirm-bubble p {
+  margin: 0;
+  font-size: var(--sl-font-size-sm);
+  line-height: 1.5;
+  color: var(--sl-text-primary);
+}
+
+.auto-confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.auto-runs-failure {
+  margin: 0 0 8px;
 }

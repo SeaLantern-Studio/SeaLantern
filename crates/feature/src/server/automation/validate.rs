@@ -5,7 +5,7 @@ use chrono::{DateTime, Utc};
 use sealantern_contract::automation::{
     AutomationAction, AutomationEventKind, AutomationSettings, AutomationTaskDraft,
     AutomationTrigger, CompareOp, ConditionGroup, ConditionItem, DraftIssue, EventMatcher,
-    IssueField, LogPart, RunMessage,
+    IssueField, LogPart, RunMessage, WhenRunning,
 };
 
 use super::condition_text;
@@ -94,14 +94,20 @@ pub fn check_draft(draft: &AutomationTaskDraft, now: DateTime<Utc>) -> Vec<Draft
         issues.push(task_issue(IssueField::Actions, RunMessage::new("actions_required")));
     }
 
+    // 只查当前生效的设置：没生效的设置在编辑页上是隐藏的，查出问题用户也看不到、改不了。
+    // 没生效的值保存时原样留着，重新打开开关时再查。
     let settings = &draft.settings;
     let mut ranges = vec![
-        ("queue_limit", settings.queue_limit, QUEUE_LIMIT),
         ("rate_limit_per_minute", settings.rate_limit_per_minute, RATE_LIMIT),
-        ("catch_up_limit", settings.catch_up_limit, CATCH_UP_LIMIT),
         ("max_depth", settings.max_depth, MAX_DEPTH),
         ("listen_max_seconds", settings.listen_max_seconds, LISTEN_MAX_SECONDS),
     ];
+    if settings.when_running == WhenRunning::Queue {
+        ranges.push(("queue_limit", settings.queue_limit, QUEUE_LIMIT));
+    }
+    if settings.catch_up && matches!(draft.trigger, AutomationTrigger::Schedule { .. }) {
+        ranges.push(("catch_up_limit", settings.catch_up_limit, CATCH_UP_LIMIT));
+    }
     if let Some(keep) = settings.keep_runs {
         ranges.push(("keep_runs", keep, KEEP_RUNS));
     }
@@ -394,10 +400,13 @@ fn collect_issues<'a>(
             AutomationAction::Wait { seconds, .. } => {
                 issues.range(IssueField::Seconds, *seconds, WAIT_SECONDS);
             }
-            AutomationAction::Start { timeout_seconds, .. }
-            | AutomationAction::Restart { timeout_seconds, .. } => {
+            // 不等待启动完成时超时不起作用，编辑页也不显示，不查
+            AutomationAction::Start { wait_ready: true, timeout_seconds, .. }
+            | AutomationAction::Restart { wait_ready: true, timeout_seconds, .. } => {
                 issues.range(IssueField::Timeout, *timeout_seconds, START_TIMEOUT_SECONDS);
             }
+            AutomationAction::Start { wait_ready: false, .. }
+            | AutomationAction::Restart { wait_ready: false, .. } => {}
             AutomationAction::Stop { force_after_seconds, .. } => {
                 if let Some(seconds) = force_after_seconds {
                     issues.range(IssueField::Timeout, *seconds, FORCE_AFTER_SECONDS);
@@ -469,12 +478,9 @@ fn collect_issues<'a>(
                     );
                 }
                 issues.variable_name(IssueField::Variable, variable, place);
-                match exit {
-                    Some(exit) => issues.conditions(&exit.condition),
-                    None if !on_exit_unmet.is_empty() => {
-                        issues.push(IssueField::Step, RunMessage::new("exit_branch_without_exit"));
-                    }
-                    None => {}
+                // 关掉退出条件时“跑满仍未满足”分支保留（编辑页灰显），执行时不会走到，照样检查
+                if let Some(exit) = exit {
+                    issues.conditions(&exit.condition);
                 }
                 let inner = place.branch();
                 collect_issues(body, &inner.in_loop(variable), limits, list);
@@ -692,16 +698,17 @@ mod tests {
     }
 
     #[test]
-    fn exit_branch_needs_an_exit_condition() {
-        let looped = AutomationAction::Loop {
+    fn exit_branch_without_exit_condition_is_kept_and_still_checked() {
+        let looped = |inner| AutomationAction::Loop {
             id: "l".into(),
             times: "3".into(),
             variable: "i".into(),
             exit: None,
             body: vec![],
-            on_exit_unmet: vec![command("say x")],
+            on_exit_unmet: vec![inner],
         };
-        assert!(check(vec![looped]).is_err());
+        assert!(check(vec![looped(command("say x"))]).is_ok());
+        assert!(check(vec![looped(command(""))]).is_err());
     }
 
     #[test]
@@ -849,10 +856,60 @@ mod tests {
     }
 
     #[test]
+    fn settings_that_are_not_in_effect_are_not_checked() {
+        let codes = |draft: AutomationTaskDraft| -> Vec<(IssueField, String)> {
+            check_draft(&draft, Utc::now())
+                .into_iter()
+                .map(|issue| (issue.field, issue.message.code))
+                .collect()
+        };
+        let start = |wait_ready| AutomationAction::Start {
+            id: "s".into(),
+            wait_ready,
+            timeout_seconds: 0,
+            when_unmet: WhenUnmet::Fail,
+        };
+        let mut task = draft(
+            AutomationTrigger::Schedule { cron_expression: "0 0 3 * * *".into() },
+            vec![start(false)],
+        );
+        task.settings.when_running = WhenRunning::Skip;
+        task.settings.queue_limit = 0;
+        task.settings.catch_up = false;
+        task.settings.catch_up_limit = 0;
+        assert!(codes(task.clone()).is_empty());
+
+        task.settings.when_running = WhenRunning::Queue;
+        task.settings.catch_up = true;
+        task.actions = vec![start(true)];
+        assert_eq!(
+            codes(task.clone()),
+            vec![
+                (IssueField::Settings, "out_of_range".to_owned()),
+                (IssueField::Settings, "out_of_range".to_owned()),
+                (IssueField::Timeout, "out_of_range".to_owned()),
+            ]
+        );
+
+        // 补跑只对定时触发有用
+        task.trigger = AutomationTrigger::Event(EventMatcher {
+            event: AutomationEventKind::PlayerJoin,
+            players: vec![],
+            keyword: String::new(),
+            prefix_pattern: String::new(),
+            body_pattern: String::new(),
+        });
+        task.settings.when_running = WhenRunning::Skip;
+        task.actions = vec![start(false)];
+        assert!(codes(task).is_empty());
+    }
+
+    #[test]
     fn task_level_problems_come_first_and_name_no_step() {
         let mut task =
             draft(AutomationTrigger::Schedule { cron_expression: "not a schedule".into() }, vec![]);
         task.name = "   ".into();
+        task.settings.when_running = WhenRunning::Queue;
         task.settings.queue_limit = 0;
         let found: Vec<_> = check_draft(&task, Utc::now())
             .into_iter()

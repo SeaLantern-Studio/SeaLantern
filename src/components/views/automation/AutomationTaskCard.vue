@@ -130,7 +130,7 @@ const runLabel = computed(() =>
 
     <div class="auto-card-main">
       <span class="auto-card-name">{{ task.name }}</span>
-      <span class="auto-card-trigger">{{ describeTrigger(task.trigger) }}</span>
+      <span class="auto-card-trigger">{{ describeTrigger(task.trigger, task.time_zone) }}</span>
 
       <div class="auto-card-steps">
         <template v-for="(action, index) in steps" :key="action.id">
@@ -251,6 +251,18 @@ const runLabel = computed(() =>
             >
               <component :is="RUN_STATUS_ICONS[lastRun.status]" :size="12" />
               <span class="auto-chip-label">{{ i18n.t(`automation.last_${lastRun.status}`) }}</span>
+              {{ timeText(lastRun.at) }}
+            </button>
+          </cmz-tooltip>
+          <cmz-tooltip v-else-if="lastRun.status === 'missed'" :content="fullTime(lastRun.at)">
+            <!-- 错过不是执行出错（软件没在运行），用警告色 -->
+            <button
+              type="button"
+              class="auto-chip is-warning is-clickable"
+              @click="emit('openLast')"
+            >
+              <component :is="RUN_STATUS_ICONS.missed" :size="12" />
+              <span class="auto-chip-label">{{ i18n.t("automation.last_missed") }}</span>
               {{ timeText(lastRun.at) }}
             </button>
           </cmz-tooltip>

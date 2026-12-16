@@ -25,6 +25,16 @@ use chrono::{
 };
 use cron::Schedule as CronSchedule;
 
+/// 定时按哪个时区算（后端本机的时区名，如 `Asia/Shanghai`）；取不到时为空。
+/// 网页端的浏览器可能在别的时区，界面上要按它显示「每天 04:00」这类时间。
+pub fn local_time_zone() -> Option<String> {
+    std::env::var("TZ")
+        .ok()
+        .map(|zone| zone.trim_start_matches(':').to_owned())
+        .filter(|zone| zone.contains('/'))
+        .or_else(|| iana_time_zone::get_timezone().ok())
+}
+
 /// 间隔的上限：一天。
 pub const INTERVAL_MAX_MINUTES: u32 = 1440;
 

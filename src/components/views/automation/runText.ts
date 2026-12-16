@@ -169,7 +169,8 @@ export const RUN_STATUS_TONE: Record<RunStatus, string> = {
   failed: "is-error",
   cancelled: "is-muted",
   interrupted: "is-error",
-  missed: "is-error",
+  // 错过不是执行出错（软件没在运行），和未执行一样用警告色
+  missed: "is-warning",
 };
 
 /**

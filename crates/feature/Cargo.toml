@@ -21,6 +21,7 @@ zip = { version = "2.0", default-features = false, features = ["deflate"] }
 async-trait = "0.1"
 chrono = { version = "0.4", features = ["serde"] }
 cron = "0.17"
+iana-time-zone = "0.1"
 tokio = { version = "1", features = [
     "rt",
     "rt-multi-thread",

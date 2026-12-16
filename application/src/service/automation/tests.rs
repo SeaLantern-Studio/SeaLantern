@@ -2194,6 +2194,19 @@ async fn exit_unmet_branch_runs_only_when_all_rounds_pass() {
 }
 
 #[tokio::test]
+async fn exit_unmet_branch_is_kept_but_never_runs_without_an_exit_condition() {
+    // 编辑页关掉退出条件时分支里的步骤留着（灰显），执行时不会走到
+    let (fixture, run) = run_once(vec![
+        repeat("loop", "2", None, vec![say("c", "{i}")], vec![say("unmet", "跑满了")]),
+        say("after", "完"),
+    ])
+    .await;
+    assert_eq!(fixture.host().commands(), vec!["say 1", "say 2", "say 完"]);
+    assert_eq!(run.steps[0].message.as_ref().unwrap().code, "loop_finished");
+    assert_eq!(run.status, RunStatus::Succeeded);
+}
+
+#[tokio::test]
 async fn break_and_continue_affect_the_innermost_loop() {
     let (fixture, run) = run_once(vec![repeat(
         "loop",
