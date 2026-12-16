@@ -183,8 +183,8 @@ impl<H: AutomationHost> CoreAutomationService<H> {
             waiting
                 .into_iter()
                 .filter(|server_id| {
-                    runtime.tasks.values().any(|slot| {
-                        &slot.server_id == server_id
+                    runtime.tasks.iter().any(|(key, slot)| {
+                        &key.server_id == server_id
                             && slot.entry.enabled
                             && (matches!(&slot.entry.trigger, AutomationTrigger::Event(matcher) if reads_logs(matcher))
                                 || actions_read_logs(&slot.entry.actions))

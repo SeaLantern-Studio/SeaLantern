@@ -34,6 +34,12 @@ function query(args: Record<string, unknown>, keys: string[]): string {
   return params.toString();
 }
 
+/** 一个自动任务的路径：任务 ID 只在一台服务器里唯一，所以带上服务器。 */
+function automationTaskPath(args: Record<string, unknown>): string {
+  const server = encodeURIComponent(String(args.server_id));
+  return `/instances/${server}/automation-tasks/${encodeURIComponent(String(args.task_id))}`;
+}
+
 // Axum 路由映射：key 直接用 Tauri 命令名，Tauri 模式零映射透传
 // 仅含后端已实现的接口，缺失方法浏览器模式抛 NotImplemented
 const axumRouteMap: Record<string, AxumRoute> = {
@@ -95,43 +101,43 @@ const axumRouteMap: Record<string, AxumRoute> = {
   },
   get_automation_task: {
     method: "GET",
-    path: (a) => `/automation-tasks/${encodeURIComponent(String(a.id))}`,
+    path: (a) => automationTaskPath(a),
   },
   create_automation_task: { method: "POST", path: () => "/automation-tasks", body: (a) => a.draft },
   update_automation_task: {
     method: "PUT",
-    path: (a) => `/automation-tasks/${encodeURIComponent(String(a.id))}`,
+    path: (a) => automationTaskPath(a),
     body: (a) => a.draft,
   },
   delete_automation_task: {
     method: "DELETE",
-    path: (a) => `/automation-tasks/${encodeURIComponent(String(a.id))}`,
+    path: (a) => automationTaskPath(a),
   },
   set_automation_task_enabled: {
     method: "PUT",
-    path: (a) => `/automation-tasks/${encodeURIComponent(String(a.id))}/enabled`,
+    path: (a) => `${automationTaskPath(a)}/enabled`,
     body: (a) => ({ enabled: a.enabled }),
   },
   run_automation_task: {
     method: "POST",
-    path: (a) => `/automation-tasks/${encodeURIComponent(String(a.id))}/run`,
+    path: (a) => `${automationTaskPath(a)}/run`,
   },
   cancel_automation_run: {
     method: "POST",
-    path: (a) => `/automation-tasks/${encodeURIComponent(String(a.id))}/cancel`,
+    path: (a) => `${automationTaskPath(a)}/runs/${encodeURIComponent(String(a.run_id))}/cancel`,
   },
   list_automation_active_runs: {
     method: "GET",
-    path: (a) => `/automation-tasks/${encodeURIComponent(String(a.id))}/active-runs`,
+    path: (a) => `${automationTaskPath(a)}/active-runs`,
   },
   dequeue_automation_runs: {
     method: "POST",
-    path: (a) => `/automation-tasks/${encodeURIComponent(String(a.id))}/dequeue`,
+    path: (a) => `${automationTaskPath(a)}/dequeue`,
     body: (a) => ({ run_ids: a.run_ids ?? null }),
   },
   mark_automation_skipped_seen: {
     method: "POST",
-    path: (a) => `/automation-tasks/${encodeURIComponent(String(a.id))}/skipped-seen`,
+    path: (a) => `${automationTaskPath(a)}/skipped-seen`,
   },
   list_automation_runs: {
     method: "GET",

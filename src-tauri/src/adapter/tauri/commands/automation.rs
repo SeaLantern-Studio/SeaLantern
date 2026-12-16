@@ -26,9 +26,10 @@ pub async fn list_automation_tasks(
 #[tauri::command(rename_all = "snake_case")]
 pub async fn get_automation_task(
     services: State<'_, AppServices>,
-    id: String,
+    server_id: String,
+    task_id: String,
 ) -> Result<Option<AutomationTask>> {
-    services.automation().get(&id).await
+    services.automation().get(&server_id, &task_id).await
 }
 
 /// 新建自动任务。
@@ -44,70 +45,103 @@ pub async fn create_automation_task(
 #[tauri::command(rename_all = "snake_case")]
 pub async fn update_automation_task(
     services: State<'_, AppServices>,
-    id: String,
+    server_id: String,
+    task_id: String,
     draft: AutomationTaskDraft,
 ) -> Result<AutomationTask> {
-    services.automation().update(&id, draft).await
+    services
+        .automation()
+        .update(&server_id, &task_id, draft)
+        .await
 }
 
 /// 删除自动任务，记录保留。
 #[tauri::command(rename_all = "snake_case")]
-pub async fn delete_automation_task(services: State<'_, AppServices>, id: String) -> Result<()> {
-    services.automation().delete(&id).await
+pub async fn delete_automation_task(
+    services: State<'_, AppServices>,
+    server_id: String,
+    task_id: String,
+) -> Result<()> {
+    services.automation().delete(&server_id, &task_id).await
 }
 
 /// 启用或停用自动任务。
 #[tauri::command(rename_all = "snake_case")]
 pub async fn set_automation_task_enabled(
     services: State<'_, AppServices>,
-    id: String,
+    server_id: String,
+    task_id: String,
     enabled: bool,
 ) -> Result<AutomationTask> {
-    services.automation().set_enabled(&id, enabled).await
+    services
+        .automation()
+        .set_enabled(&server_id, &task_id, enabled)
+        .await
 }
 
 /// 立即执行；正在执行时排队。
 #[tauri::command(rename_all = "snake_case")]
 pub async fn run_automation_task(
     services: State<'_, AppServices>,
-    id: String,
+    server_id: String,
+    task_id: String,
 ) -> Result<RunNowOutcome> {
-    services.automation().run_now(&id).await
+    services.automation().run_now(&server_id, &task_id).await
 }
 
-/// 取消正在执行的这一次。
+/// 取消正在执行的 `run_id` 这一次；正在执行的已经不是它时什么都不做。
 #[tauri::command(rename_all = "snake_case")]
-pub async fn cancel_automation_run(services: State<'_, AppServices>, id: String) -> Result<()> {
-    services.automation().cancel(&id).await
+pub async fn cancel_automation_run(
+    services: State<'_, AppServices>,
+    server_id: String,
+    task_id: String,
+    run_id: String,
+) -> Result<()> {
+    services
+        .automation()
+        .cancel(&server_id, &task_id, &run_id)
+        .await
 }
 
 /// 正在执行的一次和排队中的几次。
 #[tauri::command(rename_all = "snake_case")]
 pub async fn list_automation_active_runs(
     services: State<'_, AppServices>,
-    id: String,
+    server_id: String,
+    task_id: String,
 ) -> Result<Vec<AutomationRun>> {
-    services.automation().active_runs(&id).await
+    services
+        .automation()
+        .active_runs(&server_id, &task_id)
+        .await
 }
 
-/// 把排队中的执行移出队列；`run_ids` 为空时全部移出。
+/// 把排队中的执行移出队列；不传 `run_ids` 时全部移出。
 #[tauri::command(rename_all = "snake_case")]
 pub async fn dequeue_automation_runs(
     services: State<'_, AppServices>,
-    id: String,
+    server_id: String,
+    task_id: String,
     run_ids: Option<Vec<String>>,
 ) -> Result<()> {
     let target = run_ids.map_or(DequeueTarget::All, DequeueTarget::Runs);
-    services.automation().dequeue(&id, target).await
+    services
+        .automation()
+        .dequeue(&server_id, &task_id, target)
+        .await
 }
 
 /// 看过未执行列表后清零未执行次数。
 #[tauri::command(rename_all = "snake_case")]
 pub async fn mark_automation_skipped_seen(
     services: State<'_, AppServices>,
-    id: String,
+    server_id: String,
+    task_id: String,
 ) -> Result<()> {
-    services.automation().mark_skipped_seen(&id).await
+    services
+        .automation()
+        .mark_skipped_seen(&server_id, &task_id)
+        .await
 }
 
 /// 某服务器在时间区间内开始的执行。

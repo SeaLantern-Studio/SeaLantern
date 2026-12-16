@@ -878,6 +878,11 @@ button.auto-chip.is-clickable:hover {
   cursor: pointer;
 }
 
+.auto-chip-action:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
 /* 卡片上操作失败的控件标红，原因在它的悬停提示里 */
 .auto-action-error,
 .auto-action-error .cmz-button {

@@ -495,6 +495,8 @@ pub struct LastRun {
 /// 正在执行时的进度。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunningState {
+    /// 正在执行的这一次（取消时用来确认取消的是哪一次）。
+    pub run_id: String,
     /// 正在执行第几步（见 [`RunStep::number`]）和任务一共几步（含分支里的）。
     pub step: u32,
     pub total: u32,

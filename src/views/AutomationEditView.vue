@@ -97,7 +97,14 @@ const scrolled = ref(false);
 const saved = ref(false);
 const selectedId = ref<string | null>(null);
 const advancedOpen = ref(false);
-const serverId = ref(serverStore.currentServerId || "");
+/** 任务所属的服务器：编辑看地址，复制看来源任务所在的（?server=），新建用当前选中的。 */
+const serverId = ref(
+  route.name === "automation-edit"
+    ? String(route.params.serverId)
+    : typeof route.query.server === "string"
+      ? route.query.server
+      : serverStore.currentServerId || "",
+);
 
 function takeSnapshot() {
   snapshot.value = JSON.stringify(form);
@@ -187,7 +194,7 @@ function applyTemplate(key: TemplateKey) {
 
 // ---------------------------------------------------------------- 加载
 
-/** 复制任务时的来源任务 id（新建页带 ?from=）。 */
+/** 复制任务时的来源任务 id（新建页带 ?from=，来源所在的服务器在 ?server=）。 */
 const copyFrom = computed(() =>
   isNew.value && typeof route.query.from === "string" ? route.query.from : null,
 );
@@ -217,14 +224,13 @@ onMounted(async () => {
   }
   loading.value = true;
   try {
-    const task = await automationApi.get(copyFrom.value ?? taskId.value!);
+    const task = await automationApi.get(serverId.value, copyFrom.value ?? taskId.value!);
     if (!task) {
       toast.error(i18n.t("automation.not_found"));
       saved.value = true;
       router.replace({ name: "automation" });
       return;
     }
-    serverId.value = task.server_id;
     if (copyFrom.value) {
       // 副本默认停用：事件任务和原任务同时开着会重复执行，保存后再打开
       takeSnapshot();
@@ -450,7 +456,7 @@ async function save() {
   try {
     const task = isNew.value
       ? await automationApi.create(draft)
-      : await automationApi.update(taskId.value!, draft);
+      : await automationApi.update(serverId.value, taskId.value!, draft);
     // 正在执行的那一次按旧配置跑完；同时停用的话排队的移出。保存时说清楚
     const key = !task.running
       ? "automation.save_success"

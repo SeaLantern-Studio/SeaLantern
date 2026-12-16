@@ -24,7 +24,7 @@ pub struct SetEnabledRequest {
     pub enabled: bool,
 }
 
-/// 移出队列请求体；`run_ids` 为空时全部移出。
+/// 移出队列请求体；不传 `run_ids` 时全部移出。
 #[derive(Debug, Deserialize)]
 pub struct DequeueRequest {
     #[serde(default)]
@@ -54,12 +54,12 @@ pub async fn automation_tasks(
     Ok(Json(state.automation().list(&server_id).await?))
 }
 
-/// `GET /api/automation-tasks/{id}`
+/// `GET /api/instances/{server_id}/automation-tasks/{task_id}`
 pub async fn automation_task(
     State(state): State<AppState>,
-    Path(id): Path<String>,
+    Path((server_id, task_id)): Path<(String, String)>,
 ) -> Result<Json<Option<AutomationTask>>> {
-    Ok(Json(state.automation().get(&id).await?))
+    Ok(Json(state.automation().get(&server_id, &task_id).await?))
 }
 
 /// `POST /api/automation-tasks`
@@ -70,77 +70,96 @@ pub async fn create_automation_task(
     Ok((StatusCode::CREATED, Json(state.automation().create(draft).await?)))
 }
 
-/// `PUT /api/automation-tasks/{id}`
+/// `PUT /api/instances/{server_id}/automation-tasks/{task_id}`
 pub async fn update_automation_task(
     State(state): State<AppState>,
-    Path(id): Path<String>,
+    Path((server_id, task_id)): Path<(String, String)>,
     Json(draft): Json<AutomationTaskDraft>,
 ) -> Result<Json<AutomationTask>> {
-    Ok(Json(state.automation().update(&id, draft).await?))
+    Ok(Json(
+        state
+            .automation()
+            .update(&server_id, &task_id, draft)
+            .await?,
+    ))
 }
 
-/// `DELETE /api/automation-tasks/{id}`
+/// `DELETE /api/instances/{server_id}/automation-tasks/{task_id}`
 pub async fn delete_automation_task(
     State(state): State<AppState>,
-    Path(id): Path<String>,
+    Path((server_id, task_id)): Path<(String, String)>,
 ) -> Result<StatusCode> {
-    state.automation().delete(&id).await?;
+    state.automation().delete(&server_id, &task_id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// `PUT /api/automation-tasks/{id}/enabled`
+/// `PUT /api/instances/{server_id}/automation-tasks/{task_id}/enabled`
 pub async fn set_automation_task_enabled(
     State(state): State<AppState>,
-    Path(id): Path<String>,
+    Path((server_id, task_id)): Path<(String, String)>,
     Json(request): Json<SetEnabledRequest>,
 ) -> Result<Json<AutomationTask>> {
-    Ok(Json(state.automation().set_enabled(&id, request.enabled).await?))
+    Ok(Json(
+        state
+            .automation()
+            .set_enabled(&server_id, &task_id, request.enabled)
+            .await?,
+    ))
 }
 
-/// `POST /api/automation-tasks/{id}/run`
+/// `POST /api/instances/{server_id}/automation-tasks/{task_id}/run`
 pub async fn run_automation_task(
     State(state): State<AppState>,
-    Path(id): Path<String>,
+    Path((server_id, task_id)): Path<(String, String)>,
 ) -> Result<Json<RunNowOutcome>> {
-    Ok(Json(state.automation().run_now(&id).await?))
+    Ok(Json(state.automation().run_now(&server_id, &task_id).await?))
 }
 
-/// `POST /api/automation-tasks/{id}/cancel`
+/// `POST /api/instances/{server_id}/automation-tasks/{task_id}/runs/{run_id}/cancel`
 pub async fn cancel_automation_run(
     State(state): State<AppState>,
-    Path(id): Path<String>,
+    Path((server_id, task_id, run_id)): Path<(String, String, String)>,
 ) -> Result<StatusCode> {
-    state.automation().cancel(&id).await?;
+    state
+        .automation()
+        .cancel(&server_id, &task_id, &run_id)
+        .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// `GET /api/automation-tasks/{id}/active-runs`
+/// `GET /api/instances/{server_id}/automation-tasks/{task_id}/active-runs`
 pub async fn automation_active_runs(
     State(state): State<AppState>,
-    Path(id): Path<String>,
+    Path((server_id, task_id)): Path<(String, String)>,
 ) -> Result<Json<Vec<AutomationRun>>> {
-    Ok(Json(state.automation().active_runs(&id).await?))
+    Ok(Json(state.automation().active_runs(&server_id, &task_id).await?))
 }
 
-/// `POST /api/automation-tasks/{id}/dequeue`
+/// `POST /api/instances/{server_id}/automation-tasks/{task_id}/dequeue`
 pub async fn dequeue_automation_runs(
     State(state): State<AppState>,
-    Path(id): Path<String>,
+    Path((server_id, task_id)): Path<(String, String)>,
     Json(request): Json<DequeueRequest>,
 ) -> Result<StatusCode> {
     let target = request
         .run_ids
         .map_or(DequeueTarget::All, DequeueTarget::Runs);
-    state.automation().dequeue(&id, target).await?;
+    state
+        .automation()
+        .dequeue(&server_id, &task_id, target)
+        .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// `POST /api/automation-tasks/{id}/skipped-seen`
+/// `POST /api/instances/{server_id}/automation-tasks/{task_id}/skipped-seen`
 pub async fn mark_automation_skipped_seen(
     State(state): State<AppState>,
-    Path(id): Path<String>,
+    Path((server_id, task_id)): Path<(String, String)>,
 ) -> Result<StatusCode> {
-    state.automation().mark_skipped_seen(&id).await?;
+    state
+        .automation()
+        .mark_skipped_seen(&server_id, &task_id)
+        .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

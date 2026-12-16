@@ -258,6 +258,8 @@ export interface AutomationTask extends AutomationTaskDraft {
   once_passed: boolean;
   /** 正在执行时的进度。 */
   running: {
+    /** 正在执行的这一次（取消时传给后端，确认取消的是这一次）。 */
+    run_id: string;
     /** 正在执行第几步（见 `RunStep.number`）和任务一共几步（含分支里的）。 */
     step: number;
     total: number;
@@ -405,28 +407,39 @@ export const automationApi = {
   list(serverId: string): Promise<AutomationTask[]> {
     return invoke("list_automation_tasks", { server_id: serverId });
   },
-  get(id: string): Promise<AutomationTask | null> {
-    return invoke("get_automation_task", { id });
+  get(serverId: string, taskId: string): Promise<AutomationTask | null> {
+    return invoke("get_automation_task", { server_id: serverId, task_id: taskId });
   },
   create(draft: AutomationTaskDraft): Promise<AutomationTask> {
     return invoke("create_automation_task", { draft });
   },
-  update(id: string, draft: AutomationTaskDraft): Promise<AutomationTask> {
-    return invoke("update_automation_task", { id, draft });
+  update(serverId: string, taskId: string, draft: AutomationTaskDraft): Promise<AutomationTask> {
+    return invoke("update_automation_task", { server_id: serverId, task_id: taskId, draft });
   },
-  delete(id: string): Promise<void> {
-    return invoke("delete_automation_task", { id });
+  delete(serverId: string, taskId: string): Promise<void> {
+    return invoke("delete_automation_task", { server_id: serverId, task_id: taskId });
   },
-  setEnabled(id: string, enabled: boolean): Promise<AutomationTask> {
-    return invoke("set_automation_task_enabled", { id, enabled });
+  setEnabled(serverId: string, taskId: string, enabled: boolean): Promise<AutomationTask> {
+    return invoke("set_automation_task_enabled", {
+      server_id: serverId,
+      task_id: taskId,
+      enabled,
+    });
   },
   /** 立即执行；任务正在执行时加入队列。 */
-  run(id: string): Promise<"started" | "queued"> {
-    return invoke("run_automation_task", { id });
+  run(serverId: string, taskId: string): Promise<"started" | "queued"> {
+    return invoke("run_automation_task", { server_id: serverId, task_id: taskId });
   },
-  /** 取消正在执行的这一次，队列里的下一次接着开始。 */
-  cancel(id: string): Promise<void> {
-    return invoke("cancel_automation_run", { id });
+  /**
+   * 取消正在执行的 `runId` 这一次，队列里的下一次接着开始。
+   * 正在执行的已经不是这一次时后端什么都不做，连点或页面没刷新也不会取消下一次。
+   */
+  cancel(serverId: string, taskId: string, runId: string): Promise<void> {
+    return invoke("cancel_automation_run", {
+      server_id: serverId,
+      task_id: taskId,
+      run_id: runId,
+    });
   },
   /** 某个任务没执行的触发，从新到旧分页；`before` 传上一页最后一条的时间。 */
   skippedTriggers(
@@ -499,8 +512,8 @@ export const automationApi = {
     return invoke("test_automation_log_prefix", { prefix, lines });
   },
   /** 看过“未执行”列表后，把任务卡片上的未执行次数清零。 */
-  markSkippedSeen(taskId: string): Promise<void> {
-    return invoke("mark_automation_skipped_seen", { id: taskId });
+  markSkippedSeen(serverId: string, taskId: string): Promise<void> {
+    return invoke("mark_automation_skipped_seen", { server_id: serverId, task_id: taskId });
   },
   /** 订阅提醒，返回取消订阅的函数。 */
   onNotice(handler: (notice: AutomationNotice) => void): () => void {
@@ -520,13 +533,14 @@ export const automationApi = {
     return tauriInvoke<AutomationOpenTarget | null>("take_automation_open_target");
   },
   /** 正在执行和排队中的执行，按执行顺序。 */
-  activeRuns(taskId: string): Promise<AutomationRun[]> {
-    return invoke("list_automation_active_runs", { id: taskId });
+  activeRuns(serverId: string, taskId: string): Promise<AutomationRun[]> {
+    return invoke("list_automation_active_runs", { server_id: serverId, task_id: taskId });
   },
   /** 把排队中的执行移出队列，传 "all" 清空整个队列。 */
-  dequeue(taskId: string, runIds: string[] | "all"): Promise<void> {
+  dequeue(serverId: string, taskId: string, runIds: string[] | "all"): Promise<void> {
     return invoke("dequeue_automation_runs", {
-      id: taskId,
+      server_id: serverId,
+      task_id: taskId,
       run_ids: runIds === "all" ? null : runIds,
     });
   },

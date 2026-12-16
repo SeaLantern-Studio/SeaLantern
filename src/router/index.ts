@@ -109,7 +109,8 @@ const routes = [
     meta: { titleKey: "automation.title_new", icon: "clock" },
   },
   {
-    path: "/automation/:id",
+    // 任务 ID 只在一台服务器里唯一（复制实例目录后会重复），所以地址里带上服务器
+    path: "/automation/:serverId/:id",
     name: "automation-edit",
     component: () => import("@views/AutomationEditView.vue"),
     meta: { titleKey: "automation.title_edit", icon: "clock" },

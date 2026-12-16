@@ -33,6 +33,8 @@ const props = defineProps<{
   now: number;
   busy: boolean;
   toggling: boolean;
+  /** 正在取消：取消按钮先不能再点。 */
+  cancelling: boolean;
   highlighted: boolean;
   /** 上次在这张卡片上的操作失败了：那个控件标红，悬停提示里显示原因。 */
   error: { action: CardAction; message: string } | null;
@@ -152,7 +154,12 @@ const runLabel = computed(() =>
               :content="errorOf('cancel')"
               :class="{ 'auto-action-error': errorOf('cancel') }"
             >
-              <button type="button" class="auto-chip-action" @click="emit('cancel')">
+              <button
+                type="button"
+                class="auto-chip-action"
+                :disabled="cancelling"
+                @click="emit('cancel')"
+              >
                 {{ i18n.t("automation.cancel_run") }}
               </button>
             </SLTooltip>

@@ -24,8 +24,8 @@ use tokio::sync::{broadcast, oneshot, watch};
 use crate::service::{LogEvent, ServerLifecycleEvent, ServerLifecycleKind};
 
 use super::{
-    Active, AutomationHost, CoreAutomationService, FAILURE_NOTICE_INTERVAL, TARGET, is_failure,
-    storage_error,
+    Active, AutomationHost, CoreAutomationService, FAILURE_NOTICE_INTERVAL, TARGET, TaskKey,
+    is_failure, storage_error,
 };
 
 /// 次数保护的时间窗。
@@ -127,8 +127,9 @@ enum Decision {
 
 /// 一次执行刚开始时的进度；任务没有动作时为空（外部改坏的 sl.json）。
 /// 排队数不在这里记，读的时候按队列长度填（`task_view`）。
-fn initial_progress(actions: &[AutomationAction]) -> Option<RunningState> {
+fn initial_progress(actions: &[AutomationAction], run_id: &str) -> Option<RunningState> {
     actions.first().map(|action| RunningState {
+        run_id: run_id.to_owned(),
         step: 1,
         total: AutomationAction::count(actions),
         action: action.snapshot(),
@@ -276,18 +277,20 @@ impl<H: AutomationHost> CoreAutomationService<H> {
     /// 触发一次，适用的规则见 [`TriggerMode`]。
     pub(super) async fn trigger(
         &self,
-        task_id: &str,
+        key: &TaskKey,
         trigger: RunTrigger,
         mode: TriggerMode,
     ) -> Result<Accepted, AutomationServiceError> {
+        let task_id = key.task_id.as_str();
+        let server_id = key.server_id.as_str();
         let manual = mode == TriggerMode::Manual;
         let auto = mode == TriggerMode::Auto;
         let now = record_time();
-        let (decision, server_id, dir, run, max_runs) = {
+        let (decision, dir, run, max_runs) = {
             let mut runtime = self.runtime.lock().await;
             let slot = runtime
                 .tasks
-                .get_mut(task_id)
+                .get_mut(key)
                 .filter(|slot| !slot.deleting)
                 .ok_or(AutomationServiceError::TaskNotFound)?;
             let settings = slot.entry.settings.clone();
@@ -317,13 +320,16 @@ impl<H: AutomationHost> CoreAutomationService<H> {
                             WhenRunning::Queue => Decision::Queue,
                         }
                     }
-                } else if let Some(progress) = initial_progress(&slot.entry.actions) {
-                    let (cancel, receiver) = watch::channel(false);
-                    let run = new_run(task_id, &slot.entry.name, trigger.clone(), now, false);
-                    slot.active = Some(Active { progress, run, cancel });
-                    Decision::Start(receiver)
                 } else {
-                    Decision::Ignore
+                    let run = new_run(task_id, &slot.entry.name, trigger.clone(), now, false);
+                    match initial_progress(&slot.entry.actions, &run.id) {
+                        Some(progress) => {
+                            let (cancel, receiver) = watch::channel(false);
+                            slot.active = Some(Active { progress, run, cancel });
+                            Decision::Start(receiver)
+                        }
+                        None => Decision::Ignore,
+                    }
                 }
             };
             let run = match &decision {
@@ -338,20 +344,20 @@ impl<H: AutomationHost> CoreAutomationService<H> {
             if auto && matches!(decision, Decision::Start(_) | Decision::Queue) {
                 slot.recent.push_back(now);
             }
-            (decision, slot.server_id.clone(), slot.dir.clone(), run, settings.max_runs)
+            (decision, slot.dir.clone(), run, settings.max_runs)
         };
 
         let accepted = match decision {
             Decision::Ignore => return Ok(Accepted::Ignored),
             Decision::Skip(reason, limit) => {
-                self.record_skip(task_id, &server_id, &dir, trigger, reason, limit, now)
+                self.record_skip(key, &dir, trigger, reason, limit, now)
                     .await?;
-                self.changed(&server_id, task_id);
+                self.changed(server_id, task_id);
                 return Ok(Accepted::Skipped);
             }
             Decision::Start(cancel) => {
                 if let Some(run) = run {
-                    self.spawn_run(task_id.to_owned(), run, cancel);
+                    self.spawn_run(key.clone(), run, cancel);
                 }
                 Accepted::Started
             }
@@ -364,15 +370,16 @@ impl<H: AutomationHost> CoreAutomationService<H> {
                 .await
                 .map_err(storage_error)?;
             if max_runs.is_some_and(|max| count >= max) {
-                self.auto_disable(task_id, &dir).await;
+                self.auto_disable(key, &dir).await;
             }
         }
-        self.changed(&server_id, task_id);
+        self.changed(server_id, task_id);
         Ok(accepted)
     }
 
     /// 总执行次数用完后自动停用。这一次照常执行，排队的也不移出。
-    async fn auto_disable(&self, task_id: &str, dir: &std::path::Path) {
+    async fn auto_disable(&self, key: &TaskKey, dir: &std::path::Path) {
+        let task_id = key.task_id.as_str();
         let id = task_id.to_owned();
         let result = self
             .write_entry(dir, move |entries| match entries.iter_mut().find(|item| item.id == id) {
@@ -388,7 +395,7 @@ impl<H: AutomationHost> CoreAutomationService<H> {
             return;
         }
         let mut runtime = self.runtime.lock().await;
-        if let Some(slot) = runtime.tasks.get_mut(task_id) {
+        if let Some(slot) = runtime.tasks.get_mut(key) {
             slot.entry.enabled = false;
             slot.next_due = None;
         }
@@ -397,19 +404,19 @@ impl<H: AutomationHost> CoreAutomationService<H> {
     #[allow(clippy::too_many_arguments)]
     async fn record_skip(
         &self,
-        task_id: &str,
-        server_id: &str,
+        key: &TaskKey,
         dir: &std::path::Path,
         trigger: RunTrigger,
         reason: SkipReason,
         limit: Option<u32>,
         now: DateTime<Utc>,
     ) -> Result<(), AutomationServiceError> {
+        let (task_id, server_id) = (key.task_id.as_str(), key.server_id.as_str());
         let (task_name, system) = {
             let runtime = self.runtime.lock().await;
             runtime
                 .tasks
-                .get(task_id)
+                .get(key)
                 .map(|slot| {
                     (slot.entry.name.clone(), slot.entry.settings.skip_notice == SkipNotice::System)
                 })
@@ -446,29 +453,25 @@ impl<H: AutomationHost> CoreAutomationService<H> {
         Ok(())
     }
 
-    fn spawn_run(&self, task_id: String, run: AutomationRun, cancel: watch::Receiver<bool>) {
+    fn spawn_run(&self, key: TaskKey, run: AutomationRun, cancel: watch::Receiver<bool>) {
         let Some(service) = self.me.upgrade() else {
             return;
         };
-        tokio::spawn(async move { service.execute(task_id, run, cancel).await });
+        tokio::spawn(async move { service.execute(key, run, cancel).await });
     }
 
     /// 执行一次，结束后接着开始队列里的下一次。
     async fn execute(
         self: Arc<Self>,
-        task_id: String,
+        key: TaskKey,
         mut run: AutomationRun,
         cancel: watch::Receiver<bool>,
     ) {
-        let Some((server_id, dir, actions, settings)) = ({
+        let (task_id, server_id) = (key.task_id.as_str(), key.server_id.as_str());
+        let Some((dir, actions, settings)) = ({
             let runtime = self.runtime.lock().await;
-            runtime.tasks.get(&task_id).map(|slot| {
-                (
-                    slot.server_id.clone(),
-                    slot.dir.clone(),
-                    slot.entry.actions.clone(),
-                    slot.entry.settings.clone(),
-                )
+            runtime.tasks.get(&key).map(|slot| {
+                (slot.dir.clone(), slot.entry.actions.clone(), slot.entry.settings.clone())
             })
         }) else {
             return;
@@ -483,8 +486,9 @@ impl<H: AutomationHost> CoreAutomationService<H> {
         };
         let mut context = Execution {
             service: &self,
-            task_id: &task_id,
-            server_id: &server_id,
+            key: &key,
+            task_id,
+            server_id,
             database: database.clone(),
             cancel,
             skipped_any: false,
@@ -525,23 +529,22 @@ impl<H: AutomationHost> CoreAutomationService<H> {
         };
         context.save(&mut run).await;
         if let (Some(database), Some(keep)) = (&database, settings.keep_runs)
-            && let Err(error) = store::trim_runs(database, &task_id, keep).await
+            && let Err(error) = store::trim_runs(database, task_id, keep).await
         {
             tracing::warn!(target: TARGET, task_id, error = %error, "failed to trim runs");
         }
         if is_failure(run.status) && settings.failure_notice != FailureNotice::Off {
             let system = settings.failure_notice == FailureNotice::System;
-            self.notice_failure(&task_id, &server_id, &run, system)
-                .await;
+            self.notice_failure(&key, &run, system).await;
         }
 
         // 接着开始排队的下一次
         let next = {
             let mut runtime = self.runtime.lock().await;
-            runtime.tasks.get_mut(&task_id).and_then(|slot| {
+            runtime.tasks.get_mut(&key).and_then(|slot| {
                 slot.active = None;
                 let mut next = slot.queue.pop_front()?;
-                let Some(progress) = initial_progress(&slot.entry.actions) else {
+                let Some(progress) = initial_progress(&slot.entry.actions, &next.id) else {
                     slot.queue.clear();
                     return None;
                 };
@@ -552,24 +555,19 @@ impl<H: AutomationHost> CoreAutomationService<H> {
                 Some((next, receiver))
             })
         };
-        self.changed(&server_id, &task_id);
+        self.changed(server_id, task_id);
         if let Some((next, receiver)) = next {
-            self.spawn_run(task_id, next, receiver);
+            self.spawn_run(key.clone(), next, receiver);
         }
     }
 
     /// 同一任务 1 分钟内只提醒第一次失败。
-    async fn notice_failure(
-        &self,
-        task_id: &str,
-        server_id: &str,
-        run: &AutomationRun,
-        system: bool,
-    ) {
+    async fn notice_failure(&self, key: &TaskKey, run: &AutomationRun, system: bool) {
+        let (task_id, server_id) = (key.task_id.as_str(), key.server_id.as_str());
         let now = Utc::now();
         {
             let mut runtime = self.runtime.lock().await;
-            let Some(slot) = runtime.tasks.get_mut(task_id) else {
+            let Some(slot) = runtime.tasks.get_mut(key) else {
                 return;
             };
             if slot
@@ -597,6 +595,7 @@ impl<H: AutomationHost> CoreAutomationService<H> {
 /// 一次执行的上下文。
 struct Execution<'a, H: AutomationHost> {
     service: &'a CoreAutomationService<H>,
+    key: &'a TaskKey,
     task_id: &'a str,
     server_id: &'a str,
     database: Option<InstanceDatabase>,
@@ -624,7 +623,7 @@ impl<H: AutomationHost> Execution<'_, H> {
             let mut runtime = self.service.runtime.lock().await;
             if let Some(active) = runtime
                 .tasks
-                .get_mut(self.task_id)
+                .get_mut(self.key)
                 .and_then(|slot| slot.active.as_mut())
                 .filter(|active| active.run.id == run.id)
             {
@@ -643,7 +642,7 @@ impl<H: AutomationHost> Execution<'_, H> {
         let mut runtime = self.service.runtime.lock().await;
         if let Some(active) = runtime
             .tasks
-            .get_mut(self.task_id)
+            .get_mut(self.key)
             .and_then(|slot| slot.active.as_mut())
         {
             active.progress.step = step;

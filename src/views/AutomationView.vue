@@ -76,6 +76,7 @@ const loaded = ref(false);
 const now = ref(Date.now());
 const busyId = ref<string | null>(null);
 const togglingId = ref<string | null>(null);
+const cancellingId = ref<string | null>(null);
 const deleteTarget = ref<AutomationTask | null>(null);
 
 /** 确认弹窗的说明按 HTML 显示（v-html），任务名是用户填的，要转义。 */
@@ -384,7 +385,7 @@ async function toggleEnabled(task: AutomationTask, enabled: boolean) {
   cardError.value = null;
   const queued = task.running?.queued ?? 0;
   try {
-    replaceTask(await automationApi.setEnabled(task.id, enabled));
+    replaceTask(await automationApi.setEnabled(task.server_id, task.id, enabled));
     // 正在执行时停用：这次照常执行完，排队的移出，说清楚
     if (!enabled && task.running) {
       toast.info(
@@ -404,7 +405,7 @@ async function runNow(task: AutomationTask) {
   busyId.value = task.id;
   cardError.value = null;
   try {
-    const result = await automationApi.run(task.id);
+    const result = await automationApi.run(task.server_id, task.id);
     toast.success(
       i18n.t(result === "queued" ? "automation.run_queued" : "automation.run_started", {
         name: task.name,
@@ -419,14 +420,18 @@ async function runNow(task: AutomationTask) {
 }
 
 async function cancelRun(task: AutomationTask) {
+  const running = task.running;
+  if (!running) return;
+  cancellingId.value = task.id;
   cardError.value = null;
   try {
-    await automationApi.cancel(task.id);
+    await automationApi.cancel(task.server_id, task.id, running.run_id);
+    await loadTasks(true);
   } catch (error) {
     cardFailed(task, "cancel", error);
-    return;
+  } finally {
+    cancellingId.value = null;
   }
-  await loadTasks(true);
 }
 
 async function confirmDelete() {
@@ -434,7 +439,7 @@ async function confirmDelete() {
   if (!task) return;
   deleting.value = true;
   try {
-    await automationApi.delete(task.id);
+    await automationApi.delete(task.server_id, task.id);
     tasks.value = tasks.value.filter((item) => item.id !== task.id);
     toast.success(i18n.t("automation.delete_success", { name: task.name }));
     deleteTarget.value = null;
@@ -465,7 +470,7 @@ function openHistory(
 
 /** 复制：打开新建页，表单按这个任务预填。 */
 function duplicateTask(task: AutomationTask) {
-  router.push({ name: "automation-new", query: { from: task.id } });
+  router.push({ name: "automation-new", query: { server: task.server_id, from: task.id } });
 }
 
 function openRecord(record: RunRecord) {
@@ -475,7 +480,9 @@ function openRecord(record: RunRecord) {
 
 function openEditor(task?: AutomationTask) {
   router.push(
-    task ? { name: "automation-edit", params: { id: task.id } } : { name: "automation-new" },
+    task
+      ? { name: "automation-edit", params: { serverId: task.server_id, id: task.id } }
+      : { name: "automation-new" },
   );
 }
 
@@ -722,6 +729,7 @@ onDeactivated(() => {
           :now="now"
           :busy="busyId === task.id"
           :toggling="togglingId === task.id"
+          :cancelling="cancellingId === task.id"
           :highlighted="highlightId === task.id"
           :error="cardError?.taskId === task.id ? cardError : null"
           @toggle="(v: boolean) => toggleEnabled(task, v)"

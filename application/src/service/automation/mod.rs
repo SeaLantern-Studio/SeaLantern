@@ -73,7 +73,6 @@ struct Active {
 
 /// 内存里的一个任务：定义加上运行状态。
 struct Slot {
-    server_id: String,
     dir: PathBuf,
     entry: AutomationTaskEntry,
     schedule: Option<Schedule>,
@@ -99,14 +98,12 @@ impl Slot {
     /// `checked_until` 是数据库里记的上次检查到的时间点（软件启动时读入），
     /// 从它之后算错过；没记过（新任务）就从现在算。
     fn new(
-        server_id: String,
         dir: PathBuf,
         entry: AutomationTaskEntry,
         now: DateTime<Utc>,
         checked_until: Option<DateTime<Utc>>,
     ) -> Self {
         let mut slot = Self {
-            server_id,
             dir,
             entry,
             schedule: None,
@@ -168,9 +165,26 @@ impl Slot {
     }
 }
 
+/// 内存里一个任务的键。任务 ID 只在一台服务器里唯一：复制实例目录后，两台服务器会有
+/// 同 ID 的任务，只按任务 ID 找会把它们当成同一个。
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct TaskKey {
+    server_id: String,
+    task_id: String,
+}
+
+impl TaskKey {
+    fn new(server_id: impl Into<String>, task_id: impl Into<String>) -> Self {
+        Self {
+            server_id: server_id.into(),
+            task_id: task_id.into(),
+        }
+    }
+}
+
 #[derive(Default)]
 struct Runtime {
-    tasks: HashMap<String, Slot>,
+    tasks: HashMap<TaskKey, Slot>,
 }
 
 struct SchedulerHandle {
@@ -281,17 +295,18 @@ impl<H: AutomationHost> CoreAutomationService<H> {
             .await
             .map_err(storage_error)?;
         let entries = document.get().automation.clone();
-        let checked = self.saved_checkpoints(dir, &entries).await;
+        let checked = self.saved_checkpoints(server_id, dir, &entries).await;
         let now = Utc::now();
         let mut runtime = self.runtime.lock().await;
         // 定义里已经没有的任务（外部删除）：没在执行就移出内存
-        runtime.tasks.retain(|id, slot| {
-            slot.server_id != server_id
+        runtime.tasks.retain(|key, slot| {
+            key.server_id != server_id
                 || slot.is_busy()
-                || entries.iter().any(|entry| &entry.id == id)
+                || entries.iter().any(|entry| entry.id == key.task_id)
         });
         for entry in entries {
-            match runtime.tasks.get_mut(&entry.id) {
+            let key = TaskKey::new(server_id, entry.id.clone());
+            match runtime.tasks.get_mut(&key) {
                 Some(slot) if slot.entry != entry || slot.dir != dir => {
                     slot.entry = entry;
                     slot.dir = dir.to_path_buf();
@@ -299,18 +314,10 @@ impl<H: AutomationHost> CoreAutomationService<H> {
                 }
                 Some(_) => {}
                 None => {
-                    let id = entry.id.clone();
-                    let checked_until = checked.get(&id).copied();
-                    runtime.tasks.insert(
-                        id,
-                        Slot::new(
-                            server_id.to_owned(),
-                            dir.to_path_buf(),
-                            entry,
-                            now,
-                            checked_until,
-                        ),
-                    );
+                    let checked_until = checked.get(&key.task_id).copied();
+                    runtime
+                        .tasks
+                        .insert(key, Slot::new(dir.to_path_buf(), entry, now, checked_until));
                 }
             }
         }
@@ -320,6 +327,7 @@ impl<H: AutomationHost> CoreAutomationService<H> {
     /// 还没读进内存的定时任务上次检查到的时间点。
     async fn saved_checkpoints(
         &self,
+        server_id: &str,
         dir: &Path,
         entries: &[AutomationTaskEntry],
     ) -> HashMap<String, DateTime<Utc>> {
@@ -328,7 +336,11 @@ impl<H: AutomationHost> CoreAutomationService<H> {
             entries
                 .iter()
                 .filter(|entry| matches!(entry.trigger, AutomationTrigger::Schedule { .. }))
-                .filter(|entry| !runtime.tasks.contains_key(&entry.id))
+                .filter(|entry| {
+                    !runtime
+                        .tasks
+                        .contains_key(&TaskKey::new(server_id, entry.id.clone()))
+                })
                 .map(|entry| entry.id.clone())
                 .collect()
         };
@@ -373,25 +385,25 @@ impl<H: AutomationHost> CoreAutomationService<H> {
             }
         }
         let mut runtime = self.runtime.lock().await;
-        runtime.tasks.retain(|_, slot| {
-            slot.is_busy() || servers.iter().any(|(id, _)| id == &slot.server_id)
+        runtime.tasks.retain(|key, slot| {
+            slot.is_busy() || servers.iter().any(|(id, _)| id == &key.server_id)
         });
     }
 
-    /// 找到任务所在的服务器；内存里没有时先重新读一遍。
-    async fn locate(&self, task_id: &str) -> Result<(String, PathBuf), AutomationServiceError> {
+    /// 找到任务所在的目录；内存里没有时先重新读一遍。
+    async fn locate(&self, key: &TaskKey) -> Result<PathBuf, AutomationServiceError> {
         {
             let runtime = self.runtime.lock().await;
-            if let Some(slot) = runtime.tasks.get(task_id) {
-                return Ok((slot.server_id.clone(), slot.dir.clone()));
+            if let Some(slot) = runtime.tasks.get(key) {
+                return Ok(slot.dir.clone());
             }
         }
         self.reload_all().await?;
         let runtime = self.runtime.lock().await;
         runtime
             .tasks
-            .get(task_id)
-            .map(|slot| (slot.server_id.clone(), slot.dir.clone()))
+            .get(key)
+            .map(|slot| slot.dir.clone())
             .ok_or(AutomationServiceError::TaskNotFound)
     }
 
@@ -400,19 +412,20 @@ impl<H: AutomationHost> CoreAutomationService<H> {
     }
 
     /// 组装给前端的任务状态。
-    async fn task_view(&self, task_id: &str) -> Result<AutomationTask, AutomationServiceError> {
+    async fn task_view(&self, key: &TaskKey) -> Result<AutomationTask, AutomationServiceError> {
+        let task_id = key.task_id.as_str();
         let (server_id, dir, entry, next_due, running) = {
             let runtime = self.runtime.lock().await;
             let slot = runtime
                 .tasks
-                .get(task_id)
+                .get(key)
                 .ok_or(AutomationServiceError::TaskNotFound)?;
             let running = slot.active.as_ref().map(|active| RunningState {
                 queued: slot.queue.len() as u32,
                 ..active.progress.clone()
             });
             (
-                slot.server_id.clone(),
+                key.server_id.clone(),
                 slot.dir.clone(),
                 slot.entry.clone(),
                 slot.next_due,
@@ -557,16 +570,16 @@ impl<H: AutomationHost> CoreAutomationService<H> {
                     Err(broadcast::error::RecvError::Closed) => break,
                 },
             };
-            for (task_id, trigger) in triggered {
-                if let Err(error) = self.trigger(&task_id, trigger, TriggerMode::Auto).await {
-                    tracing::warn!(target: TARGET, task_id, error = %error, "event trigger failed");
+            for (key, trigger) in triggered {
+                if let Err(error) = self.trigger(&key, trigger, TriggerMode::Auto).await {
+                    tracing::warn!(target: TARGET, server_id = key.server_id, task_id = key.task_id, error = %error, "event trigger failed");
                 }
             }
         }
     }
 
     /// 这一行日志触发的任务。
-    async fn log_matches(&self, event: &LogEvent) -> Vec<(String, RunTrigger)> {
+    async fn log_matches(&self, event: &LogEvent) -> Vec<(TaskKey, RunTrigger)> {
         let format = self.current_log_format(&event.instance_id).await;
         let runtime = self.runtime.lock().await;
         // 这台服务器没有日志事件任务时不解析
@@ -574,10 +587,10 @@ impl<H: AutomationHost> CoreAutomationService<H> {
         runtime
             .tasks
             .iter()
-            .filter(|(_, slot)| {
-                slot.server_id == event.instance_id && slot.entry.enabled && !slot.deleting
+            .filter(|(key, slot)| {
+                key.server_id == event.instance_id && slot.entry.enabled && !slot.deleting
             })
-            .filter_map(|(id, slot)| {
+            .filter_map(|(key, slot)| {
                 let matcher = slot
                     .matcher
                     .as_ref()
@@ -585,24 +598,24 @@ impl<H: AutomationHost> CoreAutomationService<H> {
                 let line = parsed
                     .get_or_insert_with(|| ParsedLine::new(&event.line.line, format.as_deref()));
                 let variables = matcher.match_line(line)?;
-                Some((id.clone(), engine::event_trigger(matcher.event(), variables)))
+                Some((key.clone(), engine::event_trigger(matcher.event(), variables)))
             })
             .collect()
     }
 
     /// 这次进程状态变化触发的任务。
-    async fn lifecycle_matches(&self, event: &ServerLifecycleEvent) -> Vec<(String, RunTrigger)> {
+    async fn lifecycle_matches(&self, event: &ServerLifecycleEvent) -> Vec<(TaskKey, RunTrigger)> {
         let (kind, variables) = engine::lifecycle_event(&event.kind);
         let runtime = self.runtime.lock().await;
         runtime
             .tasks
             .iter()
-            .filter(|(_, slot)| {
-                slot.server_id == event.instance_id && slot.entry.enabled && !slot.deleting
+            .filter(|(key, slot)| {
+                key.server_id == event.instance_id && slot.entry.enabled && !slot.deleting
             })
-            .filter_map(|(id, slot)| {
+            .filter_map(|(key, slot)| {
                 let variables = slot.matcher.as_ref()?.match_state(kind, &variables)?;
-                Some((id.clone(), engine::event_trigger(kind, variables)))
+                Some((key.clone(), engine::event_trigger(kind, variables)))
             })
             .collect()
     }
@@ -645,7 +658,7 @@ impl<H: AutomationHost> CoreAutomationService<H> {
         let mut work = Vec::new();
         {
             let mut runtime = self.runtime.lock().await;
-            for (id, slot) in runtime.tasks.iter_mut() {
+            for (key, slot) in runtime.tasks.iter_mut() {
                 if !slot.entry.enabled || slot.deleting {
                     continue;
                 }
@@ -666,10 +679,9 @@ impl<H: AutomationHost> CoreAutomationService<H> {
                 slot.checked_until = times.until;
                 slot.checked_dirty = true;
                 work.push(DueWork {
-                    task_id: id.clone(),
+                    key: key.clone(),
                     task_name: slot.entry.name.clone(),
                     dir: slot.dir.clone(),
-                    server_id: slot.server_id.clone(),
                     keep_runs: settings.keep_runs,
                     times,
                 });
@@ -682,19 +694,13 @@ impl<H: AutomationHost> CoreAutomationService<H> {
     }
 
     async fn handle_due(&self, work: DueWork) {
-        let DueWork {
-            task_id,
-            task_name,
-            dir,
-            server_id,
-            keep_runs,
-            times,
-        } = work;
+        let DueWork { key, task_name, dir, keep_runs, times } = work;
+        let task_id = key.task_id.as_str();
         let mut missed = times.missed;
         // 补跑；任务这期间被停用了（比如总执行次数用完）的，补不了就记为错过
         for at in times.catch_up {
             match self
-                .trigger(&task_id, engine::catch_up_trigger(at), TriggerMode::CatchUp)
+                .trigger(&key, engine::catch_up_trigger(at), TriggerMode::CatchUp)
                 .await
             {
                 Ok(engine::Accepted::Ignored) => missed.push(at),
@@ -706,20 +712,20 @@ impl<H: AutomationHost> CoreAutomationService<H> {
         }
         if !missed.is_empty()
             && let Err(error) = self
-                .record_missed(&task_id, &task_name, &dir, keep_runs, missed)
+                .record_missed(task_id, &task_name, &dir, keep_runs, missed)
                 .await
         {
             tracing::warn!(target: TARGET, task_id, error = %error, "failed to record missed runs");
         }
         for _ in times.on_time {
             if let Err(error) = self
-                .trigger(&task_id, engine::schedule_trigger(), TriggerMode::Auto)
+                .trigger(&key, engine::schedule_trigger(), TriggerMode::Auto)
                 .await
             {
                 tracing::warn!(target: TARGET, task_id, error = %error, "scheduled trigger failed");
             }
         }
-        self.changed(&server_id, &task_id);
+        self.changed(&key.server_id, task_id);
     }
 
     /// 一段错过合成一条记录。错过不发提醒。
@@ -752,21 +758,22 @@ impl<H: AutomationHost> CoreAutomationService<H> {
 
     /// 把改过的“检查到的时间点”写进数据库。
     async fn save_checkpoints(&self) {
-        let pending: Vec<(String, PathBuf, DateTime<Utc>)> = {
+        let pending: Vec<(TaskKey, PathBuf, DateTime<Utc>)> = {
             let mut runtime = self.runtime.lock().await;
             runtime
                 .tasks
                 .iter_mut()
                 .filter(|(_, slot)| slot.checked_dirty)
-                .map(|(id, slot)| {
+                .map(|(key, slot)| {
                     slot.checked_dirty = false;
-                    (id.clone(), slot.dir.clone(), slot.checked_until)
+                    (key.clone(), slot.dir.clone(), slot.checked_until)
                 })
                 .collect()
         };
-        for (task_id, dir, at) in pending {
+        for (key, dir, at) in pending {
+            let task_id = key.task_id.as_str();
             let result = match self.database(&dir).await {
-                Ok(database) => store::set_checked_until(&database, &task_id, at)
+                Ok(database) => store::set_checked_until(&database, task_id, at)
                     .await
                     .map_err(storage_error),
                 Err(error) => Err(error),
@@ -774,7 +781,7 @@ impl<H: AutomationHost> CoreAutomationService<H> {
             if let Err(error) = result {
                 tracing::warn!(target: TARGET, task_id, error = %error, "failed to save schedule checkpoint");
                 // 下一秒再试
-                if let Some(slot) = self.runtime.lock().await.tasks.get_mut(&task_id) {
+                if let Some(slot) = self.runtime.lock().await.tasks.get_mut(&key) {
                     slot.checked_dirty = true;
                 }
             }
@@ -784,10 +791,9 @@ impl<H: AutomationHost> CoreAutomationService<H> {
 
 /// 一个任务这次要处理的到期时间点。
 struct DueWork {
-    task_id: String,
+    key: TaskKey,
     task_name: String,
     dir: PathBuf,
-    server_id: String,
     keep_runs: Option<u32>,
     times: due::DueTimes,
 }
@@ -801,26 +807,31 @@ impl<H: AutomationHost> AutomationService for CoreAutomationService<H> {
         let document = DocumentStore::load(DocumentStore::path_for(&dir))
             .await
             .map_err(storage_error)?;
-        let ids: Vec<String> = {
+        let keys: Vec<TaskKey> = {
             let runtime = self.runtime.lock().await;
             document
                 .get()
                 .automation
                 .iter()
-                .filter(|entry| runtime.tasks.contains_key(&entry.id))
-                .map(|entry| entry.id.clone())
+                .map(|entry| TaskKey::new(server_id, entry.id.clone()))
+                .filter(|key| runtime.tasks.contains_key(key))
                 .collect()
         };
-        let mut tasks = Vec::with_capacity(ids.len());
-        for id in ids {
-            tasks.push(self.task_view(&id).await?);
+        let mut tasks = Vec::with_capacity(keys.len());
+        for key in keys {
+            tasks.push(self.task_view(&key).await?);
         }
         Ok(tasks)
     }
 
-    async fn get(&self, task_id: &str) -> Result<Option<AutomationTask>, AutomationServiceError> {
-        match self.locate(task_id).await {
-            Ok(_) => self.task_view(task_id).await.map(Some),
+    async fn get(
+        &self,
+        server_id: &str,
+        task_id: &str,
+    ) -> Result<Option<AutomationTask>, AutomationServiceError> {
+        let key = TaskKey::new(server_id, task_id);
+        match self.locate(&key).await {
+            Ok(_) => self.task_view(&key).await.map(Some),
             Err(AutomationServiceError::TaskNotFound) => Ok(None),
             Err(error) => Err(error),
         }
@@ -846,25 +857,28 @@ impl<H: AutomationHost> AutomationService for CoreAutomationService<H> {
             })
             .await
             .map_err(storage_error)?;
+        let key = TaskKey::new(draft.server_id.clone(), id);
         self.runtime
             .lock()
             .await
             .tasks
-            .insert(id.clone(), Slot::new(draft.server_id.clone(), dir, entry, now, None));
-        self.task_view(&id).await
+            .insert(key.clone(), Slot::new(dir, entry, now, None));
+        self.task_view(&key).await
     }
 
     async fn update(
         &self,
+        server_id: &str,
         task_id: &str,
         mut draft: AutomationTaskDraft,
     ) -> Result<AutomationTask, AutomationServiceError> {
         let now = Utc::now();
-        let (server_id, dir) = self.locate(task_id).await?;
         if draft.server_id != server_id {
             // 任务不能换到别的服务器
             return Err(AutomationServiceError::InvalidInput);
         }
+        let key = TaskKey::new(server_id, task_id);
+        let dir = self.locate(&key).await?;
         normalize_draft(&mut draft, now).map_err(draft_error)?;
         let entry = AutomationTaskEntry::from_draft(task_id.to_owned(), draft);
         let written = entry.clone();
@@ -886,7 +900,7 @@ impl<H: AutomationHost> AutomationService for CoreAutomationService<H> {
             let mut runtime = self.runtime.lock().await;
             let slot = runtime
                 .tasks
-                .get_mut(task_id)
+                .get_mut(&key)
                 .ok_or(AutomationServiceError::TaskNotFound)?;
             slot.entry = entry.clone();
             if !entry.enabled {
@@ -909,17 +923,18 @@ impl<H: AutomationHost> AutomationService for CoreAutomationService<H> {
                 .await
                 .map_err(storage_error)?;
         }
-        self.changed(&server_id, task_id);
-        self.task_view(task_id).await
+        self.changed(server_id, task_id);
+        self.task_view(&key).await
     }
 
-    async fn delete(&self, task_id: &str) -> Result<(), AutomationServiceError> {
-        let (server_id, dir) = self.locate(task_id).await?;
+    async fn delete(&self, server_id: &str, task_id: &str) -> Result<(), AutomationServiceError> {
+        let key = TaskKey::new(server_id, task_id);
+        let dir = self.locate(&key).await?;
         {
             let mut runtime = self.runtime.lock().await;
             let slot = runtime
                 .tasks
-                .get_mut(task_id)
+                .get_mut(&key)
                 .ok_or(AutomationServiceError::TaskNotFound)?;
             if slot.is_busy() {
                 return Err(AutomationServiceError::TaskRunning);
@@ -939,12 +954,12 @@ impl<H: AutomationHost> AutomationService for CoreAutomationService<H> {
         {
             let mut runtime = self.runtime.lock().await;
             if let Err(error) = written {
-                if let Some(slot) = runtime.tasks.get_mut(task_id) {
+                if let Some(slot) = runtime.tasks.get_mut(&key) {
                     slot.deleting = false;
                 }
                 return Err(error);
             }
-            runtime.tasks.remove(task_id);
+            runtime.tasks.remove(&key);
         }
         if instance_database_exists(&dir) {
             let database = self.database(&dir).await?;
@@ -952,22 +967,24 @@ impl<H: AutomationHost> AutomationService for CoreAutomationService<H> {
                 .await
                 .map_err(storage_error)?;
         }
-        self.changed(&server_id, task_id);
+        self.changed(server_id, task_id);
         Ok(())
     }
 
     async fn set_enabled(
         &self,
+        server_id: &str,
         task_id: &str,
         enabled: bool,
     ) -> Result<AutomationTask, AutomationServiceError> {
         let now = Utc::now();
-        let (server_id, dir) = self.locate(task_id).await?;
+        let key = TaskKey::new(server_id, task_id);
+        let dir = self.locate(&key).await?;
         let was_enabled = {
             let runtime = self.runtime.lock().await;
             let slot = runtime
                 .tasks
-                .get(task_id)
+                .get(&key)
                 .ok_or(AutomationServiceError::TaskNotFound)?;
             if enabled
                 && slot.schedule.as_ref().is_some_and(|schedule| {
@@ -991,7 +1008,7 @@ impl<H: AutomationHost> AutomationService for CoreAutomationService<H> {
         .await?;
         {
             let mut runtime = self.runtime.lock().await;
-            if let Some(slot) = runtime.tasks.get_mut(task_id) {
+            if let Some(slot) = runtime.tasks.get_mut(&key) {
                 slot.entry.enabled = enabled;
                 if !enabled {
                     slot.drop_queue();
@@ -1005,14 +1022,19 @@ impl<H: AutomationHost> AutomationService for CoreAutomationService<H> {
                 .await
                 .map_err(storage_error)?;
         }
-        self.changed(&server_id, task_id);
-        self.task_view(task_id).await
+        self.changed(server_id, task_id);
+        self.task_view(&key).await
     }
 
-    async fn run_now(&self, task_id: &str) -> Result<RunNowOutcome, AutomationServiceError> {
-        self.locate(task_id).await?;
+    async fn run_now(
+        &self,
+        server_id: &str,
+        task_id: &str,
+    ) -> Result<RunNowOutcome, AutomationServiceError> {
+        let key = TaskKey::new(server_id, task_id);
+        self.locate(&key).await?;
         let outcome = self
-            .trigger(task_id, engine::manual_trigger(), TriggerMode::Manual)
+            .trigger(&key, engine::manual_trigger(), TriggerMode::Manual)
             .await?;
         Ok(match outcome {
             engine::Accepted::Queued => RunNowOutcome::Queued,
@@ -1020,13 +1042,20 @@ impl<H: AutomationHost> AutomationService for CoreAutomationService<H> {
         })
     }
 
-    async fn cancel(&self, task_id: &str) -> Result<(), AutomationServiceError> {
-        self.locate(task_id).await?;
+    async fn cancel(
+        &self,
+        server_id: &str,
+        task_id: &str,
+        run_id: &str,
+    ) -> Result<(), AutomationServiceError> {
+        let key = TaskKey::new(server_id, task_id);
+        self.locate(&key).await?;
         let runtime = self.runtime.lock().await;
         if let Some(active) = runtime
             .tasks
-            .get(task_id)
+            .get(&key)
             .and_then(|slot| slot.active.as_ref())
+            .filter(|active| active.run.id == run_id)
         {
             let _ = active.cancel.send(true);
         }
@@ -1035,11 +1064,13 @@ impl<H: AutomationHost> AutomationService for CoreAutomationService<H> {
 
     async fn active_runs(
         &self,
+        server_id: &str,
         task_id: &str,
     ) -> Result<Vec<AutomationRun>, AutomationServiceError> {
-        self.locate(task_id).await?;
+        let key = TaskKey::new(server_id, task_id);
+        self.locate(&key).await?;
         let runtime = self.runtime.lock().await;
-        let Some(slot) = runtime.tasks.get(task_id) else {
+        let Some(slot) = runtime.tasks.get(&key) else {
             return Ok(Vec::new());
         };
         Ok(slot
@@ -1052,25 +1083,31 @@ impl<H: AutomationHost> AutomationService for CoreAutomationService<H> {
 
     async fn dequeue(
         &self,
+        server_id: &str,
         task_id: &str,
         target: DequeueTarget,
     ) -> Result<(), AutomationServiceError> {
-        let (server_id, _) = self.locate(task_id).await?;
+        let key = TaskKey::new(server_id, task_id);
+        self.locate(&key).await?;
         {
             let mut runtime = self.runtime.lock().await;
-            if let Some(slot) = runtime.tasks.get_mut(task_id) {
+            if let Some(slot) = runtime.tasks.get_mut(&key) {
                 match target {
                     DequeueTarget::All => slot.queue.clear(),
                     DequeueTarget::Runs(ids) => slot.queue.retain(|run| !ids.contains(&run.id)),
                 }
             }
         }
-        self.changed(&server_id, task_id);
+        self.changed(server_id, task_id);
         Ok(())
     }
 
-    async fn mark_skipped_seen(&self, task_id: &str) -> Result<(), AutomationServiceError> {
-        let (_, dir) = self.locate(task_id).await?;
+    async fn mark_skipped_seen(
+        &self,
+        server_id: &str,
+        task_id: &str,
+    ) -> Result<(), AutomationServiceError> {
+        let dir = self.locate(&TaskKey::new(server_id, task_id)).await?;
         let database = self.database(&dir).await?;
         store::clear_skipped_unseen(&database, task_id)
             .await
@@ -1095,8 +1132,9 @@ impl<H: AutomationHost> AutomationService for CoreAutomationService<H> {
         let runtime = self.runtime.lock().await;
         for slot in runtime
             .tasks
-            .values()
-            .filter(|slot| slot.server_id == server_id)
+            .iter()
+            .filter(|(key, _)| key.server_id == server_id)
+            .map(|(_, slot)| slot)
         {
             if let Some(active) = &slot.active
                 && let Some(stored) = runs.iter_mut().find(|run| run.id == active.run.id)
@@ -1136,7 +1174,7 @@ impl<H: AutomationHost> AutomationService for CoreAutomationService<H> {
         let runtime = self.runtime.lock().await;
         if let Some(active) = runtime
             .tasks
-            .get(task_id)
+            .get(&TaskKey::new(server_id, task_id))
             .and_then(|slot| slot.active.as_ref())
             && let Some(stored) = runs.iter_mut().find(|run| run.id == active.run.id)
         {
@@ -1154,8 +1192,9 @@ impl<H: AutomationHost> AutomationService for CoreAutomationService<H> {
             let runtime = self.runtime.lock().await;
             for slot in runtime
                 .tasks
-                .values()
-                .filter(|slot| slot.server_id == server_id)
+                .iter()
+                .filter(|(key, _)| key.server_id == server_id)
+                .map(|(_, slot)| slot)
             {
                 if let Some(active) = slot
                     .active
@@ -1232,11 +1271,11 @@ impl<H: AutomationHost> AutomationService for CoreAutomationService<H> {
             runtime
                 .tasks
                 .iter()
-                .filter(|(_, slot)| slot.server_id == server_id && slot.entry.enabled)
-                .filter_map(|(id, slot)| {
+                .filter(|(key, slot)| key.server_id == server_id && slot.entry.enabled)
+                .filter_map(|(key, slot)| {
                     let schedule = slot.schedule.clone()?;
                     Some((
-                        id.clone(),
+                        key.task_id.clone(),
                         slot.entry.name.clone(),
                         schedule,
                         slot.entry.settings.max_runs,

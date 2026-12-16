@@ -94,16 +94,34 @@ pub fn build_router(services: AppServices, assets: FrontendAssets<'static>) -> R
     let automation_routes = Router::new()
         .route("/instances/{server_id}/automation-tasks", get(handlers::automation_tasks))
         .route("/automation-tasks", post(handlers::create_automation_task))
-        .route("/automation-tasks/{id}", get(handlers::automation_task))
-        .route("/automation-tasks/{id}", put(handlers::update_automation_task))
-        .route("/automation-tasks/{id}", delete(handlers::delete_automation_task))
-        .route("/automation-tasks/{id}/enabled", put(handlers::set_automation_task_enabled))
-        .route("/automation-tasks/{id}/run", post(handlers::run_automation_task))
-        .route("/automation-tasks/{id}/cancel", post(handlers::cancel_automation_run))
-        .route("/automation-tasks/{id}/active-runs", get(handlers::automation_active_runs))
-        .route("/automation-tasks/{id}/dequeue", post(handlers::dequeue_automation_runs))
         .route(
-            "/automation-tasks/{id}/skipped-seen",
+            "/instances/{server_id}/automation-tasks/{task_id}",
+            get(handlers::automation_task)
+                .put(handlers::update_automation_task)
+                .delete(handlers::delete_automation_task),
+        )
+        .route(
+            "/instances/{server_id}/automation-tasks/{task_id}/enabled",
+            put(handlers::set_automation_task_enabled),
+        )
+        .route(
+            "/instances/{server_id}/automation-tasks/{task_id}/run",
+            post(handlers::run_automation_task),
+        )
+        .route(
+            "/instances/{server_id}/automation-tasks/{task_id}/runs/{run_id}/cancel",
+            post(handlers::cancel_automation_run),
+        )
+        .route(
+            "/instances/{server_id}/automation-tasks/{task_id}/active-runs",
+            get(handlers::automation_active_runs),
+        )
+        .route(
+            "/instances/{server_id}/automation-tasks/{task_id}/dequeue",
+            post(handlers::dequeue_automation_runs),
+        )
+        .route(
+            "/instances/{server_id}/automation-tasks/{task_id}/skipped-seen",
             post(handlers::mark_automation_skipped_seen),
         )
         .route("/instances/{server_id}/automation-runs", get(handlers::automation_runs))
@@ -460,27 +478,31 @@ mod tests {
         }
 
         let missing_task = [
-            ("GET", "/api/automation-tasks/missing", None),
-            ("PUT", "/api/automation-tasks/missing", Some(automation_draft(SERVER))),
-            ("DELETE", "/api/automation-tasks/missing", None),
+            ("GET", "/api/instances/srv/automation-tasks/missing", None),
             (
                 "PUT",
-                "/api/automation-tasks/missing/enabled",
+                "/api/instances/srv/automation-tasks/missing",
+                Some(automation_draft(SERVER)),
+            ),
+            ("DELETE", "/api/instances/srv/automation-tasks/missing", None),
+            (
+                "PUT",
+                "/api/instances/srv/automation-tasks/missing/enabled",
                 Some(serde_json::json!({ "enabled": true })),
             ),
-            ("POST", "/api/automation-tasks/missing/run", None),
-            ("POST", "/api/automation-tasks/missing/cancel", None),
-            ("GET", "/api/automation-tasks/missing/active-runs", None),
+            ("POST", "/api/instances/srv/automation-tasks/missing/run", None),
+            ("POST", "/api/instances/srv/automation-tasks/missing/runs/r1/cancel", None),
+            ("GET", "/api/instances/srv/automation-tasks/missing/active-runs", None),
             (
                 "POST",
-                "/api/automation-tasks/missing/dequeue",
+                "/api/instances/srv/automation-tasks/missing/dequeue",
                 Some(serde_json::json!({ "run_ids": null })),
             ),
-            ("POST", "/api/automation-tasks/missing/skipped-seen", None),
+            ("POST", "/api/instances/srv/automation-tasks/missing/skipped-seen", None),
         ];
         for (method, uri, body) in missing_task {
             let (status, value) = call(&router, method, uri, body).await;
-            if method == "GET" && uri == "/api/automation-tasks/missing" {
+            if method == "GET" && uri == "/api/instances/srv/automation-tasks/missing" {
                 // 取单个任务：没有时返回 null，不是错误
                 assert_eq!((status, value), (StatusCode::OK, serde_json::Value::Null));
                 continue;
@@ -508,19 +530,24 @@ mod tests {
         assert_eq!(list.as_array().map(Vec::len), Some(1));
 
         let (status, fetched) =
-            call(&router, "GET", &format!("/api/automation-tasks/{id}"), None).await;
+            call(&router, "GET", &format!("/api/instances/srv/automation-tasks/{id}"), None).await;
         assert_eq!((status, &fetched["id"]), (StatusCode::OK, &task["id"]));
 
         let mut renamed = automation_draft(SERVER);
         renamed["name"] = "改名".into();
-        let (status, updated) =
-            call(&router, "PUT", &format!("/api/automation-tasks/{id}"), Some(renamed)).await;
+        let (status, updated) = call(
+            &router,
+            "PUT",
+            &format!("/api/instances/srv/automation-tasks/{id}"),
+            Some(renamed),
+        )
+        .await;
         assert_eq!((status, &updated["name"]), (StatusCode::OK, &"改名".into()));
 
         let (status, disabled) = call(
             &router,
             "PUT",
-            &format!("/api/automation-tasks/{id}/enabled"),
+            &format!("/api/instances/srv/automation-tasks/{id}/enabled"),
             Some(serde_json::json!({ "enabled": false })),
         )
         .await;
@@ -528,7 +555,7 @@ mod tests {
         call(
             &router,
             "PUT",
-            &format!("/api/automation-tasks/{id}/enabled"),
+            &format!("/api/instances/srv/automation-tasks/{id}/enabled"),
             Some(serde_json::json!({ "enabled": true })),
         )
         .await;
@@ -553,7 +580,7 @@ mod tests {
         for uri in [
             format!("/api/instances/srv/automation-runs?{range}"),
             format!("/api/instances/srv/automation-skipped?{range}"),
-            format!("/api/automation-tasks/{id}/active-runs"),
+            format!("/api/instances/srv/automation-tasks/{id}/active-runs"),
         ] {
             let (status, value) = call(&router, "GET", &uri, None).await;
             assert_eq!(status, StatusCode::OK, "{uri}");
@@ -590,12 +617,12 @@ mod tests {
             ("POST", "skipped-seen", None),
             ("POST", "dequeue", Some(serde_json::json!({ "run_ids": null }))),
         ] {
-            let (status, _) =
-                call(&router, method, &format!("/api/automation-tasks/{id}/{path}"), body).await;
+            let uri = format!("/api/instances/srv/automation-tasks/{id}/{path}");
+            let (status, _) = call(&router, method, &uri, body).await;
             assert!(status.is_success(), "{method} {path}: {status}");
         }
-        let (status, _) =
-            call(&router, "POST", &format!("/api/automation-tasks/{id}/cancel"), None).await;
+        let uri = format!("/api/instances/srv/automation-tasks/{id}/runs/r1/cancel");
+        let (status, _) = call(&router, "POST", &uri, None).await;
         assert!(status.is_success(), "cancel: {status}");
     }
 }

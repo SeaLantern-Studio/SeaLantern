@@ -84,7 +84,7 @@ async function loadActive() {
   const task = props.task;
   if (!task) return;
   const current = ++activeToken;
-  const list = task.running ? await automationApi.activeRuns(task.id) : [];
+  const list = task.running ? await automationApi.activeRuns(task.server_id, task.id) : [];
   if (current === activeToken) active.value = list;
 }
 
@@ -131,7 +131,7 @@ async function enterSkipped() {
     pendingSkipFocus = null;
   }
   if (props.task && props.task.skipped_unseen > 0) {
-    await automationApi.markSkippedSeen(props.task.id);
+    await automationApi.markSkippedSeen(props.task.server_id, props.task.id);
     emit("changed");
   }
 }
@@ -194,12 +194,16 @@ async function act(key: string, action: () => Promise<void>) {
 }
 
 function cancelRunning(run: AutomationRun) {
-  return act(run.id, () => automationApi.cancel(run.task_id));
+  const task = props.task;
+  if (!task) return;
+  return act(run.id, () => automationApi.cancel(task.server_id, run.task_id, run.id));
 }
 
 function dequeue(runIds: string[] | "all") {
+  const task = props.task;
+  if (!task) return;
   const key = runIds === "all" ? "all" : (runIds[0] ?? "");
-  return act(key, () => automationApi.dequeue(props.task?.id ?? "", runIds));
+  return act(key, () => automationApi.dequeue(task.server_id, task.id, runIds));
 }
 
 function activeText(run: AutomationRun): string {

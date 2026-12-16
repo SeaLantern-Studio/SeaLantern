@@ -22,7 +22,7 @@ use sealantern_feature::config::instance::{AutomationTaskEntry, DocumentStore};
 use tokio::sync::broadcast;
 
 use super::engine::{Accepted, TriggerMode, schedule_trigger};
-use super::{AutomationHost, CoreAutomationService, HostError};
+use super::{AutomationHost, CoreAutomationService, HostError, TaskKey};
 use crate::port::{AutomationService, DequeueTarget, InstanceService};
 use crate::service::{
     CoreInstanceService, CoreSettingsService, LogEvent, ServerLifecycleEvent, ServerLifecycleKind,
@@ -30,10 +30,17 @@ use crate::service::{
 
 const SERVER: &str = "srv";
 
+/// 测试服务器上一个任务的键。
+fn key(task_id: &str) -> TaskKey {
+    TaskKey::new(SERVER, task_id)
+}
+
 /// 假的服务器：记下收到的命令，启动时可以自动输出启动完成。
 struct FakeHost {
     running: std::sync::Mutex<HashMap<String, bool>>,
     commands: std::sync::Mutex<Vec<String>>,
+    /// 每条命令发给了哪台服务器（和 `commands` 一一对应）。
+    command_servers: std::sync::Mutex<Vec<String>>,
     /// 启动、停止、备份的调用顺序。
     calls: std::sync::Mutex<Vec<&'static str>>,
     /// 命令 → 服务器立刻输出的一行。
@@ -64,6 +71,7 @@ impl FakeHost {
         Self {
             running: std::sync::Mutex::new(HashMap::new()),
             commands: std::sync::Mutex::new(Vec::new()),
+            command_servers: std::sync::Mutex::new(Vec::new()),
             calls: std::sync::Mutex::new(Vec::new()),
             replies: std::sync::Mutex::new(HashMap::new()),
             notes: std::sync::Mutex::new(Vec::new()),
@@ -155,8 +163,9 @@ impl AutomationHost for FakeHost {
         self.start(server_id).await
     }
 
-    async fn send_command(&self, _server_id: &str, command: &str) -> Result<(), HostError> {
+    async fn send_command(&self, server_id: &str, command: &str) -> Result<(), HostError> {
         self.commands.lock().unwrap().push(command.into());
+        self.command_servers.lock().unwrap().push(server_id.into());
         let reply = self.replies.lock().unwrap().get(command).cloned();
         if let Some(line) = reply {
             self.print(&line);
@@ -242,10 +251,24 @@ impl Fixture {
         receiver
     }
 
+    /// 取消正在执行的那一次。
+    async fn cancel_current(&self, task_id: &str) {
+        let active = self.service.active_runs(SERVER, task_id).await.unwrap();
+        if let Some(run) = active.first() {
+            self.service.cancel(SERVER, task_id, &run.id).await.unwrap();
+        }
+    }
+
     /// 等这个任务没有正在执行和排队的。
     async fn settle(&self, task_id: &str) {
         for _ in 0..500 {
-            if self.service.active_runs(task_id).await.unwrap().is_empty() {
+            if self
+                .service
+                .active_runs(SERVER, task_id)
+                .await
+                .unwrap()
+                .is_empty()
+            {
                 return;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -281,9 +304,13 @@ impl Fixture {
 }
 
 fn spec(directory: PathBuf) -> InstanceSpec {
+    spec_for(SERVER, directory)
+}
+
+fn spec_for(server_id: &str, directory: PathBuf) -> InstanceSpec {
     let startup_target = directory.join("server.jar");
     InstanceSpec {
-        id: InstanceId::new(SERVER).unwrap(),
+        id: InstanceId::new(server_id).unwrap(),
         name: "测试服".into(),
         aliases: Vec::new(),
         core_type: "paper".into(),
@@ -406,7 +433,12 @@ impl Fixture {
                 .await
                 .unwrap();
             if page.runs.len() >= count
-                && self.service.active_runs(task_id).await.unwrap().is_empty()
+                && self
+                    .service
+                    .active_runs(SERVER, task_id)
+                    .await
+                    .unwrap()
+                    .is_empty()
             {
                 return page.runs;
             }
@@ -434,14 +466,18 @@ async fn tasks_are_written_to_the_instance_document() {
 
     let mut changed = draft(vec![command("a1", "say bye", WhenUnmet::Skip)]);
     changed.name = "  晚间公告 ".into();
-    let task = fixture.service.update(&task.id, changed).await.unwrap();
+    let task = fixture
+        .service
+        .update(SERVER, &task.id, changed)
+        .await
+        .unwrap();
     assert_eq!(task.draft.name, "晚间公告");
 
     let listed = fixture.service.list(SERVER).await.unwrap();
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].id, task.id);
 
-    fixture.service.delete(&task.id).await.unwrap();
+    fixture.service.delete(SERVER, &task.id).await.unwrap();
     assert!(fixture.service.list(SERVER).await.unwrap().is_empty());
     let document = DocumentStore::load(DocumentStore::path_for(&fixture.dir))
         .await
@@ -470,7 +506,7 @@ async fn invalid_tasks_are_rejected() {
     assert_eq!(
         fixture
             .service
-            .set_enabled(&task.id, true)
+            .set_enabled(SERVER, &task.id, true)
             .await
             .unwrap_err(),
         AutomationServiceError::OncePassed
@@ -494,7 +530,7 @@ async fn run_now_executes_commands_and_records_each_step() {
         .await
         .unwrap();
 
-    assert_eq!(fixture.service.run_now(&task.id).await.unwrap(), RunNowOutcome::Started);
+    assert_eq!(fixture.service.run_now(SERVER, &task.id).await.unwrap(), RunNowOutcome::Started);
     fixture.settle(&task.id).await;
 
     assert_eq!(fixture.host().commands(), vec!["say 1", "say 2"]);
@@ -506,7 +542,12 @@ async fn run_now_executes_commands_and_records_each_step() {
     assert!(run.finished_at.is_some());
 
     // 手动执行不计入总执行次数
-    let task = fixture.service.get(&task.id).await.unwrap().unwrap();
+    let task = fixture
+        .service
+        .get(SERVER, &task.id)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(task.run_count, 0);
     assert_eq!(task.last_run.unwrap().status, RunStatus::Succeeded);
 }
@@ -524,7 +565,7 @@ async fn unmet_conditions_skip_or_fail_as_configured() {
         .await
         .unwrap();
 
-    fixture.service.run_now(&task.id).await.unwrap();
+    fixture.service.run_now(SERVER, &task.id).await.unwrap();
     fixture.settle(&task.id).await;
 
     let run = fixture.only_run(&task.id).await;
@@ -545,7 +586,7 @@ async fn skipped_steps_mark_the_run_as_succeeded_with_skips() {
         .create(draft(vec![command("a1", "say 1", WhenUnmet::Skip)]))
         .await
         .unwrap();
-    fixture.service.run_now(&task.id).await.unwrap();
+    fixture.service.run_now(SERVER, &task.id).await.unwrap();
     fixture.settle(&task.id).await;
     assert_eq!(fixture.only_run(&task.id).await.status, RunStatus::SucceededWithSkips);
 }
@@ -559,26 +600,31 @@ async fn manual_runs_queue_behind_the_active_one_and_can_be_removed() {
         .await
         .unwrap();
 
-    assert_eq!(fixture.service.run_now(&task.id).await.unwrap(), RunNowOutcome::Started);
-    assert_eq!(fixture.service.run_now(&task.id).await.unwrap(), RunNowOutcome::Queued);
-    assert_eq!(fixture.service.run_now(&task.id).await.unwrap(), RunNowOutcome::Queued);
+    assert_eq!(fixture.service.run_now(SERVER, &task.id).await.unwrap(), RunNowOutcome::Started);
+    assert_eq!(fixture.service.run_now(SERVER, &task.id).await.unwrap(), RunNowOutcome::Queued);
+    assert_eq!(fixture.service.run_now(SERVER, &task.id).await.unwrap(), RunNowOutcome::Queued);
 
-    let active = fixture.service.active_runs(&task.id).await.unwrap();
+    let active = fixture.service.active_runs(SERVER, &task.id).await.unwrap();
     assert_eq!(active.len(), 3);
     assert_eq!(active[0].status, RunStatus::Running);
     assert_eq!(active[1].status, RunStatus::Queued);
-    let viewed = fixture.service.get(&task.id).await.unwrap().unwrap();
+    let viewed = fixture
+        .service
+        .get(SERVER, &task.id)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(viewed.running.unwrap().queued, 2);
 
     // 正在执行时不能删除
     assert_eq!(
-        fixture.service.delete(&task.id).await.unwrap_err(),
+        fixture.service.delete(SERVER, &task.id).await.unwrap_err(),
         AutomationServiceError::TaskRunning
     );
 
     fixture
         .service
-        .dequeue(&task.id, DequeueTarget::Runs(vec![active[2].id.clone()]))
+        .dequeue(SERVER, &task.id, DequeueTarget::Runs(vec![active[2].id.clone()]))
         .await
         .unwrap();
     fixture.settle(&task.id).await;
@@ -605,9 +651,9 @@ async fn cancelling_stops_the_current_wait() {
         .create(draft(vec![wait("w", 3600), command("a2", "say never", WhenUnmet::Skip)]))
         .await
         .unwrap();
-    fixture.service.run_now(&task.id).await.unwrap();
+    fixture.service.run_now(SERVER, &task.id).await.unwrap();
     fixture.first_step_started(&task.id).await;
-    fixture.service.cancel(&task.id).await.unwrap();
+    fixture.cancel_current(&task.id).await;
     fixture.settle(&task.id).await;
 
     let run = fixture.only_run(&task.id).await;
@@ -629,9 +675,9 @@ async fn cancelling_stops_waiting_for_the_server_to_stop() {
         force_after_seconds: None,
     };
     let task = fixture.service.create(draft(vec![stop])).await.unwrap();
-    fixture.service.run_now(&task.id).await.unwrap();
+    fixture.service.run_now(SERVER, &task.id).await.unwrap();
     fixture.first_step_started(&task.id).await;
-    fixture.service.cancel(&task.id).await.unwrap();
+    fixture.cancel_current(&task.id).await;
     fixture.settle(&task.id).await;
 
     let run = fixture.only_run(&task.id).await;
@@ -651,7 +697,7 @@ async fn automatic_triggers_while_running_are_skipped_and_noticed_once() {
     assert_eq!(
         fixture
             .service
-            .trigger(&task.id, schedule_trigger(), TriggerMode::Auto)
+            .trigger(&key(&task.id), schedule_trigger(), TriggerMode::Auto)
             .await
             .unwrap(),
         Accepted::Started
@@ -659,7 +705,7 @@ async fn automatic_triggers_while_running_are_skipped_and_noticed_once() {
     assert_eq!(
         fixture
             .service
-            .trigger(&task.id, schedule_trigger(), TriggerMode::Auto)
+            .trigger(&key(&task.id), schedule_trigger(), TriggerMode::Auto)
             .await
             .unwrap(),
         Accepted::Skipped
@@ -667,13 +713,18 @@ async fn automatic_triggers_while_running_are_skipped_and_noticed_once() {
     assert_eq!(
         fixture
             .service
-            .trigger(&task.id, schedule_trigger(), TriggerMode::Auto)
+            .trigger(&key(&task.id), schedule_trigger(), TriggerMode::Auto)
             .await
             .unwrap(),
         Accepted::Skipped
     );
 
-    let viewed = fixture.service.get(&task.id).await.unwrap().unwrap();
+    let viewed = fixture
+        .service
+        .get(SERVER, &task.id)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(viewed.skipped_unseen, 2);
     assert_eq!(viewed.run_count, 1);
     let skips = fixture
@@ -688,11 +739,20 @@ async fn automatic_triggers_while_running_are_skipped_and_noticed_once() {
     assert!(matches!(notices.try_recv(), Ok(AutomationNotice::Skipped { .. })));
     assert!(notices.try_recv().is_err());
 
-    fixture.service.mark_skipped_seen(&task.id).await.unwrap();
-    let viewed = fixture.service.get(&task.id).await.unwrap().unwrap();
+    fixture
+        .service
+        .mark_skipped_seen(SERVER, &task.id)
+        .await
+        .unwrap();
+    let viewed = fixture
+        .service
+        .get(SERVER, &task.id)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(viewed.skipped_unseen, 0);
 
-    fixture.service.cancel(&task.id).await.unwrap();
+    fixture.cancel_current(&task.id).await;
     fixture.settle(&task.id).await;
 }
 
@@ -710,7 +770,7 @@ async fn queue_limit_and_rate_limit_apply_to_automatic_triggers() {
         results.push(
             fixture
                 .service
-                .trigger(&task.id, schedule_trigger(), TriggerMode::Auto)
+                .trigger(&key(&task.id), schedule_trigger(), TriggerMode::Auto)
                 .await
                 .unwrap(),
         );
@@ -738,17 +798,29 @@ async fn queue_limit_and_rate_limit_apply_to_automatic_triggers() {
     );
 
     // 停用时排队的移出，正在执行的继续
-    fixture.service.set_enabled(&task.id, false).await.unwrap();
-    assert_eq!(fixture.service.active_runs(&task.id).await.unwrap().len(), 1);
+    fixture
+        .service
+        .set_enabled(SERVER, &task.id, false)
+        .await
+        .unwrap();
     assert_eq!(
         fixture
             .service
-            .trigger(&task.id, schedule_trigger(), TriggerMode::Auto)
+            .active_runs(SERVER, &task.id)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        fixture
+            .service
+            .trigger(&key(&task.id), schedule_trigger(), TriggerMode::Auto)
             .await
             .unwrap(),
         Accepted::Ignored
     );
-    fixture.service.cancel(&task.id).await.unwrap();
+    fixture.cancel_current(&task.id).await;
     fixture.settle(&task.id).await;
 }
 
@@ -763,7 +835,7 @@ async fn rate_limit_skips_triggers_beyond_the_per_minute_limit() {
         assert_eq!(
             fixture
                 .service
-                .trigger(&task.id, schedule_trigger(), TriggerMode::Auto)
+                .trigger(&key(&task.id), schedule_trigger(), TriggerMode::Auto)
                 .await
                 .unwrap(),
             expected
@@ -779,7 +851,7 @@ async fn rate_limit_skips_triggers_beyond_the_per_minute_limit() {
     assert_eq!(skips.items[0].limit, Some(2));
 
     // 手动执行不受次数保护
-    assert_eq!(fixture.service.run_now(&task.id).await.unwrap(), RunNowOutcome::Started);
+    assert_eq!(fixture.service.run_now(SERVER, &task.id).await.unwrap(), RunNowOutcome::Started);
     fixture.settle(&task.id).await;
 }
 
@@ -793,12 +865,17 @@ async fn reaching_max_runs_disables_the_task() {
     for _ in 0..2 {
         fixture
             .service
-            .trigger(&task.id, schedule_trigger(), TriggerMode::Auto)
+            .trigger(&key(&task.id), schedule_trigger(), TriggerMode::Auto)
             .await
             .unwrap();
         fixture.settle(&task.id).await;
     }
-    let viewed = fixture.service.get(&task.id).await.unwrap().unwrap();
+    let viewed = fixture
+        .service
+        .get(SERVER, &task.id)
+        .await
+        .unwrap()
+        .unwrap();
     assert!(!viewed.draft.enabled);
     assert_eq!(viewed.run_count, 2);
     assert!(viewed.next_run_at.is_none());
@@ -808,7 +885,11 @@ async fn reaching_max_runs_disables_the_task() {
     assert!(!document.get().automation[0].enabled);
 
     // 重新启用后重新计数
-    let viewed = fixture.service.set_enabled(&task.id, true).await.unwrap();
+    let viewed = fixture
+        .service
+        .set_enabled(SERVER, &task.id, true)
+        .await
+        .unwrap();
     assert_eq!(viewed.run_count, 0);
 }
 
@@ -828,7 +909,7 @@ async fn start_waits_for_the_ready_line() {
         ]))
         .await
         .unwrap();
-    fixture.service.run_now(&task.id).await.unwrap();
+    fixture.service.run_now(SERVER, &task.id).await.unwrap();
     fixture.settle(&task.id).await;
 
     let run = fixture.only_run(&task.id).await;
@@ -850,7 +931,7 @@ async fn end_action_finishes_the_run_early() {
         .await
         .unwrap();
     let mut notices = fixture.notices();
-    fixture.service.run_now(&task.id).await.unwrap();
+    fixture.service.run_now(SERVER, &task.id).await.unwrap();
     fixture.settle(&task.id).await;
 
     let run = fixture.only_run(&task.id).await;
@@ -869,11 +950,11 @@ async fn deleted_tasks_keep_their_records() {
         .create(draft(vec![command("a1", "say hi", WhenUnmet::Skip)]))
         .await
         .unwrap();
-    fixture.service.run_now(&task.id).await.unwrap();
+    fixture.service.run_now(SERVER, &task.id).await.unwrap();
     fixture.settle(&task.id).await;
     let run_id = fixture.only_run(&task.id).await.id;
 
-    fixture.service.delete(&task.id).await.unwrap();
+    fixture.service.delete(SERVER, &task.id).await.unwrap();
     let run = fixture
         .service
         .get_run(SERVER, &run_id)
@@ -881,7 +962,7 @@ async fn deleted_tasks_keep_their_records() {
         .unwrap()
         .unwrap();
     assert!(run.task_deleted);
-    assert_eq!(fixture.service.get(&task.id).await.unwrap(), None);
+    assert_eq!(fixture.service.get(SERVER, &task.id).await.unwrap(), None);
 }
 
 #[tokio::test]
@@ -900,18 +981,18 @@ async fn a_task_being_deleted_accepts_no_triggers() {
         .lock()
         .await
         .tasks
-        .get_mut(&task.id)
+        .get_mut(&key(&task.id))
         .unwrap()
         .deleting = true;
 
     assert_eq!(
-        fixture.service.run_now(&task.id).await,
+        fixture.service.run_now(SERVER, &task.id).await,
         Err(AutomationServiceError::TaskNotFound)
     );
     assert_eq!(
         fixture
             .service
-            .trigger(&task.id, schedule_trigger(), TriggerMode::Auto)
+            .trigger(&key(&task.id), schedule_trigger(), TriggerMode::Auto)
             .await,
         Err(AutomationServiceError::TaskNotFound)
     );
@@ -927,7 +1008,7 @@ async fn an_update_after_a_reload_still_renames_and_recounts() {
         .create(draft(vec![command("a1", "say hi", WhenUnmet::Skip)]))
         .await
         .unwrap();
-    fixture.service.run_now(&task.id).await.unwrap();
+    fixture.service.run_now(SERVER, &task.id).await.unwrap();
     fixture.settle(&task.id).await;
     let run_id = fixture.only_run(&task.id).await.id;
 
@@ -941,11 +1022,15 @@ async fn an_update_after_a_reload_still_renames_and_recounts() {
         .lock()
         .await
         .tasks
-        .get_mut(&task.id)
+        .get_mut(&key(&task.id))
         .unwrap()
         .entry = AutomationTaskEntry::from_draft(task.id.clone(), changed.clone());
 
-    let viewed = fixture.service.update(&task.id, changed).await.unwrap();
+    let viewed = fixture
+        .service
+        .update(SERVER, &task.id, changed)
+        .await
+        .unwrap();
     assert_eq!(viewed.run_count, 0, "改了总执行次数要重新计数");
     let run = fixture
         .service
@@ -964,7 +1049,7 @@ async fn unfinished_runs_are_marked_interrupted_on_recovery() {
         .create(draft(vec![wait("w", 3600)]))
         .await
         .unwrap();
-    fixture.service.run_now(&task.id).await.unwrap();
+    fixture.service.run_now(SERVER, &task.id).await.unwrap();
     fixture.first_step_started(&task.id).await;
 
     // 模拟软件退出后重新启动：新的服务读同一份数据
@@ -972,7 +1057,14 @@ async fn unfinished_runs_are_marked_interrupted_on_recovery() {
     let restarted = CoreAutomationService::new(instance, FakeHost::new(false));
     restarted.recover().await;
     // 标完中断再读入任务
-    assert!(restarted.runtime.lock().await.tasks.contains_key(&task.id));
+    assert!(
+        restarted
+            .runtime
+            .lock()
+            .await
+            .tasks
+            .contains_key(&key(&task.id))
+    );
     let page = restarted
         .task_runs(SERVER, &task.id, None, 10)
         .await
@@ -981,7 +1073,7 @@ async fn unfinished_runs_are_marked_interrupted_on_recovery() {
     assert_eq!(page.runs[0].status, RunStatus::Interrupted);
     assert_eq!(page.runs[0].error.as_ref().unwrap().message.code, "interrupted");
 
-    fixture.service.cancel(&task.id).await.unwrap();
+    fixture.cancel_current(&task.id).await;
     fixture.settle(&task.id).await;
 }
 
@@ -1071,7 +1163,7 @@ async fn listen_after_a_command_catches_the_immediate_reply() {
         ]))
         .await
         .unwrap();
-    fixture.service.run_now(&task.id).await.unwrap();
+    fixture.service.run_now(SERVER, &task.id).await.unwrap();
     fixture.settle(&task.id).await;
 
     // 分支里的变量出了分支就不能用
@@ -1098,7 +1190,7 @@ async fn listen_timeout_runs_the_timeout_branch() {
         )]))
         .await
         .unwrap();
-    fixture.service.run_now(&task.id).await.unwrap();
+    fixture.service.run_now(SERVER, &task.id).await.unwrap();
     fixture.settle(&task.id).await;
 
     let run = fixture.only_run(&task.id).await;
@@ -1131,7 +1223,7 @@ async fn recordings_copy_console_output_into_the_run() {
         ]))
         .await
         .unwrap();
-    fixture.service.run_now(&task.id).await.unwrap();
+    fixture.service.run_now(SERVER, &task.id).await.unwrap();
     fixture.settle(&task.id).await;
 
     let run = fixture.only_run(&task.id).await;
@@ -1156,7 +1248,7 @@ async fn backup_follows_the_running_option() {
         .create(draft(vec![backup(BackupWhenRunning::Fail)]))
         .await
         .unwrap();
-    fixture.service.run_now(&task.id).await.unwrap();
+    fixture.service.run_now(SERVER, &task.id).await.unwrap();
     fixture.settle(&task.id).await;
     let run = fixture.only_run(&task.id).await;
     assert_eq!(run.status, RunStatus::Succeeded);
@@ -1173,7 +1265,7 @@ async fn backup_follows_the_running_option() {
             .create(draft(vec![backup(when_running)]))
             .await
             .unwrap();
-        fixture.service.run_now(&task.id).await.unwrap();
+        fixture.service.run_now(SERVER, &task.id).await.unwrap();
         fixture.settle(&task.id).await;
         let run = fixture.only_run(&task.id).await;
         assert_eq!(run.status, status, "{when_running:?}");
@@ -1200,7 +1292,7 @@ async fn variables_cannot_add_extra_commands() {
     );
     fixture
         .service
-        .trigger(&task.id, trigger, TriggerMode::Auto)
+        .trigger(&key(&task.id), trigger, TriggerMode::Auto)
         .await
         .unwrap();
     fixture.settle(&task.id).await;
@@ -1226,7 +1318,7 @@ async fn each_step_leaves_a_line_in_the_console() {
         ]))
         .await
         .unwrap();
-    fixture.service.run_now(&task.id).await.unwrap();
+    fixture.service.run_now(SERVER, &task.id).await.unwrap();
     fixture.settle(&task.id).await;
 
     assert_eq!(
@@ -1591,7 +1683,7 @@ async fn times_missed_while_not_running_become_one_record() {
     assert_ne!(
         fixture
             .service
-            .get(&task_id)
+            .get(SERVER, &task_id)
             .await
             .unwrap()
             .unwrap()
@@ -1656,7 +1748,11 @@ async fn new_and_re_enabled_tasks_do_not_count_earlier_times_as_missed() {
     every_minute.trigger = AutomationTrigger::Schedule { cron_expression: "0 * * * * *".into() };
     every_minute.enabled = false;
     let task = fixture.service.create(every_minute).await.unwrap();
-    fixture.service.set_enabled(&task.id, true).await.unwrap();
+    fixture
+        .service
+        .set_enabled(SERVER, &task.id, true)
+        .await
+        .unwrap();
     fixture.service.fire_due(chrono::Utc::now()).await;
     let runs = fixture
         .service
@@ -1695,7 +1791,7 @@ async fn notify_action_sends_a_message_notice() {
     trigger.kind = RunTriggerKind::Event;
     fixture
         .service
-        .trigger(&task.id, trigger, TriggerMode::Auto)
+        .trigger(&key(&task.id), trigger, TriggerMode::Auto)
         .await
         .unwrap();
     fixture.settle(&task.id).await;
@@ -1787,7 +1883,7 @@ async fn planned_times_stop_at_the_remaining_run_count() {
     let task = fixture.service.create(limited).await.unwrap();
     fixture
         .service
-        .trigger(&task.id, schedule_trigger(), TriggerMode::Auto)
+        .trigger(&key(&task.id), schedule_trigger(), TriggerMode::Auto)
         .await
         .unwrap();
     fixture.settle(&task.id).await;
@@ -1863,7 +1959,7 @@ async fn run_once(actions: Vec<AutomationAction>) -> (Fixture, AutomationRun) {
     let fixture = Fixture::new(false).await;
     fixture.host().set_running(true);
     let task = fixture.service.create(draft(actions)).await.unwrap();
-    fixture.service.run_now(&task.id).await.unwrap();
+    fixture.service.run_now(SERVER, &task.id).await.unwrap();
     fixture.settle(&task.id).await;
     let run = fixture.only_run(&task.id).await;
     (fixture, run)
@@ -2052,13 +2148,18 @@ async fn progress_shows_the_innermost_round() {
         .create(draft(vec![repeat("loop", "3", None, vec![wait("w", 60)], vec![])]))
         .await
         .unwrap();
-    fixture.service.run_now(&task.id).await.unwrap();
+    fixture.service.run_now(SERVER, &task.id).await.unwrap();
     for _ in 0..50 {
-        let task = fixture.service.get(&task.id).await.unwrap().unwrap();
+        let task = fixture
+            .service
+            .get(SERVER, &task.id)
+            .await
+            .unwrap()
+            .unwrap();
         if let Some(running) = task.running.filter(|running| running.step == 2) {
             assert_eq!(running.total, 2);
             assert_eq!(running.round, Some(LoopRound { current: 1, total: 3 }));
-            fixture.service.cancel(&task.id).await.unwrap();
+            fixture.cancel_current(&task.id).await;
             fixture.settle(&task.id).await;
             let run = fixture.only_run(&task.id).await;
             assert_eq!(run.status, RunStatus::Cancelled);
@@ -2106,4 +2207,214 @@ async fn inspect_draft_reports_problems_preview_and_early_listens() {
         .collect();
     assert_eq!(inspection.early_listens.len(), 2);
     assert_eq!(inspection.early_listens[0], listens[1]);
+}
+
+/// 复制实例目录后，两台服务器的 sl.json 里有同 ID 的任务：各管各的，互不影响（R1）。
+#[tokio::test]
+async fn copied_instances_keep_tasks_with_the_same_id_apart() {
+    const COPY: &str = "copy";
+    let fixture = Fixture::new(false).await;
+    let scheduled = fixture
+        .service
+        .create(draft(vec![command("a1", "say hi", WhenUnmet::Skip)]))
+        .await
+        .unwrap();
+    let on_start = fixture
+        .service
+        .create(on_event(
+            matcher(AutomationEventKind::ServerStarted),
+            vec![command("e1", "say started", WhenUnmet::Skip)],
+        ))
+        .await
+        .unwrap();
+
+    // 复制实例目录：副本的 sl.json 里是同样的任务
+    let copy_dir = fixture.dir.parent().unwrap().join(COPY);
+    std::fs::create_dir_all(&copy_dir).unwrap();
+    InstanceService::create(fixture.service.instance.as_ref(), spec_for(COPY, copy_dir.clone()))
+        .await
+        .unwrap();
+    let original = DocumentStore::load(DocumentStore::path_for(&fixture.dir))
+        .await
+        .unwrap()
+        .get()
+        .automation
+        .clone();
+    let mut copied = DocumentStore::load(DocumentStore::path_for(&copy_dir))
+        .await
+        .unwrap();
+    copied
+        .update(move |document| {
+            document.automation = original;
+            Ok(true)
+        })
+        .await
+        .unwrap();
+
+    // 两边各读一份，定时重读之后也不会合成一个
+    assert_eq!(fixture.service.list(COPY).await.unwrap().len(), 2);
+    fixture.service.reload_all().await.unwrap();
+    fixture.service.reload_all().await.unwrap();
+    {
+        let runtime = fixture.service.runtime.lock().await;
+        let copy = runtime
+            .tasks
+            .get(&TaskKey::new(COPY, scheduled.id.clone()))
+            .unwrap();
+        let own = runtime.tasks.get(&key(&scheduled.id)).unwrap();
+        assert_eq!(copy.dir, copy_dir);
+        assert_eq!(own.dir, fixture.dir);
+    }
+
+    // 立即执行副本的任务：命令发给副本，记录写进副本的库
+    fixture
+        .host()
+        .running
+        .lock()
+        .unwrap()
+        .insert(COPY.into(), true);
+    fixture.service.run_now(COPY, &scheduled.id).await.unwrap();
+    for _ in 0..500 {
+        if fixture
+            .service
+            .active_runs(COPY, &scheduled.id)
+            .await
+            .unwrap()
+            .is_empty()
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(*fixture.host().command_servers.lock().unwrap(), vec![COPY.to_owned()]);
+    let copy_runs = fixture
+        .service
+        .task_runs(COPY, &scheduled.id, None, 10)
+        .await
+        .unwrap();
+    assert_eq!(copy_runs.runs.len(), 1);
+    let own_runs = fixture
+        .service
+        .task_runs(SERVER, &scheduled.id, None, 10)
+        .await
+        .unwrap();
+    assert!(own_runs.runs.is_empty());
+
+    // 副本的进程事件只触发副本的任务
+    let _stop = fixture.dispatch().await;
+    let _ = fixture.host().lifecycle.send(ServerLifecycleEvent {
+        instance_id: COPY.into(),
+        kind: ServerLifecycleKind::Started,
+    });
+    for _ in 0..500 {
+        let page = fixture
+            .service
+            .task_runs(COPY, &on_start.id, None, 10)
+            .await
+            .unwrap();
+        if !page.runs.is_empty()
+            && fixture
+                .service
+                .active_runs(COPY, &on_start.id)
+                .await
+                .unwrap()
+                .is_empty()
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let started = fixture
+        .service
+        .task_runs(COPY, &on_start.id, None, 10)
+        .await
+        .unwrap();
+    assert_eq!(started.runs.len(), 1);
+    let own_started = fixture
+        .service
+        .task_runs(SERVER, &on_start.id, None, 10)
+        .await
+        .unwrap();
+    assert!(own_started.runs.is_empty());
+
+    // 停用、删除副本的任务，原服的不变
+    let disabled = fixture
+        .service
+        .set_enabled(COPY, &scheduled.id, false)
+        .await
+        .unwrap();
+    assert!(!disabled.draft.enabled);
+    let own = fixture
+        .service
+        .get(SERVER, &scheduled.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(own.draft.enabled);
+
+    fixture.service.delete(COPY, &scheduled.id).await.unwrap();
+    assert!(
+        fixture
+            .service
+            .get(COPY, &scheduled.id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        fixture
+            .service
+            .get(SERVER, &scheduled.id)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    let own_document = DocumentStore::load(DocumentStore::path_for(&fixture.dir))
+        .await
+        .unwrap();
+    assert_eq!(own_document.get().automation.len(), 2);
+}
+
+/// 取消只认指定的那一次：已经换成下一次时不取消（连点、页面没刷新）。
+#[tokio::test]
+async fn cancel_only_stops_the_given_run() {
+    let fixture = Fixture::new(false).await;
+    let task = fixture
+        .service
+        .create(draft(vec![wait("w", 3600)]))
+        .await
+        .unwrap();
+    fixture.service.run_now(SERVER, &task.id).await.unwrap();
+    fixture.first_step_started(&task.id).await;
+    let current = fixture
+        .service
+        .get(SERVER, &task.id)
+        .await
+        .unwrap()
+        .unwrap();
+    let run_id = current.running.unwrap().run_id;
+
+    fixture
+        .service
+        .cancel(SERVER, &task.id, "another-run")
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(
+        fixture
+            .service
+            .active_runs(SERVER, &task.id)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+
+    fixture
+        .service
+        .cancel(SERVER, &task.id, &run_id)
+        .await
+        .unwrap();
+    fixture.settle(&task.id).await;
+    assert_eq!(fixture.only_run(&task.id).await.status, RunStatus::Cancelled);
 }
