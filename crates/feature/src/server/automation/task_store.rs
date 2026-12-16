@@ -210,6 +210,8 @@ pub async fn read_file(path: PathBuf) -> Result<TaskFile, TaskStoreError> {
             // 执行记录标成已删除、次数清零
             let (id, name) =
                 task_file::lenient_identity(&String::from_utf8_lossy(error.as_bytes()));
+            // 名字里的字认不出来（乱码）时不用，界面上显示文件名
+            let name = name.filter(|name| !name.contains(char::REPLACEMENT_CHARACTER));
             (
                 Err(FileProblem {
                     line: None,
