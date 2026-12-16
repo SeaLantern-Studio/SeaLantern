@@ -42,6 +42,7 @@ _version: 1
 "automation.msg_loop_exit_unmet": "Completó las %{rounds} vueltas sin cumplir la condición de salida"
 "automation.msg_loop_finished": "Completó %{rounds} vueltas"
 "automation.msg_loop_times_invalid": "El número de vueltas \"%{value}\" no es un entero de 1 a %{max}"
+"automation.msg_notify_unavailable": "No hay escritorio para mostrar la notificación; se omitió este paso"
 "automation.msg_number_overflow": "%{expression}: resultado fuera de rango"
 "automation.msg_pattern_invalid": "Patrón no válido"
 "automation.msg_ready_in": "Inicio completado en %{seconds} s"

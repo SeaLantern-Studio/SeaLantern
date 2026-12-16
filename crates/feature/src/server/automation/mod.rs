@@ -14,9 +14,14 @@ pub mod task_file;
 pub mod task_store;
 pub mod validate;
 
-pub use event::{CompiledMatcher, DetectedEvent, EventVariables, LogFormat, ParsedLine};
+pub use event::{
+    CompiledMatcher, DetectedEvent, EventVariables, LogFamily, LogFormat, ParsedLine,
+    family_for_core, family_for_ecosystems,
+};
 pub use missed::MissedTimes;
 pub use schedule::{INTERVAL_MAX_MINUTES, InvalidSchedule, Schedule};
 pub use store::TaskCounters;
-pub use task_file::{AutomationFileSettings, AutomationTaskEntry, FileProblem, TaskDocument};
+pub use task_file::{
+    AutomationFileSettings, AutomationTaskEntry, DetectedFormat, FileProblem, TaskDocument,
+};
 pub use validate::{DraftProblem, check_draft, normalize_draft};

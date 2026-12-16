@@ -42,6 +42,7 @@ _version: 1
 "automation.msg_loop_exit_unmet": "跑滿 %{rounds} 輪仍未滿足退出條件"
 "automation.msg_loop_finished": "跑完 %{rounds} 輪"
 "automation.msg_loop_times_invalid": "總次數「%{value}」不是 1～%{max} 的整數"
+"automation.msg_notify_unavailable": "沒有桌面，通知無處顯示，這一步略過"
 "automation.msg_number_overflow": "%{expression}：結果超出範圍"
 "automation.msg_pattern_invalid": "比對規則有誤"
 "automation.msg_ready_in": "啟動完成，耗時 %{seconds} 秒"

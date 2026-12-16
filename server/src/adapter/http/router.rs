@@ -576,10 +576,11 @@ mod tests {
                 .await;
         assert_eq!(status, StatusCode::OK);
         let planned = planned.as_array().expect("planned list").clone();
-        assert_eq!(planned.len(), 2);
+        assert_eq!(planned.len(), 1);
         assert_eq!(planned[0]["task_id"], task["id"]);
         assert_eq!(planned[0]["task_name"], "改名");
-        assert!(planned[0]["at"].is_string());
+        assert_eq!(planned[0]["times"][0]["count"], 2);
+        assert!(planned[0]["times"][0]["start"].is_string());
 
         for uri in [
             format!("/api/instances/srv/automation-runs?{range}"),

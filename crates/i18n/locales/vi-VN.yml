@@ -42,6 +42,7 @@ _version: 1
 "automation.msg_loop_exit_unmet": "Chạy hết %{rounds} vòng vẫn chưa thỏa điều kiện thoát"
 "automation.msg_loop_finished": "Đã chạy hết %{rounds} vòng"
 "automation.msg_loop_times_invalid": "Tổng số vòng “%{value}” không phải số nguyên từ 1～%{max}"
+"automation.msg_notify_unavailable": "Không có màn hình để hiện thông báo nên bỏ qua bước này"
 "automation.msg_number_overflow": "%{expression}: kết quả vượt phạm vi"
 "automation.msg_pattern_invalid": "Quy tắc khớp có lỗi"
 "automation.msg_ready_in": "Khởi động xong, mất %{seconds} giây"

@@ -613,10 +613,11 @@ export const automationApi = {
 export type SkipReason = "rate_limit" | "running" | "queue_full";
 
 /** 日程里“计划中”的一次：启用中的定时任务将来会在 `at` 执行。 */
+/** 一个启用中的定时任务将来会执行的时间点，按等间隔分段。 */
 export interface AutomationPlannedRun {
   task_id: string;
   task_name: string;
-  at: string;
+  times: TimeSegment[];
 }
 
 /** 一次没执行的触发。 */

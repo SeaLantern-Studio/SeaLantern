@@ -33,24 +33,35 @@ function startOfNextDay(ms: number): number {
   return new Date(date.getFullYear(), date.getMonth(), date.getDate() + 1).getTime();
 }
 
+/** 一天里的那部分，连同这一天里的分段（日程里计划中的详情按它列时间）。 */
+export interface DayPart extends MissedDay {
+  segments: TimeSegment[];
+}
+
 /**
- * 落在 [from, to) 里的时间点按本机日期分开，每天一份，从早到晚。
- * 按分段直接算，不逐个展开时间点。
+ * 一组分段里落在 [from, to) 的时间点按本机日期分开，每天一份，从早到晚。
+ * 按分段直接算，不逐个展开时间点。错过的记录和日程里计划中的时间都用它。
  */
-export function missedByDay(run: AutomationRun, from: Date, to: Date): MissedDay[] {
-  const days = new Map<number, MissedDay>();
-  const add = (first: number, last: number, count: number) => {
+export function segmentsByDay(segments: TimeSegment[], from: Date, to: Date): DayPart[] {
+  const days = new Map<number, DayPart>();
+  const add = (first: number, last: number, count: number, step: number) => {
     const key = startOfDay(first);
+    const segment: TimeSegment = {
+      start: new Date(first).toISOString(),
+      step_seconds: count > 1 ? step / 1000 : 0,
+      count,
+    };
     const day = days.get(key);
     if (!day) {
-      days.set(key, { first: new Date(first), last: new Date(last), count });
+      days.set(key, { first: new Date(first), last: new Date(last), count, segments: [segment] });
       return;
     }
     if (first < day.first.getTime()) day.first = new Date(first);
     if (last > day.last.getTime()) day.last = new Date(last);
     day.count += count;
+    day.segments.push(segment);
   };
-  for (const segment of missedSegments(run)) {
+  for (const segment of segments) {
     const start = new Date(segment.start).getTime();
     const step = segment.step_seconds * 1000;
     const end = start + step * (segment.count - 1);
@@ -58,7 +69,7 @@ export function missedByDay(run: AutomationRun, from: Date, to: Date): MissedDay
     const high = Math.min(end, to.getTime() - 1);
     if (low > high) continue;
     if (step === 0) {
-      add(start, start, 1);
+      add(start, start, 1, 0);
       continue;
     }
     for (let day = startOfDay(low); day <= high; day = startOfNextDay(day)) {
@@ -67,11 +78,24 @@ export function missedByDay(run: AutomationRun, from: Date, to: Date): MissedDay
       const firstIndex = Math.ceil((a - start) / step);
       const lastIndex = Math.floor((b - start) / step);
       if (lastIndex >= firstIndex) {
-        add(start + firstIndex * step, start + lastIndex * step, lastIndex - firstIndex + 1);
+        add(start + firstIndex * step, start + lastIndex * step, lastIndex - firstIndex + 1, step);
       }
     }
   }
-  return [...days.values()].toSorted((a, b) => a.first.getTime() - b.first.getTime());
+  const sorted = [...days.values()].toSorted((a, b) => a.first.getTime() - b.first.getTime());
+  for (const day of sorted) {
+    day.segments.sort((a, b) => new Date(a.start).getTime() - new Date(b.start).getTime());
+  }
+  return sorted;
+}
+
+/** 错过记录里落在 [from, to) 的时间点按本机日期分开，每天一份，从早到晚。 */
+export function missedByDay(run: AutomationRun, from: Date, to: Date): MissedDay[] {
+  return segmentsByDay(missedSegments(run), from, to).map(({ first, last, count }) => ({
+    first,
+    last,
+    count,
+  }));
 }
 
 /**

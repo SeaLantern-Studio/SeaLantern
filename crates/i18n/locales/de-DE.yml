@@ -42,6 +42,7 @@ _version: 1
 "automation.msg_loop_exit_unmet": "Abbruchbedingung nach allen %{rounds} Durchläufen nicht erfüllt"
 "automation.msg_loop_finished": "%{rounds} Durchläufe abgeschlossen"
 "automation.msg_loop_times_invalid": "Durchläufe „%{value}“ ist keine ganze Zahl von 1 bis %{max}"
+"automation.msg_notify_unavailable": "Kein Desktop zum Anzeigen der Benachrichtigung, Schritt übersprungen"
 "automation.msg_number_overflow": "%{expression}: Ergebnis außerhalb des Wertebereichs"
 "automation.msg_pattern_invalid": "Ungültiges Muster"
 "automation.msg_ready_in": "Bereit nach %{seconds} s"

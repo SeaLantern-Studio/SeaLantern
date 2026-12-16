@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { missedByDay, missedCount } from "../src/components/views/automation/missedDays.ts";
+import {
+  missedByDay,
+  missedCount,
+  segmentsByDay,
+} from "../src/components/views/automation/missedDays.ts";
 
 // 本机时间构造，和时区无关
 const local = (day, hour, minute) => new Date(2026, 11, day, hour, minute);
@@ -68,4 +72,19 @@ test("planned times are combined into evenly spaced segments", async () => {
     ],
   );
   assert.deepEqual(toSegments([]), []);
+});
+
+test("planned segments keep the part of each day", () => {
+  const days = segmentsByDay(
+    [{ start: local(1, 22, 0).toISOString(), step_seconds: 3600, count: 5 }],
+    local(1, 0, 0),
+    local(9, 0, 0),
+  );
+  assert.deepEqual(
+    days.map((day) => day.count),
+    [2, 3],
+  );
+  assert.deepEqual(days[1].segments, [
+    { start: local(2, 0, 0).toISOString(), step_seconds: 3600, count: 3 },
+  ]);
 });

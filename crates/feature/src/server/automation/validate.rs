@@ -8,6 +8,7 @@ use sealantern_contract::automation::{
     IssueField, LogPart, RunMessage,
 };
 
+use super::condition_text;
 use super::event::{compile_pattern, matcher_patterns};
 use super::expr::{self, LOOP_MAX_ROUNDS};
 use super::schedule::Schedule;
@@ -242,6 +243,19 @@ fn matcher_problems(matcher: &EventMatcher) -> Vec<(IssueField, RunMessage)> {
         .collect()
 }
 
+/// 条件组嵌套几层（最外层算 1）。
+fn group_depth(group: &ConditionGroup) -> usize {
+    1 + group
+        .items
+        .iter()
+        .map(|item| match item {
+            ConditionItem::Group(inner) => group_depth(inner),
+            ConditionItem::Condition(_) => 0,
+        })
+        .max()
+        .unwrap_or(0)
+}
+
 /// 找一个两边都是固定内容（没有变量、表达式）、至少一边不是数字、却用了大于小于的条件。
 fn fixed_text_order(group: &ConditionGroup) -> Option<(String, String)> {
     group.items.iter().find_map(|item| match item {
@@ -309,6 +323,13 @@ impl Issues<'_> {
                 }
             }
         }
+        if group_depth(group) > condition_text::MAX_NESTING {
+            self.push(
+                IssueField::Condition,
+                RunMessage::new("too_deep").with("max", condition_text::MAX_NESTING),
+            );
+            return;
+        }
         let (mut empty, mut sides) = (false, Vec::new());
         walk(group, &mut empty, &mut sides);
         if empty {
@@ -366,7 +387,8 @@ fn collect_issues<'a>(
                 if text.trim().is_empty() {
                     issues.push(IssueField::Command, RunMessage::new("command"));
                 } else {
-                    issues.texts(IssueField::Command, [text.as_str()]);
+                    // 执行时一行一条命令、逐行算表达式，所以逐行检查：跨行的 `{= }` 算写错
+                    issues.texts(IssueField::Command, text.lines());
                 }
             }
             AutomationAction::Wait { seconds, .. } => {

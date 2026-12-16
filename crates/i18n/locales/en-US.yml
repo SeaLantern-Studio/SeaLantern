@@ -42,6 +42,7 @@ _version: 1
 "automation.msg_loop_exit_unmet": "Ran all %{rounds} rounds without meeting the exit condition"
 "automation.msg_loop_finished": "Ran %{rounds} rounds"
 "automation.msg_loop_times_invalid": "Rounds “%{value}” isn't a whole number from 1 to %{max}"
+"automation.msg_notify_unavailable": "No desktop to show the notification, so this step was skipped"
 "automation.msg_number_overflow": "%{expression}: result out of range"
 "automation.msg_pattern_invalid": "Invalid pattern"
 "automation.msg_ready_in": "Ready in %{seconds} s"

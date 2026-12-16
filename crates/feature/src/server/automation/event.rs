@@ -73,6 +73,7 @@ const BUKKIT_CORES: &[&str] = &[
     "leaves",
     "leaf",
     "pufferfish",
+    "pufferfish_purpur",
     "divinemc",
     "aspaper",
     "canvas",
@@ -81,7 +82,7 @@ const BUKKIT_CORES: &[&str] = &[
     "bukkit",
 ];
 const VANILLA_CORES: &[&str] = &["vanilla", "spongevanilla"];
-const FORGE_CORES: &[&str] = &["forge", "neoforge"];
+const FORGE_CORES: &[&str] = &["forge", "neoforge", "spongeforge"];
 const FABRIC_CORES: &[&str] = &["fabric", "quilt", "legacy-fabric"];
 
 /// 一台服务器的日志格式：用来把前缀和正文分开。
@@ -94,32 +95,82 @@ pub struct LogFormat {
     status: LogFormatStatus,
 }
 
+/// 内置的几种控制台格式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LogFamily {
+    Bukkit,
+    Vanilla,
+    Forge,
+    Fabric,
+}
+
+/// 按服务端识别的结果选格式：`category` 是类别（`java_game_server`、`proxy`……），
+/// `ecosystems` 是体系（`bukkit`、`paper`、`forge`……，混合核心同时有 Bukkit 和 Forge）。
+/// 识别结果能确定时返回 `Some`：代理端、基岩版是 `Some(None)`（没有内置格式）；
+/// 看不出来时返回 `None`，由调用方退回按核心名判断。
+pub fn family_for_ecosystems(category: &str, ecosystems: &[String]) -> Option<Option<LogFamily>> {
+    if matches!(category, "proxy" | "bedrock_game_server" | "limbo") {
+        return Some(None);
+    }
+    let has = |names: &[&str]| ecosystems.iter().any(|item| names.contains(&item.as_str()));
+    // 有 Bukkit 的都用 Bukkit 的格式（混合核心也是）
+    if has(&["bukkit", "paper"]) {
+        Some(Some(LogFamily::Bukkit))
+    } else if has(&["forge", "neoforge"]) {
+        Some(Some(LogFamily::Forge))
+    } else if has(&["fabric", "quilt", "legacy_fabric"]) {
+        Some(Some(LogFamily::Fabric))
+    } else if has(&["vanilla", "sponge"]) {
+        // 新版 SpongeVanilla 和原版格式一样
+        Some(Some(LogFamily::Vanilla))
+    } else if has(&["bungee", "velocity"]) {
+        Some(None)
+    } else {
+        None
+    }
+}
+
+/// 按核心名判断体系（没有识别结果、现场也识别不出来时用）：混合核心按名字里「包含」，
+/// 其他按「相等或以 名字- 开头」。代理端和不认识的核心没有。
+pub fn family_for_core(core_type: &str) -> Option<LogFamily> {
+    let key = core_type.trim().to_ascii_lowercase();
+    let is = |names: &[&str]| {
+        names
+            .iter()
+            .any(|name| key == *name || key.starts_with(&format!("{name}-")))
+    };
+    if HYBRID_CORES.iter().any(|name| key.contains(name)) || is(BUKKIT_CORES) {
+        Some(LogFamily::Bukkit)
+    } else if is(VANILLA_CORES) {
+        Some(LogFamily::Vanilla)
+    } else if is(FORGE_CORES) {
+        Some(LogFamily::Forge)
+    } else if is(FABRIC_CORES) {
+        Some(LogFamily::Fabric)
+    } else {
+        None
+    }
+}
+
 impl LogFormat {
-    /// 按核心类型取内置格式；代理端和不认识的核心没有。
+    /// 按核心名取内置格式；代理端和不认识的核心没有。
     pub fn for_core(core_type: &str) -> Option<Self> {
-        let key = core_type.trim().to_ascii_lowercase();
-        let is = |names: &[&str]| {
-            names
-                .iter()
-                .any(|name| key == *name || key.starts_with(&format!("{name}-")))
+        family_for_core(core_type).map(Self::for_family)
+    }
+
+    /// 某种内置格式。
+    pub fn for_family(family: LogFamily) -> Self {
+        let (prefix, own) = match family {
+            LogFamily::Bukkit => (BUKKIT_PREFIX, Some(BUKKIT_OWN_PREFIX)),
+            LogFamily::Vanilla => (VANILLA_PREFIX, None),
+            LogFamily::Forge => (FORGE_PREFIX, None),
+            LogFamily::Fabric => (FABRIC_PREFIX, None),
         };
-        let (prefix, own) =
-            if HYBRID_CORES.iter().any(|name| key.contains(name)) || is(BUKKIT_CORES) {
-                (BUKKIT_PREFIX, Some(BUKKIT_OWN_PREFIX))
-            } else if is(VANILLA_CORES) {
-                (VANILLA_PREFIX, None)
-            } else if is(FORGE_CORES) {
-                (FORGE_PREFIX, None)
-            } else if is(FABRIC_CORES) {
-                (FABRIC_PREFIX, None)
-            } else {
-                return None;
-            };
-        Some(Self {
+        Self {
             prefix: Regex::new(prefix).expect("built-in log prefix"),
             own: own.map(|own| Regex::new(own).expect("built-in log prefix")),
             status: LogFormatStatus::Core,
-        })
+        }
     }
 
     /// 用 `list` 的回应校准：回应前面的部分就是前缀，方括号、圆括号里的内容和数字
@@ -651,6 +702,27 @@ fn mark(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn formats_follow_the_detected_ecosystems() {
+        let of = |category: &str, ecosystems: &[&str]| {
+            let ecosystems: Vec<String> =
+                ecosystems.iter().map(|item| (*item).to_owned()).collect();
+            family_for_ecosystems(category, &ecosystems)
+        };
+        // 混合核心（Bukkit + Forge）用 Bukkit 的格式
+        assert_eq!(of("java_game_server", &["bukkit", "forge"]), Some(Some(LogFamily::Bukkit)));
+        assert_eq!(of("java_game_server", &["neoforge"]), Some(Some(LogFamily::Forge)));
+        assert_eq!(of("java_game_server", &["quilt"]), Some(Some(LogFamily::Fabric)));
+        assert_eq!(of("java_game_server", &["sponge", "vanilla"]), Some(Some(LogFamily::Vanilla)));
+        assert_eq!(of("proxy", &["velocity"]), Some(None));
+        assert_eq!(of("unknown", &[]), None);
+        // 按核心名：原来的规则，补上两个漏掉的
+        assert_eq!(family_for_core("pufferfish_purpur"), Some(LogFamily::Bukkit));
+        assert_eq!(family_for_core("spongeforge"), Some(LogFamily::Forge));
+        assert_eq!(family_for_core("arclight-neoforge"), Some(LogFamily::Bukkit));
+        assert_eq!(family_for_core("velocity"), None);
+    }
 
     fn matcher(event: AutomationEventKind) -> EventMatcher {
         EventMatcher {

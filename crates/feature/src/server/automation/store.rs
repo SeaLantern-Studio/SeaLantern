@@ -276,7 +276,7 @@ pub async fn last_run(
         .query_one(
             "SELECT id, CASE WHEN status = 'missed' THEN COALESCE(finished_at, started_at) \
                     ELSE started_at END, status, error FROM automation_runs \
-             WHERE task_id = ?1 AND status NOT IN ('running', 'queued') \
+             WHERE task_id = ?1 AND status != 'running' \
              ORDER BY started_at DESC LIMIT 1",
             [text(task_id)],
             |row| {
@@ -298,10 +298,11 @@ pub async fn interrupt_unfinished(
     now: DateTime<Utc>,
     error: &sealantern_contract::automation::RunError,
 ) -> Result<usize, PersistenceError> {
+    // 只改 `now` 之前开始的：恢复期间刚开始的执行不是上次没跑完的。排队中的不落库
     database
         .execute(
             "UPDATE automation_runs SET status = ?1, finished_at = ?2, error = ?3 \
-             WHERE status IN ('running', 'queued')",
+             WHERE status = 'running' AND started_at < ?2",
             [enum_text(RunStatus::Interrupted), millis(now), json(error)],
         )
         .await

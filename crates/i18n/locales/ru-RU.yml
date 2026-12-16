@@ -42,6 +42,7 @@ _version: 1
 "automation.msg_loop_exit_unmet": "Пройдены все итерации (%{rounds}), условие выхода не выполнено"
 "automation.msg_loop_finished": "Пройдено итераций: %{rounds}"
 "automation.msg_loop_times_invalid": "Число итераций «%{value}» не является целым числом от 1 до %{max}"
+"automation.msg_notify_unavailable": "Нет рабочего стола для показа уведомления, шаг пропущен"
 "automation.msg_number_overflow": "%{expression}: результат вне допустимого диапазона"
 "automation.msg_pattern_invalid": "Ошибка в правиле"
 "automation.msg_ready_in": "Запуск завершён за %{seconds} сек."

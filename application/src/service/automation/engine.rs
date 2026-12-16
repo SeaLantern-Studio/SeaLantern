@@ -19,6 +19,7 @@ use sealantern_feature::server::automation::event::{
 };
 use sealantern_feature::server::automation::expr::{self, ConditionOutcome, EvalError, Scopes};
 use sealantern_feature::server::automation::store;
+use sealantern_feature::server::instance_database_exists;
 use tokio::sync::{broadcast, oneshot, watch};
 
 use crate::service::{LogEvent, ServerLifecycleEvent, ServerLifecycleKind};
@@ -286,7 +287,14 @@ impl<H: AutomationHost> CoreAutomationService<H> {
         let manual = mode == TriggerMode::Manual;
         let auto = mode == TriggerMode::Auto;
         let now = record_time();
-        let (decision, dir, run, max_runs) = {
+        // 总执行次数：只记已经开始执行的（数据库里的），排队中的不计数但占名额。
+        // 内存里第一次用到时从数据库读，之后在锁里加，避免两次触发同时读到旧的次数
+        let started_in_database = if manual {
+            0
+        } else {
+            self.started_count(key).await?
+        };
+        let (decision, dir, run, quota_used_up) = {
             let mut runtime = self.runtime.lock().await;
             let slot = runtime
                 .tasks
@@ -294,7 +302,11 @@ impl<H: AutomationHost> CoreAutomationService<H> {
                 .filter(|slot| slot.accepts_triggers())
                 .ok_or(AutomationServiceError::TaskNotFound)?;
             let settings = slot.entry.settings.clone();
-            let decision = if (!manual && !slot.entry.enabled) || slot.entry.actions.is_empty() {
+            let used = slot.quota_used(started_in_database);
+            let full = settings.max_runs.is_some_and(|max| used >= max);
+            let decision = if (!manual && (!slot.entry.enabled || full))
+                || slot.entry.actions.is_empty()
+            {
                 Decision::Ignore
             } else {
                 while slot
@@ -344,7 +356,16 @@ impl<H: AutomationHost> CoreAutomationService<H> {
             if auto && matches!(decision, Decision::Start(_) | Decision::Queue) {
                 slot.recent.push_back(now);
             }
-            (decision, slot.dir.clone(), run, settings.max_runs)
+            if !manual && matches!(decision, Decision::Start(_)) {
+                slot.started = Some(slot.started.unwrap_or(started_in_database) + 1);
+            }
+            // 接受的正好是最后一个名额：自动停用，已经排队的照样执行
+            let quota_used_up = !manual
+                && matches!(decision, Decision::Start(_) | Decision::Queue)
+                && settings
+                    .max_runs
+                    .is_some_and(|max| slot.quota_used(started_in_database) >= max);
+            (decision, slot.dir.clone(), run, quota_used_up)
         };
 
         let accepted = match decision {
@@ -364,17 +385,48 @@ impl<H: AutomationHost> CoreAutomationService<H> {
             Decision::Queue => Accepted::Queued,
         };
 
-        if !manual {
-            let database = self.database(&dir).await?;
-            let count = store::increment_run_count(&database, task_id)
-                .await
-                .map_err(storage_error)?;
-            if max_runs.is_some_and(|max| count >= max) {
-                self.auto_disable(key).await;
-            }
+        if !manual && accepted == Accepted::Started {
+            self.count_started(&dir, task_id).await;
+        }
+        if quota_used_up {
+            self.auto_disable(key).await;
         }
         self.changed(server_id, task_id);
         Ok(accepted)
+    }
+
+    /// 数据库里记的已经开始执行的次数。
+    pub(super) async fn started_count(&self, key: &TaskKey) -> Result<u32, AutomationServiceError> {
+        let dir = {
+            let runtime = self.runtime.lock().await;
+            match runtime.tasks.get(key) {
+                Some(slot) if slot.started.is_some() => return Ok(0),
+                Some(slot) => slot.dir.clone(),
+                None => return Err(AutomationServiceError::TaskNotFound),
+            }
+        };
+        if !instance_database_exists(&dir) {
+            return Ok(0);
+        }
+        let database = self.database(&dir).await?;
+        Ok(store::counters(&database, &key.task_id)
+            .await
+            .map_err(storage_error)?
+            .run_count)
+    }
+
+    /// 一次自动触发的执行开始了：数据库里的次数加 1（内存里已经在锁里加过）。
+    async fn count_started(&self, dir: &std::path::Path, task_id: &str) {
+        let result = match self.database(dir).await {
+            Ok(database) => store::increment_run_count(&database, task_id)
+                .await
+                .map(|_| ())
+                .map_err(storage_error),
+            Err(error) => Err(error),
+        };
+        if let Err(error) = result {
+            tracing::warn!(target: TARGET, task_id, error = %error, "failed to count a started run");
+        }
     }
 
     /// 总执行次数用完后自动停用。这一次照常执行，排队的也不移出。
@@ -408,15 +460,18 @@ impl<H: AutomationHost> CoreAutomationService<H> {
         now: DateTime<Utc>,
     ) -> Result<(), AutomationServiceError> {
         let (task_id, server_id) = (key.task_id.as_str(), key.server_id.as_str());
-        let (task_name, system) = {
+        // 这期间任务被删了（或正在删）：不再记，否则「已删除」的任务又多出一条没标记的记录
+        let Some((task_name, system)) = ({
             let runtime = self.runtime.lock().await;
             runtime
                 .tasks
                 .get(key)
+                .filter(|slot| !slot.deleting)
                 .map(|slot| {
                     (slot.entry.name.clone(), slot.entry.settings.skip_notice == SkipNotice::System)
                 })
-                .unwrap_or_default()
+        }) else {
+            return Ok(());
         };
         let skip = SkippedTrigger {
             id: uuid::Uuid::new_v4().to_string(),
@@ -547,13 +602,21 @@ impl<H: AutomationHost> CoreAutomationService<H> {
                 };
                 next.status = RunStatus::Running;
                 next.started_at = record_time();
+                // 排队的自动触发现在才开始：现在才计数（名额排队时已经占了）
+                let counted = next.trigger.kind != RunTriggerKind::Manual;
+                if counted {
+                    slot.started = slot.started.map(|started| started + 1);
+                }
                 let (cancel, receiver) = watch::channel(false);
                 slot.active = Some(Active { progress, run: next.clone(), cancel });
-                Some((next, receiver))
+                Some((next, receiver, counted, slot.dir.clone()))
             })
         };
         self.changed(server_id, task_id);
-        if let Some((next, receiver)) = next {
+        if let Some((next, receiver, counted, dir)) = next {
+            if counted {
+                self.count_started(&dir, task_id).await;
+            }
             self.spawn_run(key.clone(), next, receiver);
         }
     }
@@ -1143,6 +1206,10 @@ impl<H: AutomationHost> Execution<'_, H> {
                     },
                     Err(result) => return result,
                 };
+                // 备份一旦开始就不能中途取消（备份服务没有取消）；开始之前还能取消
+                if self.cancelled() {
+                    return StepResult::Cancelled;
+                }
                 let contents_text = backup_contents(&self.language, contents);
                 self.note("automation.note_backup", &[("contents", &contents_text)])
                     .await;
@@ -1203,6 +1270,10 @@ impl<H: AutomationHost> Execution<'_, H> {
                 StepResult::End(*success)
             }
             AutomationAction::Notify { title, message, .. } => {
+                // 没有桌面（独立服务端、网页）：没有地方显示，记为跳过
+                if !self.service.has_desktop() {
+                    return StepResult::Skipped(RunMessage::new("notify_unavailable"));
+                }
                 // 和发送命令一样填变量：变量里的换行等控制字符会被去掉
                 let rendered = expr::render(title.trim(), &self.scopes, false).and_then(|title| {
                     expr::render(message.trim(), &self.scopes, false).map(|body| (title, body))
@@ -1280,7 +1351,11 @@ impl<H: AutomationHost> Execution<'_, H> {
                     Ok(event) if event.instance_id == self.server_id && event.line.source == "server" => {
                         compiled.match_line(&ParsedLine::new(&event.line.line, format.as_deref()))
                     }
-                    Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => None,
+                    Ok(_) => None,
+                    Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                        tracing::warn!(target: TARGET, server_id = self.server_id, skipped, "listen step missed log lines");
+                        None
+                    }
                     Err(broadcast::error::RecvError::Closed) => {
                         open = false;
                         None
@@ -1314,11 +1389,12 @@ impl<H: AutomationHost> Execution<'_, H> {
         timeout_seconds: u32,
     ) -> StepResult {
         let started = Instant::now();
-        let format = self.service.current_log_format(self.server_id).await;
         let deadline = tokio::time::sleep(Duration::from_secs(u64::from(timeout_seconds)));
         tokio::pin!(deadline);
         let mut process_check = tokio::time::interval(READY_PROCESS_CHECK);
         process_check.tick().await;
+        // 广播关闭（软件正在退出）后只等超时或取消，和监听一样
+        let mut open = true;
         loop {
             tokio::select! {
                 _ = &mut deadline => {
@@ -1330,18 +1406,21 @@ impl<H: AutomationHost> Execution<'_, H> {
                         return StepResult::Failed(RunMessage::new("server_exited"));
                     }
                 }
-                event = logs.recv() => match event {
+                // 整行里找 `Done (…)!`，不按日志格式：格式认错（改过 log4j 前缀）时也能等到；
+                // 启动完成之前玩家进不来，不存在聊天冒充（和调度器判断启动完成一样）
+                event = logs.recv(), if open => match event {
                     Ok(event) if event.instance_id == self.server_id
                         && event.line.source == "server"
-                        && events::is_ready_line(&event.line.line, format.as_deref()) => {
+                        && events::is_ready_line(&event.line.line, None) => {
                         return StepResult::Done(Some(
                             RunMessage::new("ready_in").with("seconds", started.elapsed().as_secs()),
                         ));
                     }
-                    Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
-                    Err(broadcast::error::RecvError::Closed) => {
-                        return StepResult::Failed(RunMessage::new("server_exited"));
+                    Ok(_) => {}
+                    Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                        tracing::warn!(target: TARGET, server_id = self.server_id, skipped, "missed log lines while waiting for startup");
                     }
+                    Err(broadcast::error::RecvError::Closed) => open = false,
                 },
             }
         }

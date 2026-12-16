@@ -42,6 +42,7 @@ _version: 1
 "automation.msg_loop_exit_unmet": "%{rounds} 回すべて実行しても終了条件を満たしませんでした"
 "automation.msg_loop_finished": "%{rounds} 回すべて実行しました"
 "automation.msg_loop_times_invalid": "回数「%{value}」は 1～%{max} の整数ではありません"
+"automation.msg_notify_unavailable": "通知を表示するデスクトップがないため、このステップをスキップしました"
 "automation.msg_number_overflow": "%{expression}：結果が範囲外です"
 "automation.msg_pattern_invalid": "マッチルールが正しくありません"
 "automation.msg_ready_in": "起動完了（所要 %{seconds} 秒）"

@@ -52,6 +52,7 @@ sculk = { version = "=0.6.1", default-features = false, features = ["persist"], 
 java-manager = { path = "../vendor/java-manager" }
 
 [dev-dependencies]
+chrono-tz = "0.10"
 flate2 = "1"
 proptest = "1"
 tempfile = "3"

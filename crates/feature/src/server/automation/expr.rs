@@ -361,7 +361,12 @@ impl Expr {
 struct Parser<'a> {
     source: &'a str,
     position: usize,
+    /// 括号、取负的嵌套层数：限制住，超长的输入不会把栈用完。
+    depth: usize,
 }
+
+/// 表达式里括号、取负最多嵌套几层。
+pub const MAX_NESTING: usize = 64;
 
 impl<'a> Parser<'a> {
     /// 出错时返回哪里不对。
@@ -369,7 +374,7 @@ impl<'a> Parser<'a> {
         if source.is_empty() {
             return Err("empty expression".into());
         }
-        let mut parser = Self { source, position: 0 };
+        let mut parser = Self { source, position: 0, depth: 0 };
         let expr = parser.sum()?;
         parser.skip_spaces();
         if parser.position < source.len() {
@@ -433,16 +438,31 @@ impl<'a> Parser<'a> {
 
     fn unary(&mut self) -> Result<Expr, String> {
         if self.eat('-') {
-            Ok(Expr::Neg(Box::new(self.unary()?)))
+            self.enter()?;
+            let inner = self.unary();
+            self.depth -= 1;
+            Ok(Expr::Neg(Box::new(inner?)))
         } else {
             self.primary()
         }
     }
 
+    /// 进入一层括号或取负；太深时报错。
+    fn enter(&mut self) -> Result<(), String> {
+        self.depth += 1;
+        if self.depth > MAX_NESTING {
+            return Err(self.error("nested too deeply"));
+        }
+        Ok(())
+    }
+
     fn primary(&mut self) -> Result<Expr, String> {
         self.skip_spaces();
         if self.eat('(') {
-            let inner = self.sum()?;
+            self.enter()?;
+            let inner = self.sum();
+            self.depth -= 1;
+            let inner = inner?;
             if !self.eat(')') {
                 return Err(self.error("missing `)`"));
             }
@@ -618,6 +638,13 @@ mod tests {
         assert_eq!(eval("{= 6 / 2}", &vars).unwrap(), "3");
         assert_eq!(eval("{= 5.5 % 2}", &vars).unwrap(), "1.5");
         assert_eq!(eval("给 {= {n} * 2} 个", &vars).unwrap(), "给 6 个");
+    }
+
+    #[test]
+    fn deep_nesting_is_an_error_not_a_crash() {
+        assert!(check_syntax(&format!("{{= {}1}}", "(".repeat(100_000))).is_err());
+        assert!(check_syntax(&format!("{{= {}1}}", "-".repeat(100_000))).is_err());
+        assert!(check_syntax(&format!("{{= {}1{}}}", "(".repeat(10), ")".repeat(10))).is_ok());
     }
 
     #[test]

@@ -42,6 +42,7 @@ _version: 1
 "automation.msg_loop_exit_unmet": "%{rounds} tours effectués sans remplir la condition de sortie"
 "automation.msg_loop_finished": "%{rounds} tours effectués"
 "automation.msg_loop_times_invalid": "Nombre de tours « %{value} » : pas un entier de 1 à %{max}"
+"automation.msg_notify_unavailable": "Pas de bureau pour afficher la notification, étape ignorée"
 "automation.msg_number_overflow": "%{expression} : résultat hors limites"
 "automation.msg_pattern_invalid": "Motif invalide"
 "automation.msg_ready_in": "Démarrage terminé en %{seconds} s"

@@ -6,10 +6,23 @@
 //! - 带年份的 7 段 cron。日期时间都是固定数字、星期为 `*` 的（编辑页“单次”生成的就是这种）
 //!   只会执行一次，算单次任务；其他带年份的只是限定年份，照常按规律执行。
 //! - `@every Nm`：每天从 0:00 起每 N 分钟（N 不超过 1440），cron 表达不了的间隔用它。
+//!
+//! 数字星期按通用的 crontab 写法（0 和 7 = 周日，1 = 周一 … 6 = 周六）。用的 cron 库沿用
+//! Java Quartz 的写法（1 = 周日），作者说不会改（zslayton/cron #89、#113），所以交给它之前
+//! 换成 SUN…SAT 英文缩写。
+//!
+//! 夏令时照 Linux cron（cronie 的 cron(8)）的规则：
+//! - 固定时刻的任务（秒、分、时都是具体数字，如每天 2:30）：往回拨时重复的那段时间里只执行一次
+//!   （第一次）；往前拨时被跳过的时刻在调钟后立刻补一次。
+//! - 更频繁的任务（分或时写了 `*`、范围、步长，以及每 N 分钟）：跟着时钟走，重复的那段照常执行，
+//!   跳过的那段就没有。
 
 use std::str::FromStr;
 
-use chrono::{DateTime, Duration, Local, NaiveTime, TimeZone, Utc};
+use chrono::{
+    DateTime, Duration, Local, LocalResult, NaiveDateTime, NaiveTime, Offset, TimeZone, Timelike,
+    Utc,
+};
 use cron::Schedule as CronSchedule;
 
 /// 间隔的上限：一天。
@@ -22,6 +35,8 @@ pub enum Schedule {
         schedule: Box<CronSchedule>,
         /// 单次任务（见 [`is_fixed_moment`]）：总执行次数锁为 1，时间过了不能启用。
         once: bool,
+        /// 秒、分、时都是具体数字：夏令时按固定时刻处理（见模块说明）。
+        fixed_time: bool,
     },
     Every {
         minutes: u32,
@@ -70,11 +85,17 @@ impl Schedule {
             6 | 7 => trimmed.to_owned(),
             _ => return Err(InvalidSchedule(format!("expected 5 to 7 fields, got {fields}"))),
         };
-        let schedule = CronSchedule::from_str(&normalized)
+        let mut parts: Vec<String> = normalized.split_whitespace().map(str::to_owned).collect();
+        parts[5] = crontab_weekdays(&parts[5])?;
+        let fixed_time = parts[..3]
+            .iter()
+            .all(|field| field.split(',').all(|value| value.parse::<u32>().is_ok()));
+        let schedule = CronSchedule::from_str(&parts.join(" "))
             .map_err(|error| InvalidSchedule(error.to_string()))?;
         Ok(Self::Cron {
             schedule: Box::new(schedule),
             once: is_fixed_moment(trimmed),
+            fixed_time,
         })
     }
 
@@ -94,40 +115,153 @@ impl Schedule {
         zone: &Tz,
         after: DateTime<Utc>,
     ) -> Option<DateTime<Utc>> {
-        let local = after.with_timezone(zone);
         match self {
-            Self::Cron { schedule, .. } => schedule
-                .after(&local)
-                .next()
-                .map(|next| next.with_timezone(&Utc)),
-            Self::Every { minutes } => next_every(zone, &local, *minutes),
+            Self::Cron { schedule, fixed_time, .. } => {
+                let naive = schedule
+                    .after(&Utc.from_utc_datetime(&start_naive(zone, after)))
+                    .map(|at| at.naive_utc());
+                earliest_after(zone, after, naive, *fixed_time)
+            }
+            Self::Every { minutes } => {
+                let step = Duration::minutes(i64::from(*minutes));
+                let start = start_naive(zone, after);
+                let mut slot = start.date().and_time(NaiveTime::MIN);
+                let naive = std::iter::from_fn(move || {
+                    // 每天从 0:00 起数，跨天时回到 0:00
+                    let current = slot;
+                    let next = slot + step;
+                    slot = if next.date() == current.date() {
+                        next
+                    } else {
+                        next.date().and_time(NaiveTime::MIN)
+                    };
+                    Some(current)
+                })
+                .filter(move |slot| *slot > start);
+                earliest_after(zone, after, naive, false)
+            }
         }
     }
 }
 
-/// 每天从 0:00 起每 `minutes` 分钟的下一次：当天剩下的点里找，找不到就是第二天 0:00。
-fn next_every<Tz: TimeZone>(
+/// 夏令时最多把钟拨动的时长（留足余量）：本地时间里往回这么多开始找。
+const SHIFT_MARGIN: Duration = Duration::hours(3);
+
+/// 从哪个本地时间开始找。附近有调钟（前后几小时的时差不一样）时往回 [`SHIFT_MARGIN`]：
+/// 回拨时重复的那段本地时间比 `after` 的本地时间早，但实际时刻可能更晚。
+fn start_naive<Tz: TimeZone>(zone: &Tz, after: DateTime<Utc>) -> NaiveDateTime {
+    let local = after.with_timezone(zone).naive_local();
+    let offset = |at: DateTime<Utc>| zone.offset_from_utc_datetime(&at.naive_utc()).fix();
+    if offset(after - SHIFT_MARGIN) == offset(after + SHIFT_MARGIN) {
+        local
+    } else {
+        local - SHIFT_MARGIN
+    }
+}
+
+/// 本地时间的候选（按顺序）换成实际时刻，取晚于 `after` 的最早一个。
+/// 一个本地时间可能对应两个时刻（回拨）或没有（往前拨），按模块说明的规则处理。
+fn earliest_after<Tz: TimeZone>(
     zone: &Tz,
-    after: &DateTime<Tz>,
-    minutes: u32,
+    after: DateTime<Utc>,
+    candidates: impl Iterator<Item = NaiveDateTime>,
+    fixed_time: bool,
 ) -> Option<DateTime<Utc>> {
-    let step = Duration::minutes(i64::from(minutes));
-    let mut date = after.date_naive();
-    // 夏令时切换的那天可能有某个整点不存在，多看两天足够找到下一个。
-    for _ in 0..3 {
-        let midnight = date.and_time(NaiveTime::MIN);
-        let mut slot = midnight;
-        while slot.date() == date {
-            if let Some(candidate) = zone.from_local_datetime(&slot).earliest()
-                && candidate > *after
-            {
-                return Some(candidate.with_timezone(&Utc));
-            }
-            slot += step;
+    let mut best: Option<(DateTime<Utc>, NaiveDateTime)> = None;
+    // 只看有限个候选：表达式永远不会触发时（2 月 31 日）cron 库自己会停
+    for naive in candidates.take(100_000) {
+        if let Some((_, found)) = best
+            && naive > found + SHIFT_MARGIN * 2
+        {
+            break;
         }
-        date = date.succ_opt()?;
+        let instants: Vec<DateTime<Utc>> = match zone.from_local_datetime(&naive) {
+            LocalResult::Single(at) => vec![at.with_timezone(&Utc)],
+            // 固定时刻只在第一次执行，第二次不算（避免重复）
+            LocalResult::Ambiguous(first, _) if fixed_time => vec![first.with_timezone(&Utc)],
+            LocalResult::Ambiguous(first, second) => {
+                vec![first.with_timezone(&Utc), second.with_timezone(&Utc)]
+            }
+            LocalResult::None if fixed_time => gap_end(zone, naive).into_iter().collect(),
+            LocalResult::None => Vec::new(),
+        };
+        for at in instants.into_iter().filter(|at| *at > after) {
+            if best.is_none_or(|(current, _)| at < current) {
+                best = Some((at, naive));
+            }
+        }
+    }
+    best.map(|(at, _)| at)
+}
+
+/// 往前拨时被跳过的本地时间：调钟后的第一刻（跳过的那段结束的地方）。
+fn gap_end<Tz: TimeZone>(zone: &Tz, naive: NaiveDateTime) -> Option<DateTime<Utc>> {
+    let mut probe = naive;
+    for _ in 0..(4 * 60) {
+        probe += Duration::minutes(1);
+        let probe_start = probe.with_second(0)?;
+        if let Some(at) = zone.from_local_datetime(&probe_start).earliest() {
+            return Some(at.with_timezone(&Utc));
+        }
     }
     None
+}
+
+/// 数字星期按 crontab 写法（0/7 = 周日）换成英文缩写交给 cron 库；名字原样保留。
+fn crontab_weekdays(field: &str) -> Result<String, InvalidSchedule> {
+    const NAMES: [&str; 7] = ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"];
+    let bad = || InvalidSchedule(format!("bad day of week `{field}`"));
+    let day = |text: &str| -> Result<Option<usize>, InvalidSchedule> {
+        match text.parse::<usize>() {
+            Ok(number) if number <= 7 => Ok(Some(number % 7)),
+            Ok(_) => Err(bad()),
+            Err(_) => Ok(None),
+        }
+    };
+    if field == "*" || field == "?" {
+        return Ok(field.to_owned());
+    }
+    let mut out = Vec::new();
+    for part in field.split(',') {
+        let (range, step) = match part.split_once('/') {
+            Some((range, step)) => (range, Some(step.parse::<usize>().map_err(|_| bad())?)),
+            None => (part, None),
+        };
+        // 不含数字的（MON、MON-FRI、*）原样交给 cron 库
+        let numbers = range.chars().any(|c| c.is_ascii_digit());
+        if !numbers {
+            out.push(part.to_owned());
+            continue;
+        }
+        let (from, to) = match range.split_once('-') {
+            Some((from, to)) => (from, to),
+            None if step.is_some() => (range, "6"),
+            None => (range, range),
+        };
+        let (Some(from), Some(to)) = (day(from)?, day(to)?) else {
+            return Err(bad());
+        };
+        // 0-7、5-7 这类：7 是周日，放到最后
+        let to = if to == 0 && range.ends_with('7') {
+            7
+        } else {
+            to
+        };
+        let days: Vec<usize> = if from <= to {
+            (from..=to).collect()
+        } else {
+            // 跨过周日（5-1 = 周五、六、日、一）
+            (from..7).chain(0..=to).collect()
+        };
+        let step = step.unwrap_or(1).max(1);
+        out.extend(
+            days.into_iter()
+                .step_by(step)
+                .map(|day| NAMES[day % 7].to_owned()),
+        );
+    }
+    out.dedup();
+    Ok(out.join(","))
 }
 
 #[cfg(test)]
@@ -210,6 +344,83 @@ mod tests {
             .next_after_in(&zone, at(&zone, "2026-12-07 01:00:00"))
             .unwrap();
         assert_eq!(next, at(&zone, "2026-12-07 01:30:00"));
+    }
+
+    /// 柏林：2026-03-29 02:00 拨到 03:00，2026-10-25 03:00 回到 02:00。
+    fn berlin(text: &str) -> DateTime<Utc> {
+        chrono_tz::Europe::Berlin
+            .from_local_datetime(
+                &chrono::NaiveDateTime::parse_from_str(text, "%Y-%m-%d %H:%M:%S").unwrap(),
+            )
+            .earliest()
+            .unwrap()
+            .with_timezone(&Utc)
+    }
+
+    #[test]
+    fn falling_back_runs_fixed_times_once_and_frequent_ones_on_the_clock() {
+        let zone = chrono_tz::Europe::Berlin;
+        let first = berlin("2026-10-25 02:30:00");
+        let second = first + Duration::hours(1);
+        // 固定时刻：只在第一次 2:30 执行，第二次 2:30 不再执行
+        let daily = Schedule::parse("0 30 2 * * *").unwrap();
+        assert_eq!(daily.next_after_in(&zone, first - Duration::minutes(1)), Some(first));
+        assert_eq!(daily.next_after_in(&zone, first), Some(berlin("2026-10-26 02:30:00")));
+        // 在第二个 2:30 启动（V3）：下一次不能是已经过去的时间
+        let next = daily.next_after_in(&zone, second).unwrap();
+        assert!(next > second);
+        // 每分钟一次：重复的那一小时照常执行，结果一定晚于 after
+        let minutely = Schedule::parse("0 * * * * *").unwrap();
+        assert_eq!(minutely.next_after_in(&zone, second), Some(second + Duration::minutes(1)));
+        let before_fall = berlin("2026-10-25 02:59:00");
+        assert_eq!(
+            minutely.next_after_in(&zone, before_fall),
+            Some(before_fall + Duration::minutes(1))
+        );
+    }
+
+    #[test]
+    fn springing_forward_runs_skipped_fixed_times_right_after() {
+        let zone = chrono_tz::Europe::Berlin;
+        // 2:30 不存在：调钟后（3:00）立刻补一次
+        let daily = Schedule::parse("0 30 2 * * *").unwrap();
+        let before = berlin("2026-03-29 01:00:00");
+        assert_eq!(daily.next_after_in(&zone, before), Some(berlin("2026-03-29 03:00:00")));
+        // 每 10 分钟：跳过的那段就没有
+        let frequent = Schedule::parse("0 */10 * * * *").unwrap();
+        assert_eq!(
+            frequent.next_after_in(&zone, berlin("2026-03-29 01:55:00")),
+            Some(berlin("2026-03-29 03:00:00"))
+        );
+        let every = Schedule::parse("@every 30m").unwrap();
+        assert_eq!(
+            every.next_after_in(&zone, berlin("2026-03-29 01:45:00")),
+            Some(berlin("2026-03-29 03:00:00"))
+        );
+    }
+
+    #[test]
+    fn numeric_weekdays_follow_crontab() {
+        let zone = shanghai();
+        // 2026-12-06 是周日
+        let sunday = at(&zone, "2026-12-06 08:00:00");
+        let next = |expression: &str| {
+            Schedule::parse(expression)
+                .unwrap()
+                .next_after_in(&zone, sunday)
+                .unwrap()
+        };
+        assert_eq!(next("0 9 * * 1-5"), at(&zone, "2026-12-07 09:00:00"));
+        assert_eq!(next("0 9 * * 0"), at(&zone, "2026-12-06 09:00:00"));
+        assert_eq!(next("0 9 * * 7"), at(&zone, "2026-12-06 09:00:00"));
+        assert_eq!(next("0 9 * * 6"), at(&zone, "2026-12-12 09:00:00"));
+        assert_eq!(next("0 9 * * MON"), at(&zone, "2026-12-07 09:00:00"));
+        assert_eq!(next("0 9 * * 5-1"), at(&zone, "2026-12-06 09:00:00"));
+        assert_eq!(crontab_weekdays("1-5").unwrap(), "MON,TUE,WED,THU,FRI");
+        assert_eq!(crontab_weekdays("5-7").unwrap(), "FRI,SAT,SUN");
+        assert_eq!(crontab_weekdays("*/2").unwrap(), "*/2");
+        assert_eq!(crontab_weekdays("1-5/2").unwrap(), "MON,WED,FRI");
+        assert!(crontab_weekdays("8").is_err());
     }
 
     #[test]

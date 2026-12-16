@@ -142,6 +142,7 @@ pub fn parse(text: &str) -> Result<ConditionGroup, TextError> {
         chars: text.chars().collect(),
         position: 0,
         peeked: None,
+        depth: 0,
     };
     if parser.peek()?.0 == Token::End {
         return Ok(ConditionGroup {
@@ -170,7 +171,12 @@ struct Parser {
     position: usize,
     /// 看过还没用掉的那个记号和它开始的位置。
     peeked: Option<(Token, usize)>,
+    /// 括号嵌套层数：限制住，超长的输入不会把栈用完。
+    depth: usize,
 }
+
+/// 条件里括号最多嵌套几层。
+pub const MAX_NESTING: usize = 64;
 
 fn describe(token: &Token) -> String {
     match token {
@@ -353,6 +359,11 @@ impl Parser {
         let (token, at) = self.next()?;
         match token {
             Token::Open => {
+                if self.depth >= MAX_NESTING {
+                    return Err(
+                        self.error_at(at, RunMessage::new("too_deep").with("max", MAX_NESTING))
+                    );
+                }
                 if self.peek()?.0 == Token::Close {
                     self.next()?;
                     return Ok(ConditionItem::Group(ConditionGroup {
@@ -360,7 +371,10 @@ impl Parser {
                         items: Vec::new(),
                     }));
                 }
-                let inner = self.parse_or()?;
+                self.depth += 1;
+                let inner = self.parse_or();
+                self.depth -= 1;
+                let inner = inner?;
                 let (close, close_at) = self.next()?;
                 if close != Token::Close {
                     let at = if close == Token::End { at } else { close_at };
@@ -495,5 +509,7 @@ mod tests {
         assert_eq!(at("a == && b == 1"), (1, 6, "expected_value".into()));
         assert_eq!(at("a == 1 &&"), (1, 10, "expected_condition".into()));
         assert_eq!(at("a == 1 b == 2"), (1, 8, "unexpected".into()));
+        // 太深的括号报错，不会把栈用完
+        assert_eq!(at(&"(".repeat(100_000)).2, "too_deep");
     }
 }

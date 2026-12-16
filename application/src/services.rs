@@ -143,6 +143,15 @@ impl AppServices {
         Ok(services)
     }
 
+    /// 桌面宿主用：和 [`Self::build`] 一样，另外说明有桌面（自动任务的「桌面通知」动作
+    /// 才会真的发通知；没有桌面时这一步记为跳过）。要在调度器启动之前说明。
+    pub async fn build_desktop() -> Result<Self, InstanceError> {
+        let services = Self::from_inner(Arc::new(CoreSettingsService::new()));
+        services.inner.automation.set_desktop(true);
+        services.start_background_services().await;
+        Ok(services)
+    }
+
     /// 访问服务器备份管理服务（`Arc` 共享句柄，clone 廉价）。
     pub fn backup(&self) -> &Arc<CoreBackupService> {
         &self.inner.backup

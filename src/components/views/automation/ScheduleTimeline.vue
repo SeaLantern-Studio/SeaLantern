@@ -28,7 +28,7 @@ import {
   type PlannedRun,
   type RunRecord,
 } from "./runText";
-import { missedByDay, toSegments } from "./missedTimes";
+import { missedByDay, segmentsByDay, toSegments } from "./missedTimes";
 
 const props = defineProps<{
   tasks: AutomationTask[];
@@ -132,33 +132,35 @@ const entries = computed<Entry[]>(() => {
 
   const tasksById = new Map(props.tasks.map((task) => [task.id, task]));
   for (const item of props.planned) {
-    const at = new Date(item.at);
     const task = tasksById.get(item.task_id);
-    // 取到之后时间又往前走了：已经过去的不再算计划中
-    if (!task || at.getTime() <= props.now || at < props.from || at >= props.to) continue;
-    const key = `${task.id}@${at.getTime()}`;
-    list.push({
-      key,
-      at,
-      taskId: task.id,
-      taskName: item.task_name,
-      deleted: false,
-      status: "planned",
-      detail: "",
-      run: null,
-      skip: null,
-      planned: {
-        planned: true,
-        id: key,
-        task_id: task.id,
-        task_name: item.task_name,
-        at: item.at,
-        times: [{ start: item.at, step_seconds: 0, count: 1 }],
-        actions: task.actions,
-      },
-      until: null,
-      count: 1,
-    });
+    if (!task) continue;
+    // 后端按时间段给；取到之后时间又往前走了，已经过去的不再算计划中
+    const from = new Date(Math.max(props.from.getTime(), props.now + 1));
+    for (const day of segmentsByDay(item.times, from, props.to)) {
+      const key = `${task.id}@planned@${day.first.getTime()}`;
+      list.push({
+        key,
+        at: day.first,
+        taskId: task.id,
+        taskName: item.task_name,
+        deleted: false,
+        status: "planned",
+        detail: "",
+        run: null,
+        skip: null,
+        planned: {
+          planned: true,
+          id: key,
+          task_id: task.id,
+          task_name: item.task_name,
+          at: day.first.toISOString(),
+          times: day.segments,
+          actions: task.actions,
+        },
+        until: day.count > 1 ? day.last : null,
+        count: day.count,
+      });
+    }
   }
   return list;
 });

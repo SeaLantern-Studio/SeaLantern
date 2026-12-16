@@ -241,6 +241,20 @@ pub fn parse(text: &str) -> Result<TaskDocument, FileProblem> {
 pub struct AutomationFileSettings {
     /// 手动设的日志前缀规则（正则）；为空时自动识别。
     pub log_prefix: Option<String>,
+    /// 现场识别服务端文件得出的日志格式（实例里没有识别结果时才识别），和识别依据。
+    /// 服务端文件换了（路径、大小、修改时间对不上）就重新识别。
+    pub detected_format: Option<DetectedFormat>,
+}
+
+/// 识别出的日志格式和依据。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DetectedFormat {
+    /// `bukkit`、`vanilla`、`forge`、`fabric`，或 `none`（代理端等没有内置格式）。
+    pub family: String,
+    /// 识别的服务端文件（相对实例目录）、大小、修改时间（Unix 秒）。
+    pub file: String,
+    pub size: u64,
+    pub modified: i64,
 }
 
 /// 读设置文件。
@@ -255,6 +269,12 @@ pub fn parse_settings(text: &str) -> Result<AutomationFileSettings, FileProblem>
             .log_prefix
             .map(|text| text.0)
             .filter(|text| !text.is_empty()),
+        detected_format: top.detected_format.map(|detected| DetectedFormat {
+            family: detected.family.0,
+            file: detected.file.0,
+            size: detected.size,
+            modified: detected.modified,
+        }),
     })
 }
 
@@ -460,6 +480,17 @@ struct SettingsTop {
     version: u32,
     #[serde(default)]
     log_prefix: Option<Text>,
+    #[serde(default)]
+    detected_format: Option<DetectedNode>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DetectedNode {
+    family: Text,
+    file: Text,
+    size: u64,
+    modified: i64,
 }
 
 // ---- 基本值 ----
@@ -1193,6 +1224,13 @@ pub fn write_settings(settings: &AutomationFileSettings) -> String {
     if let Some(prefix) = &settings.log_prefix {
         out.key_text(0, "log_prefix", prefix);
     }
+    if let Some(detected) = &settings.detected_format {
+        out.line(0, "detected_format:");
+        out.key_text(2, "family", &detected.family);
+        out.key_text(2, "file", &detected.file);
+        out.line(2, &format!("size: {}", detected.size));
+        out.line(2, &format!("modified: {}", detected.modified));
+    }
     out.0
 }
 
@@ -1870,6 +1908,12 @@ mod tests {
     fn settings_file_round_trips() {
         let settings = AutomationFileSettings {
             log_prefix: Some(r"^\[\d+:\d+:\d+ INFO\]: ".into()),
+            detected_format: Some(DetectedFormat {
+                family: "bukkit".into(),
+                file: "server.jar".into(),
+                size: 123,
+                modified: 1_700_000_000,
+            }),
         };
         assert_eq!(parse_settings(&write_settings(&settings)).unwrap(), settings);
         assert_eq!(parse_settings("version: 1\n").unwrap(), AutomationFileSettings::default());

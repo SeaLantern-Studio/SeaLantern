@@ -40,8 +40,8 @@ use sealantern_feature::server::automation::event::is_ready_line;
 use sealantern_feature::server::automation::task_file::renumber_ids;
 use sealantern_feature::server::automation::task_store::{self, Fingerprint, TaskFile};
 use sealantern_feature::server::automation::{
-    AutomationTaskEntry, CompiledMatcher, DraftProblem, FileProblem, ParsedLine, Schedule,
-    check_draft, condition_text, normalize_draft, store,
+    AutomationTaskEntry, CompiledMatcher, DraftProblem, FileProblem, MissedTimes, ParsedLine,
+    Schedule, check_draft, condition_text, normalize_draft, store,
 };
 use sealantern_feature::server::{
     InstanceDatabase, instance_database_exists, open_instance_database,
@@ -66,8 +66,9 @@ const FILE_CHECK_EVERY_TICKS: u32 = 2;
 /// 同一任务的失败提醒间隔。
 const FAILURE_NOTICE_INTERVAL: chrono::Duration = chrono::Duration::minutes(1);
 
-/// 日程里每个任务最多列出的计划时间点数。
-pub const PLANNED_PER_TASK: usize = 500;
+/// 日程里每个任务最多算多少个计划时间点：每分钟一次的任务够算一个月；
+/// 更频繁的（每秒）超出部分不列。按等间隔的时间段返回，所以数量多也不占地方。
+pub const PLANNED_PER_TASK: usize = 50_000;
 
 /// 正在执行的一次。
 struct Active {
@@ -109,6 +110,11 @@ struct Slot {
     deleting: bool,
     /// 文件写坏了：不再接受触发，正在执行的那次跑完后移出内存（文件改好后重新读入）。
     broken: bool,
+    /// 很长一段错过分几次处理时，已经处理过、还没记下的错过时间点（见 [`due::MAX_PER_PASS`]）。
+    pending_missed: MissedTimes,
+    /// 已经开始执行的自动触发次数（和数据库里的一样，第一次用到时读入）。总执行次数只记它，
+    /// 排队中的不计数但占名额（[`Self::quota_used`]）。
+    started: Option<u32>,
 }
 
 impl Slot {
@@ -136,6 +142,8 @@ impl Slot {
             last_failure_notice: None,
             deleting: false,
             broken: false,
+            started: None,
+            pending_missed: MissedTimes::default(),
         };
         slot.reschedule(now);
         // 时钟往回调过时记下的时间会比现在晚，这时从现在算
@@ -168,6 +176,7 @@ impl Slot {
         };
         self.checked_until = now;
         self.checked_dirty = self.is_scheduled();
+        self.pending_missed = MissedTimes::default();
     }
 
     /// 启用中的定时任务。
@@ -182,6 +191,19 @@ impl Slot {
 
     fn is_busy(&self) -> bool {
         self.active.is_some() || !self.queue.is_empty()
+    }
+
+    /// 总执行次数用掉的名额：已经开始的，加上排队中的自动触发（手动立即执行不计）。
+    /// `started_in_database` 是内存里还没有次数时用的数据库值。
+    fn quota_used(&self, started_in_database: u32) -> u32 {
+        let queued = self
+            .queue
+            .iter()
+            .filter(|run| {
+                run.trigger.kind != sealantern_contract::automation::RunTriggerKind::Manual
+            })
+            .count() as u32;
+        self.started.unwrap_or(started_in_database) + queued
     }
 
     /// 停用：正在执行的那次照常执行完，排队的移出（没开始过，不留记录）。
@@ -236,6 +258,10 @@ pub struct CoreAutomationService<H: AutomationHost = ServerHost> {
     notices: notice::Notices,
     changes: broadcast::Sender<AutomationChanged>,
     scheduler: Mutex<Option<SchedulerHandle>>,
+    /// 这次软件启动的时间：比它早开始、还标着执行中的记录是上次没跑完的。
+    process_started: DateTime<Utc>,
+    /// 宿主有桌面（能发系统通知、显示页面提示）。没有时「桌面通知」动作记为跳过。
+    desktop: std::sync::atomic::AtomicBool,
     /// 读文件到改内存、写文件到改内存都在这把锁里做：定时重读不会拿旧内容盖掉刚做的修改。
     /// 不要在拿着它的时候再调 `sync_server`、`locate`（会死锁）。
     sync_lock: Mutex<()>,
@@ -280,9 +306,21 @@ impl<H: AutomationHost> CoreAutomationService<H> {
             notices: notice::Notices::new(),
             changes: broadcast::channel(256).0,
             scheduler: Mutex::new(None),
+            process_started: Utc::now(),
+            desktop: std::sync::atomic::AtomicBool::new(false),
             sync_lock: Mutex::new(()),
             logs: std::sync::Mutex::new(HashMap::new()),
         })
+    }
+
+    /// 宿主说明自己有没有桌面（桌面端在调度器启动前调用）。
+    pub fn set_desktop(&self, desktop: bool) {
+        self.desktop
+            .store(desktop, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn has_desktop(&self) -> bool {
+        self.desktop.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     fn changed(&self, server_id: &str, task_id: &str) {
@@ -339,6 +377,16 @@ impl<H: AutomationHost> CoreAutomationService<H> {
         dir: &Path,
     ) -> Result<(), AutomationServiceError> {
         let fingerprint = task_store::fingerprint(dir).await;
+        let first_time = !self
+            .runtime
+            .lock()
+            .await
+            .fingerprints
+            .contains_key(server_id);
+        if first_time && instance_database_exists(dir) {
+            // 软件启动后才读到的服务器（后来导入、信任的）：上次没跑完的记录也标成中断
+            self.interrupt_stale_runs(server_id, dir).await;
+        }
         let files = task_store::scan(dir).await.map_err(storage_error)?;
         let now = Utc::now();
         let loaded = load_files(server_id, files, now);
@@ -376,12 +424,15 @@ impl<H: AutomationHost> CoreAutomationService<H> {
                 let key = TaskKey::new(server_id, entry.id.clone());
                 match runtime.tasks.get_mut(&key) {
                     Some(slot) => {
-                        let changed = slot.entry != entry || slot.dir != dir || slot.broken;
+                        // 和定时无关的修改（改名、改动作）不重算下次时间，免得刚好到点时漏掉一次
+                        let timing_changed = slot.entry.trigger != entry.trigger
+                            || slot.entry.enabled != entry.enabled
+                            || slot.broken;
                         slot.file = file;
-                        if changed {
-                            slot.entry = entry;
-                            slot.dir = dir.to_path_buf();
-                            slot.broken = false;
+                        slot.entry = entry;
+                        slot.dir = dir.to_path_buf();
+                        slot.broken = false;
+                        if timing_changed {
                             slot.reschedule(now);
                         }
                     }
@@ -421,6 +472,23 @@ impl<H: AutomationHost> CoreAutomationService<H> {
             self.update_deleted_marks(dir, &vanished, &appeared).await;
         }
         Ok(())
+    }
+
+    /// 比这次软件启动早开始、还标着执行中的记录（上次退出时没跑完）标成中断。
+    async fn interrupt_stale_runs(&self, server_id: &str, dir: &Path) {
+        let error = RunError {
+            step: None,
+            message: RunMessage::new("interrupted"),
+        };
+        let result = match open_instance_database(dir).await {
+            Ok(database) => {
+                store::interrupt_unfinished(&database, self.process_started, &error).await
+            }
+            Err(error) => Err(error),
+        };
+        if let Err(error) = result {
+            tracing::warn!(target: TARGET, server_id, error = %error, "failed to mark interrupted runs");
+        }
     }
 
     /// 文件没了的任务把记录标成已删除；（恢复备份等）又出现的去掉标记。
@@ -710,6 +778,19 @@ impl<H: AutomationHost> CoreAutomationService<H> {
     async fn dispatch_events(&self, mut shutdown: watch::Receiver<bool>) {
         let mut logs = self.host.subscribe_logs();
         let mut lifecycle = self.host.subscribe_lifecycle();
+        // 匹配在这里做，触发（要读写数据库、文件）交给另一个任务按顺序做：
+        // 这里不被慢的数据库拖住，日志广播就不容易积压丢行
+        let (triggers, mut pending) =
+            tokio::sync::mpsc::unbounded_channel::<(TaskKey, RunTrigger)>();
+        let worker = self.me.upgrade().map(|service| {
+            tokio::spawn(async move {
+                while let Some((key, trigger)) = pending.recv().await {
+                    if let Err(error) = service.trigger(&key, trigger, TriggerMode::Auto).await {
+                        tracing::warn!(target: TARGET, server_id = key.server_id, task_id = key.task_id, error = %error, "event trigger failed");
+                    }
+                }
+            })
+        });
         loop {
             let triggered = tokio::select! {
                 _ = shutdown.changed() => break,
@@ -721,7 +802,11 @@ impl<H: AutomationHost> CoreAutomationService<H> {
                         }
                         self.log_matches(&event).await
                     }
-                    Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Ok(_) => continue,
+                    Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                        tracing::warn!(target: TARGET, skipped, "automation missed log lines; some events may not trigger");
+                        continue;
+                    }
                     Err(broadcast::error::RecvError::Closed) => break,
                 },
                 event = lifecycle.recv() => match event {
@@ -729,15 +814,20 @@ impl<H: AutomationHost> CoreAutomationService<H> {
                         self.reset_log_format(&event.instance_id);
                         self.lifecycle_matches(&event).await
                     }
-                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                        tracing::warn!(target: TARGET, skipped, "automation missed server state changes");
+                        continue;
+                    }
                     Err(broadcast::error::RecvError::Closed) => break,
                 },
             };
-            for (key, trigger) in triggered {
-                if let Err(error) = self.trigger(&key, trigger, TriggerMode::Auto).await {
-                    tracing::warn!(target: TARGET, server_id = key.server_id, task_id = key.task_id, error = %error, "event trigger failed");
-                }
+            for item in triggered {
+                let _ = triggers.send(item);
             }
+        }
+        drop(triggers);
+        if let Some(worker) = worker {
+            let _ = worker.await;
         }
     }
 
@@ -795,21 +885,12 @@ impl<H: AutomationHost> CoreAutomationService<H> {
                 return;
             }
         };
-        let error = RunError {
-            step: None,
-            message: RunMessage::new("interrupted"),
-        };
+        // 先标中断再读入任务：读入之后就可能开始新的执行（读入时第一次见到的服务器也会标，
+        // 只标这次启动之前开始的，所以重复标不要紧）
         for (server_id, dir) in &servers {
             // 没有数据库文件说明从没记过，不为此创建文件
-            if !instance_database_exists(dir) {
-                continue;
-            }
-            let result = match open_instance_database(dir).await {
-                Ok(database) => store::interrupt_unfinished(&database, Utc::now(), &error).await,
-                Err(error) => Err(error),
-            };
-            if let Err(error) = result {
-                tracing::warn!(target: TARGET, server_id, error = %error, "failed to mark interrupted runs");
+            if instance_database_exists(dir) {
+                self.interrupt_stale_runs(server_id, dir).await;
             }
         }
         self.load_servers(&servers).await;
@@ -828,6 +909,16 @@ impl<H: AutomationHost> CoreAutomationService<H> {
                 let (Some(schedule), Some(first)) = (&slot.schedule, slot.next_due) else {
                     continue;
                 };
+                // 系统时钟往回调了：下一次比「从现在算的下一次」还晚，按现在重新算，
+                // 不用一直等到原来算好的时间
+                if let Some(expected) = schedule.next_after(now)
+                    && first > expected
+                {
+                    slot.next_due = Some(expected);
+                    slot.checked_until = now;
+                    slot.checked_dirty = true;
+                    continue;
+                }
                 if first > now {
                     continue;
                 }
@@ -837,8 +928,15 @@ impl<H: AutomationHost> CoreAutomationService<H> {
                 } else {
                     0
                 };
-                let times = due::collect(schedule, first, now, catch_up);
+                let earlier = std::mem::take(&mut slot.pending_missed);
+                let times = due::collect(schedule, first, now, catch_up, earlier);
                 slot.next_due = schedule.next_after(times.until);
+                if !times.complete {
+                    // 没处理完：错过的先存着，下一秒接着累计，全部处理完再记成一条。
+                    // 检查到的时间点也先不往前挪，中途退出时重新算
+                    slot.pending_missed = times.missed;
+                    continue;
+                }
                 slot.checked_until = times.until;
                 slot.checked_dirty = true;
                 work.push(DueWork {
@@ -875,7 +973,7 @@ impl<H: AutomationHost> CoreAutomationService<H> {
         }
         if !missed.is_empty()
             && let Err(error) = self
-                .record_missed(task_id, &task_name, &dir, keep_runs, missed)
+                .record_missed(&key.server_id, task_id, &task_name, &dir, keep_runs, missed)
                 .await
         {
             tracing::warn!(target: TARGET, task_id, error = %error, "failed to record missed runs");
@@ -894,6 +992,7 @@ impl<H: AutomationHost> CoreAutomationService<H> {
     /// 一段错过合成一条记录。错过不发提醒。
     async fn record_missed(
         &self,
+        server_id: &str,
         task_id: &str,
         task_name: &str,
         dir: &Path,
@@ -903,6 +1002,17 @@ impl<H: AutomationHost> CoreAutomationService<H> {
         let (Some(first), Some(last)) = (missed.first(), missed.last()) else {
             return Ok(());
         };
+        // 这期间任务被删了（或正在删）：不再记
+        let alive = self
+            .runtime
+            .lock()
+            .await
+            .tasks
+            .get(&TaskKey::new(server_id, task_id))
+            .is_some_and(|slot| !slot.deleting);
+        if !alive {
+            return Ok(());
+        }
         let mut run = engine::new_run(task_id, task_name, engine::schedule_trigger(), first, false);
         run.status = RunStatus::Missed;
         run.finished_at = Some(last);
@@ -1236,14 +1346,20 @@ impl<H: AutomationHost> AutomationService for CoreAutomationService<H> {
                 .get_mut(&key)
                 .ok_or(AutomationServiceError::TaskNotFound)?;
             slot.file = file;
+            let timing_changed = old.trigger != entry.trigger || old.enabled != entry.enabled;
             slot.entry = entry.clone();
             if !entry.enabled {
                 slot.drop_queue();
             }
-            slot.reschedule(now);
+            if timing_changed {
+                slot.reschedule(now);
+            }
             // 修改了总执行次数，或在编辑页重新启用，都重新计数
             let recount =
                 old.settings.max_runs != entry.settings.max_runs || (entry.enabled && !old.enabled);
+            if recount {
+                slot.started = Some(0);
+            }
             (recount, old.name != entry.name, entry)
         };
         let database = self.database(&dir).await?;
@@ -1341,6 +1457,9 @@ impl<H: AutomationHost> AutomationService for CoreAutomationService<H> {
                 if !enabled {
                     slot.drop_queue();
                 }
+                if enabled && !old.enabled {
+                    slot.started = Some(0);
+                }
                 slot.reschedule(now);
             }
             old.enabled
@@ -1367,7 +1486,11 @@ impl<H: AutomationHost> AutomationService for CoreAutomationService<H> {
             .await?;
         Ok(match outcome {
             engine::Accepted::Queued => RunNowOutcome::Queued,
-            _ => RunNowOutcome::Started,
+            engine::Accepted::Started => RunNowOutcome::Started,
+            // 手动执行不受停用、次数限制，被忽略只可能是没有动作（读文件时会检查）
+            engine::Accepted::Skipped | engine::Accepted::Ignored => {
+                return Err(AutomationServiceError::InvalidInput);
+            }
         })
     }
 
@@ -1590,17 +1713,19 @@ impl<H: AutomationHost> AutomationService for CoreAutomationService<H> {
         from: DateTime<Utc>,
         to: DateTime<Utc>,
     ) -> Result<Vec<AutomationPlannedRun>, AutomationServiceError> {
-        let dir = self.server_dir(server_id).await?;
-        let start = from.max(Utc::now());
-        if start >= to {
+        self.server_dir(server_id).await?;
+        let now = Utc::now();
+        if from.max(now) >= to {
             return Ok(Vec::new());
         }
-        let tasks: Vec<(String, String, Schedule, Option<u32>)> = {
+        let tasks: Vec<(String, String, Schedule, Option<u32>, TaskKey)> = {
             let runtime = self.runtime.lock().await;
             runtime
                 .tasks
                 .iter()
-                .filter(|(key, slot)| key.server_id == server_id && slot.entry.enabled)
+                .filter(|(key, slot)| {
+                    key.server_id == server_id && slot.entry.enabled && slot.accepts_triggers()
+                })
                 .filter_map(|(key, slot)| {
                     let schedule = slot.schedule.clone()?;
                     Some((
@@ -1608,44 +1733,56 @@ impl<H: AutomationHost> AutomationService for CoreAutomationService<H> {
                         slot.entry.name.clone(),
                         schedule,
                         slot.entry.settings.max_runs,
+                        key.clone(),
                     ))
                 })
                 .collect()
         };
-        let database = if instance_database_exists(&dir) {
-            Some(self.database(&dir).await?)
-        } else {
-            None
-        };
         let mut planned = Vec::new();
-        for (task_id, task_name, schedule, max_runs) in tasks {
-            let mut limit = PLANNED_PER_TASK;
-            if let Some(max_runs) = max_runs {
-                let used = match &database {
-                    Some(database) => {
-                        store::counters(database, &task_id)
-                            .await
-                            .map_err(storage_error)?
-                            .run_count
-                    }
-                    None => 0,
-                };
-                limit = limit.min(max_runs.saturating_sub(used) as usize);
-            }
-            let mut after = start;
-            for _ in 0..limit {
+        for (task_id, task_name, schedule, max_runs, key) in tasks {
+            // 还剩几次：总执行次数减去已经开始的和排队中的（从现在数起，不是从区间起点）
+            let mut remaining = match max_runs {
+                Some(max) => {
+                    let started = self.started_count(&key).await?;
+                    let used = self
+                        .runtime
+                        .lock()
+                        .await
+                        .tasks
+                        .get(&key)
+                        .map_or(started, |slot| slot.quota_used(started));
+                    Some(max.saturating_sub(used))
+                }
+                None => None,
+            };
+            let mut times = MissedTimes::default();
+            // 有总执行次数时要从现在一个个数过来；没有时直接从区间起点开始（含起点）
+            let mut after = if remaining.is_some() || from <= now {
+                now
+            } else {
+                from - chrono::Duration::milliseconds(1)
+            };
+            for _ in 0..PLANNED_PER_TASK {
+                if remaining == Some(0) {
+                    break;
+                }
                 let Some(at) = schedule.next_after(after).filter(|at| *at < to) else {
                     break;
                 };
-                planned.push(AutomationPlannedRun {
-                    task_id: task_id.clone(),
-                    task_name: task_name.clone(),
-                    at,
-                });
+                if let Some(left) = remaining.as_mut() {
+                    *left -= 1;
+                }
+                if at >= from {
+                    times.push(at);
+                }
                 after = at;
             }
+            let times = times.into_segments();
+            if !times.is_empty() {
+                planned.push(AutomationPlannedRun { task_id, task_name, times });
+            }
         }
-        planned.sort_by_key(|item| item.at);
+        planned.sort_by_key(|item| item.times[0].start);
         Ok(planned)
     }
 

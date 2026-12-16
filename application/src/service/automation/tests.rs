@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
+use chrono::Timelike;
 use sealantern_contract::AutomationServiceError;
 use sealantern_contract::automation::{
     AutomationAction, AutomationEventKind, AutomationNotice, AutomationRun, AutomationSettings,
@@ -255,6 +256,7 @@ impl Fixture {
             .await
             .unwrap();
         let service = CoreAutomationService::new(instance, FakeHost::new(print_ready));
+        service.set_desktop(true);
         Self { service, dir, _root: TempRoot(root) }
     }
 
@@ -1802,6 +1804,25 @@ fn notify(id: &str, title: &str, message: &str) -> AutomationAction {
     }
 }
 
+/// 没有桌面（独立服务端）时「桌面通知」记为跳过，不发提醒。
+#[tokio::test]
+async fn notify_is_skipped_without_a_desktop() {
+    let fixture = Fixture::new(false).await;
+    fixture.service.set_desktop(false);
+    let mut notices = fixture.notices();
+    let task = fixture
+        .service
+        .create(draft(vec![notify("a1", "标题", "正文")]))
+        .await
+        .unwrap();
+    fixture.service.run_now(SERVER, &task.id).await.unwrap();
+    fixture.settle(&task.id).await;
+    let run = fixture.only_run(&task.id).await;
+    assert_eq!(run.status, RunStatus::SucceededWithSkips);
+    assert_eq!(run.steps[0].message.as_ref().unwrap().code, "notify_unavailable");
+    assert!(notices.try_recv().is_err());
+}
+
 #[tokio::test]
 async fn notify_action_sends_a_message_notice() {
     let fixture = Fixture::new(false).await;
@@ -1889,19 +1910,64 @@ async fn planned_times_follow_the_real_schedule() {
         .await
         .unwrap();
 
-    let custom_times: Vec<_> = planned.iter().filter(|p| p.task_id == custom.id).collect();
-    assert_eq!(custom_times.len(), 4, "两天里每天两次");
-    assert!(custom_times.iter().all(|p| p.task_name == "自定义"));
-    let hourly_count = planned.iter().filter(|p| p.task_id == hourly.id).count();
-    assert!((47..=48).contains(&hourly_count), "{hourly_count}");
-    assert!(
+    let times = |task_id: &str| -> Vec<chrono::DateTime<chrono::Utc>> {
         planned
             .iter()
-            .all(|p| p.task_id == custom.id || p.task_id == hourly.id)
-    );
-    // 从现在算起，按时间排好
-    assert!(planned.iter().all(|p| p.at > now && p.at < to));
-    assert!(planned.windows(2).all(|pair| pair[0].at <= pair[1].at));
+            .filter(|p| p.task_id == task_id)
+            .flat_map(|p| p.times.iter())
+            .flat_map(|segment| {
+                (0..segment.count).map(move |index| {
+                    segment.start
+                        + chrono::Duration::seconds(
+                            i64::from(segment.step_seconds) * i64::from(index),
+                        )
+                })
+            })
+            .collect()
+    };
+    assert_eq!(times(&custom.id).len(), 4, "两天里每天两次");
+    assert!(planned.iter().any(|p| p.task_name == "自定义"));
+    let hourly_times = times(&hourly.id);
+    assert!((47..=48).contains(&hourly_times.len()), "{}", hourly_times.len());
+    // 每小时一次合成一段
+    let hourly_segments = &planned
+        .iter()
+        .find(|p| p.task_id == hourly.id)
+        .unwrap()
+        .times;
+    assert_eq!(hourly_segments.len(), 1);
+    assert_eq!(planned.len(), 2, "停用的不算");
+    // 从现在算起
+    assert!(hourly_times.iter().all(|at| *at > now && *at < to));
+}
+
+/// 从将来某一刻开始的区间包含起点那一刻（R3）。
+#[tokio::test]
+async fn planned_times_include_the_start_of_a_future_range() {
+    let fixture = Fixture::new(false).await;
+    let hourly = fixture
+        .service
+        .create(schedule_draft("每小时", "0 0 * * * *"))
+        .await
+        .unwrap();
+    let now = chrono::Utc::now();
+    let from = (now + chrono::Duration::days(1))
+        .with_minute(0)
+        .and_then(|at| at.with_second(0))
+        .and_then(|at| at.with_nanosecond(0))
+        .unwrap();
+    let planned = fixture
+        .service
+        .planned_between(SERVER, from, from + chrono::Duration::days(1))
+        .await
+        .unwrap();
+    let segment = planned
+        .iter()
+        .find(|p| p.task_id == hourly.id)
+        .unwrap()
+        .times[0];
+    assert_eq!(segment.start, from);
+    assert_eq!(segment.count, 24);
 }
 
 #[tokio::test]
@@ -1923,7 +1989,20 @@ async fn planned_times_stop_at_the_remaining_run_count() {
         .planned_between(SERVER, now, now + chrono::Duration::days(1))
         .await
         .unwrap();
-    assert_eq!(planned.len(), 2, "总共 3 次，已经执行过 1 次");
+    let count: u32 = planned
+        .iter()
+        .flat_map(|p| p.times.iter())
+        .map(|segment| segment.count)
+        .sum();
+    assert_eq!(count, 2, "总共 3 次，已经执行过 1 次");
+    // 明天的日程：今天会用完的那几次不算到明天（剩余次数从现在数起）
+    let tomorrow = now + chrono::Duration::days(1);
+    let planned = fixture
+        .service
+        .planned_between(SERVER, tomorrow, tomorrow + chrono::Duration::days(1))
+        .await
+        .unwrap();
+    assert!(planned.is_empty());
 }
 
 // ---------------------------------------------------------------------------
@@ -2598,4 +2677,68 @@ async fn vanished_task_files_mark_their_runs() {
         .await
         .unwrap();
     assert!(!page.runs[0].task_deleted);
+}
+
+/// 总执行次数只记开始执行的；排队的占名额，移出队列后名额空出来，实际执行次数等于设定（问题 8）。
+#[tokio::test]
+async fn queued_runs_hold_quota_until_they_start_or_leave() {
+    let fixture = Fixture::new(false).await;
+    let mut limited = draft(vec![wait("w", 3600)]);
+    limited.settings.max_runs = Some(3);
+    limited.settings.when_running = WhenRunning::Queue;
+    let task = fixture.service.create(limited).await.unwrap();
+    let task_key = key(&task.id);
+    let auto = || {
+        fixture
+            .service
+            .trigger(&task_key, schedule_trigger(), TriggerMode::Auto)
+    };
+
+    assert_eq!(auto().await.unwrap(), Accepted::Started);
+    fixture.first_step_started(&task.id).await;
+    assert_eq!(auto().await.unwrap(), Accepted::Queued);
+    // 排队的移出：名额空出来，任务还是启用的
+    fixture
+        .service
+        .dequeue(SERVER, &task.id, DequeueTarget::All)
+        .await
+        .unwrap();
+    assert_eq!(auto().await.unwrap(), Accepted::Queued);
+    let viewed = fixture
+        .service
+        .get(SERVER, &task.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(viewed.draft.enabled);
+    assert_eq!(viewed.run_count, 1, "排队的不计数");
+    // 第三个名额：接受后自动停用，排队的照样执行
+    assert_eq!(auto().await.unwrap(), Accepted::Queued);
+    let viewed = fixture
+        .service
+        .get(SERVER, &task.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!viewed.draft.enabled);
+    assert_eq!(auto().await.unwrap(), Accepted::Ignored);
+
+    for _ in 0..3 {
+        fixture.cancel_current(&task.id).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    fixture.settle(&task.id).await;
+    let page = fixture
+        .service
+        .task_runs(SERVER, &task.id, None, 10)
+        .await
+        .unwrap();
+    assert_eq!(page.runs.len(), 3, "实际执行次数等于设定");
+    let viewed = fixture
+        .service
+        .get(SERVER, &task.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(viewed.run_count, 3);
 }

@@ -82,11 +82,14 @@ pub struct ServerLifecycleEvent {
     pub kind: ServerLifecycleKind,
 }
 
-/// 是不是让服务器停止的控制台命令。
+/// 是不是让服务器停止的控制台命令：游戏服是 `stop`，代理端 BungeeCord 是 `end`、
+/// Velocity 是 `shutdown`（游戏服没有这两个命令，一起认不会误判）。
 fn is_stop_command(command: &str) -> bool {
     let command = command.trim();
     let command = command.strip_prefix('/').unwrap_or(command);
-    command.eq_ignore_ascii_case("stop")
+    ["stop", "end", "shutdown"]
+        .iter()
+        .any(|stop| command.eq_ignore_ascii_case(stop))
 }
 
 struct ServerRestartDriver<'a> {
@@ -240,7 +243,12 @@ impl CoreServerService {
                             let Some(service) = service.upgrade() else { break };
                             service.mark_stopping(&event.instance_id);
                         }
-                        Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
+                        Ok(_) => {}
+                        // 处理不过来丢了几行：可能漏掉「Stopping the server」，游戏内 /stop
+                        // 会被当成异常退出。记下来，便于排查
+                        Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                            tracing::warn!(skipped, "server exit watcher missed log lines");
+                        }
                         Err(broadcast::error::RecvError::Closed) => break,
                     },
                 }
@@ -1261,5 +1269,8 @@ mod tests {
         assert!(is_stop_command(" /STOP "));
         assert!(!is_stop_command("stopsound @a"));
         assert!(!is_stop_command("say stop"));
+        assert!(is_stop_command("end"));
+        assert!(is_stop_command("shutdown"));
+        assert!(!is_stop_command("endgame"));
     }
 }

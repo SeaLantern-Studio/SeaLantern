@@ -15,9 +15,13 @@ use sealantern_contract::automation::{
     LogPart, PatternTest,
 };
 use sealantern_core::instance::InstanceId;
-use sealantern_feature::server::automation::LogFormat;
+use sealantern_core::provisioning::server_inspection::{ServerCategory, ServerEcosystem};
+use sealantern_core::provisioning::{InspectionOptions, inspect_server_artifact};
 use sealantern_feature::server::automation::event::{is_state_event, test_pattern, test_prefix};
 use sealantern_feature::server::automation::task_store;
+use sealantern_feature::server::automation::{
+    DetectedFormat, LogFamily, LogFormat, family_for_core, family_for_ecosystems,
+};
 use tokio::sync::broadcast;
 
 use super::{AutomationHost, CoreAutomationService, TARGET, storage_error};
@@ -79,11 +83,97 @@ impl<H: AutomationHost> CoreAutomationService<H> {
             .clone()
     }
 
-    /// 按核心类型的内置格式；代理端和不认识的核心没有。
+    /// 内置格式，按顺序认：
+    /// 1. 实例里有服务端识别的结果：按体系选（有 Bukkit 的用 Bukkit 格式，混合核心也是）；
+    /// 2. 没有：现场识别服务端文件，结果连同依据存进设置文件，文件没换就不再识别；
+    /// 3. 识别不出来：按核心名对照；
+    /// 4. 都认不出：没有内置格式，启动后发 `list` 校准（[`Self::calibrate_pending`]）。
     async fn core_format(&self, server_id: &str) -> Option<Arc<LogFormat>> {
         let id = InstanceId::new(server_id).ok()?;
         let instance = self.instance.find(&id).await.ok().flatten()?;
-        LogFormat::for_core(&instance.core_type).map(Arc::new)
+        if let Some(identity) = instance
+            .server_metadata
+            .as_ref()
+            .and_then(|metadata| metadata.identity.as_ref())
+            && let Some(family) = family_for_ecosystems(&identity.category, &identity.ecosystems)
+        {
+            return family.map(|family| Arc::new(LogFormat::for_family(family)));
+        }
+        if let Some(family) = self.detected_family(&instance).await {
+            return family.map(|family| Arc::new(LogFormat::for_family(family)));
+        }
+        family_for_core(&instance.core_type).map(|family| Arc::new(LogFormat::for_family(family)))
+    }
+
+    /// 现场识别服务端文件得出的格式（第 2 层）。识别不出来、没有服务端文件时为空。
+    async fn detected_family(
+        &self,
+        instance: &sealantern_core::instance::Instance,
+    ) -> Option<Option<LogFamily>> {
+        let target = instance.launch.startup_target.as_ref()?;
+        let path = if target.is_absolute() {
+            target.clone()
+        } else {
+            instance.directory.join(target)
+        };
+        let metadata = tokio::fs::metadata(&path).await.ok()?;
+        if !metadata.is_file() {
+            return None;
+        }
+        let file = path
+            .strip_prefix(&instance.directory)
+            .unwrap_or(&path)
+            .to_string_lossy()
+            .into_owned();
+        let size = metadata.len();
+        let modified = metadata
+            .modified()
+            .ok()
+            .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |at| at.as_secs() as i64);
+        let mut settings = task_store::read_settings(&instance.directory)
+            .await
+            .ok()?
+            .ok()?;
+        if let Some(saved) = &settings.detected_format
+            && saved.file == file
+            && saved.size == size
+            && saved.modified == modified
+        {
+            return Some(family_from_name(&saved.family));
+        }
+        let inspected = tokio::task::spawn_blocking(move || {
+            inspect_server_artifact(&path, &InspectionOptions::default()).ok()
+        })
+        .await
+        .ok()
+        .flatten()?;
+        let category = match inspected.identity.category.value {
+            Some(ServerCategory::JavaGameServer) => "java_game_server",
+            Some(ServerCategory::BedrockGameServer) => "bedrock_game_server",
+            Some(ServerCategory::Proxy) => "proxy",
+            Some(ServerCategory::Limbo) => "limbo",
+            Some(ServerCategory::Unknown) | None => "unknown",
+        };
+        let ecosystems: Vec<String> = inspected
+            .identity
+            .ecosystems
+            .iter()
+            .map(|item| ecosystem_name(&item.value))
+            .collect();
+        let family = family_for_ecosystems(category, &ecosystems)?;
+        settings.detected_format = Some(DetectedFormat {
+            family: family.map_or("none", family_name).to_owned(),
+            file,
+            size,
+            modified,
+        });
+        // 存不下也不要紧，下次再识别
+        let _sync = self.sync_lock.lock().await;
+        if let Err(error) = task_store::save_settings(&instance.directory, &settings).await {
+            tracing::warn!(target: TARGET, error = %error, "failed to save the detected log format");
+        }
+        Some(family)
     }
 
     /// 设置文件（`.sealantern/automation/settings.yaml`）里手动填的前缀。没填、读不到，
@@ -301,4 +391,42 @@ fn limit_lines(lines: Vec<String>) -> Vec<String> {
         .take(PATTERN_TEST_MAX_LINES)
         .map(|line| line.chars().take(PATTERN_TEST_MAX_CHARS).collect())
         .collect()
+}
+
+fn family_name(family: LogFamily) -> &'static str {
+    match family {
+        LogFamily::Bukkit => "bukkit",
+        LogFamily::Vanilla => "vanilla",
+        LogFamily::Forge => "forge",
+        LogFamily::Fabric => "fabric",
+    }
+}
+
+/// 设置文件里存的格式名；`none` 和不认识的都是没有内置格式。
+fn family_from_name(name: &str) -> Option<LogFamily> {
+    match name {
+        "bukkit" => Some(LogFamily::Bukkit),
+        "vanilla" => Some(LogFamily::Vanilla),
+        "forge" => Some(LogFamily::Forge),
+        "fabric" => Some(LogFamily::Fabric),
+        _ => None,
+    }
+}
+
+/// 识别结果里体系的名字（和实例里存的识别结果写法一样）。
+fn ecosystem_name(ecosystem: &ServerEcosystem) -> String {
+    match ecosystem {
+        ServerEcosystem::Vanilla => "vanilla".into(),
+        ServerEcosystem::Bukkit => "bukkit".into(),
+        ServerEcosystem::Paper => "paper".into(),
+        ServerEcosystem::Fabric => "fabric".into(),
+        ServerEcosystem::LegacyFabric => "legacy_fabric".into(),
+        ServerEcosystem::Quilt => "quilt".into(),
+        ServerEcosystem::Forge => "forge".into(),
+        ServerEcosystem::NeoForge => "neoforge".into(),
+        ServerEcosystem::Sponge => "sponge".into(),
+        ServerEcosystem::Bungee => "bungee".into(),
+        ServerEcosystem::Velocity => "velocity".into(),
+        ServerEcosystem::Other(value) => value.clone(),
+    }
 }

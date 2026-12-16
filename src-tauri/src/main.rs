@@ -414,7 +414,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let app_handle = app.handle().clone();
 
     let services = tauri::async_runtime::block_on(async {
-        let services = AppServices::build().await.map_err(|error| {
+        let services = AppServices::build_desktop().await.map_err(|error| {
             std::io::Error::other(format!("failed to assemble application services: {error}"))
         })?;
         if let Err(error) = services.initialize_network_settings().await {

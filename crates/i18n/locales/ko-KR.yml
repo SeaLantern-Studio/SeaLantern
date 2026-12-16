@@ -42,6 +42,7 @@ _version: 1
 "automation.msg_loop_exit_unmet": "%{rounds}회를 모두 반복했지만 종료 조건 미충족"
 "automation.msg_loop_finished": "%{rounds}회 모두 실행"
 "automation.msg_loop_times_invalid": "총 횟수 '%{value}'은(는) 1~%{max} 사이의 정수가 아닙니다"
+"automation.msg_notify_unavailable": "알림을 표시할 데스크톱이 없어 이 단계를 건너뛰었습니다"
 "automation.msg_number_overflow": "%{expression}: 결과가 범위를 벗어났습니다"
 "automation.msg_pattern_invalid": "매칭 규칙이 올바르지 않습니다"
 "automation.msg_ready_in": "시작 완료, %{seconds}초 소요"

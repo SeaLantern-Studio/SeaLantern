@@ -14,9 +14,10 @@ use sealantern_feature::server::automation::{MissedTimes, Schedule};
 /// 晚了多久算错过。
 pub(super) const MISSED_AFTER: chrono::Duration = chrono::Duration::minutes(1);
 
-/// 一次最多处理多少个时间点。每秒触发的任务停了很久时分几次处理，避免一次算太久；
-/// 没处理完的下一秒接着处理。
-pub(super) const MAX_PER_PASS: usize = 100_000;
+/// 一次最多处理多少个时间点。每秒触发的任务停了很久时分几次处理，避免一次算太久
+/// （是在调度的锁里算的）；没处理完的下一秒接着处理。错过的时间点会跨几次累计起来，
+/// 全部处理完才合成一条记录（一段错过一条记录）。
+pub(super) const MAX_PER_PASS: usize = 10_000;
 
 /// 一次处理的结果，时间点都从早到晚。
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -29,17 +30,21 @@ pub(super) struct DueTimes {
     pub on_time: Vec<DateTime<Utc>>,
     /// 处理到了哪个时间点，下次从它之后接着算。
     pub until: DateTime<Utc>,
+    /// 处理到了 `now`。没处理完时只有 `missed`（累计着，下次接着加），补跑和照常触发都在最后一次。
+    pub complete: bool,
 }
 
 /// 从 `first`（第一个没处理的时间点）起，处理到 `now` 为止到期的时间点。
 /// `catch_up` 为补跑最近几次，不补跑时为 0。
+/// `earlier` 是之前几次没处理完时累计的错过时间点，接着往后加。
 pub(super) fn collect(
     schedule: &Schedule,
     first: DateTime<Utc>,
     now: DateTime<Utc>,
     catch_up: u32,
+    earlier: MissedTimes,
 ) -> DueTimes {
-    collect_with(|after| schedule.next_after(after), first, now, catch_up, MAX_PER_PASS)
+    collect_with(|after| schedule.next_after(after), first, now, catch_up, MAX_PER_PASS, earlier)
 }
 
 fn collect_with(
@@ -48,9 +53,15 @@ fn collect_with(
     now: DateTime<Utc>,
     catch_up: u32,
     max: usize,
+    earlier: MissedTimes,
 ) -> DueTimes {
     let keep = catch_up as usize;
-    let mut result = DueTimes { until: now, ..DueTimes::default() };
+    let mut result = DueTimes {
+        until: now,
+        missed: earlier,
+        complete: true,
+        ..DueTimes::default()
+    };
     // 错过的里面最近的几个，先留着当补跑
     let mut recent: VecDeque<DateTime<Utc>> = VecDeque::with_capacity(keep + 1);
     let mut cursor = Some(first);
@@ -74,6 +85,7 @@ fn collect_with(
                 result.missed.push(at);
             }
             result.until = at;
+            result.complete = false;
             return result;
         }
     }
@@ -100,7 +112,7 @@ mod tests {
     #[test]
     fn a_slightly_late_point_runs_normally() {
         let now = at(10) + Duration::seconds(5);
-        let due = collect_with(every_minute, at(10), now, 0, MAX_PER_PASS);
+        let due = collect_with(every_minute, at(10), now, 0, MAX_PER_PASS, MissedTimes::default());
         assert_eq!(due.on_time, vec![at(10)]);
         assert!(due.missed.is_empty() && due.catch_up.is_empty());
         assert_eq!(due.until, now);
@@ -110,7 +122,7 @@ mod tests {
     fn points_late_by_a_minute_or_more_are_missed() {
         // 停了 3 分钟：10、11 晚了一分钟以上，12 晚不到一分钟
         let now = at(12) + Duration::seconds(30);
-        let due = collect_with(every_minute, at(10), now, 0, MAX_PER_PASS);
+        let due = collect_with(every_minute, at(10), now, 0, MAX_PER_PASS, MissedTimes::default());
         assert_eq!(due.missed.count(), 2);
         assert_eq!((due.missed.first(), due.missed.last()), (Some(at(10)), Some(at(11))));
         assert_eq!(due.on_time, vec![at(12)]);
@@ -121,7 +133,7 @@ mod tests {
         // 关了一周：晚了一分钟以上的有 10,080 个，最近 2 个补跑，其余记错过；
         // 刚好到点的那个照常触发
         let now = at(10_080);
-        let due = collect_with(every_minute, at(0), now, 2, MAX_PER_PASS);
+        let due = collect_with(every_minute, at(0), now, 2, 100_000, MissedTimes::default());
         assert_eq!(due.catch_up, vec![at(10_078), at(10_079)]);
         assert_eq!(due.missed.count(), 10_078);
         assert_eq!(due.missed.last(), Some(at(10_077)));
@@ -132,7 +144,7 @@ mod tests {
     #[test]
     fn catch_up_larger_than_missed_takes_them_all() {
         let now = at(3);
-        let due = collect_with(every_minute, at(0), now, 5, MAX_PER_PASS);
+        let due = collect_with(every_minute, at(0), now, 5, MAX_PER_PASS, MissedTimes::default());
         assert_eq!(due.catch_up, vec![at(0), at(1), at(2)]);
         assert!(due.missed.is_empty());
     }
@@ -140,13 +152,17 @@ mod tests {
     #[test]
     fn long_gaps_are_handled_in_passes_and_only_the_last_pass_catches_up() {
         let now = at(100);
-        let first = collect_with(every_minute, at(0), now, 2, 60);
+        let first = collect_with(every_minute, at(0), now, 2, 60, MissedTimes::default());
         assert_eq!(first.missed.count(), 60);
         assert!(first.catch_up.is_empty() && first.on_time.is_empty());
         assert_eq!(first.until, at(59));
+        assert!(!first.complete);
 
-        let second = collect_with(every_minute, at(60), now, 2, 60);
-        assert_eq!(second.missed.count(), 38);
+        // 第二次接着累计：一段错过合成一条
+        let second = collect_with(every_minute, at(60), now, 2, 60, first.missed);
+        assert!(second.complete);
+        assert_eq!(second.missed.count(), 98);
+        assert_eq!(second.missed.into_segments().len(), 1);
         assert_eq!(second.catch_up, vec![at(98), at(99)]);
         assert_eq!(second.on_time, vec![at(100)]);
         assert_eq!(second.until, now);
@@ -154,7 +170,14 @@ mod tests {
 
     #[test]
     fn nothing_due_yet() {
-        let due = collect_with(every_minute, at(5), at(4), 2, MAX_PER_PASS);
-        assert_eq!(due, DueTimes { until: at(4), ..DueTimes::default() });
+        let due = collect_with(every_minute, at(5), at(4), 2, MAX_PER_PASS, MissedTimes::default());
+        assert_eq!(
+            due,
+            DueTimes {
+                until: at(4),
+                complete: true,
+                ..DueTimes::default()
+            }
+        );
     }
 }
