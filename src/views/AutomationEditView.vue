@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref, toRaw, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, provide, reactive, ref, toRaw, watch } from "vue";
 import { onBeforeRouteLeave, useRoute, useRouter } from "vue-router";
 import { useToast } from "cmzya-modern-ui";
 import {
@@ -12,6 +12,7 @@ import {
 } from "lucide-vue-next";
 import { i18n } from "@language";
 import { useServerStore } from "@stores/serverStore";
+import { TASK_SERVER } from "@components/views/automation/taskServer";
 import {
   automationApi,
   defaultAutomationSettings,
@@ -23,6 +24,7 @@ import {
   type DraftIssue,
   type EventMatcher,
   type IssueField,
+  isFileChangedError,
 } from "@api/automation";
 import {
   buildExpression,
@@ -90,6 +92,8 @@ function emptyForm(): FormState {
 
 const form = reactive<FormState>(emptyForm());
 const snapshot = ref("");
+/** 打开编辑时任务文件的版本号，保存时带回去（见 `AutomationTask.revision`）。 */
+const loadedRevision = ref<string | null>(null);
 const loading = ref(false);
 const saving = ref(false);
 /** 表单滚动后在工具栏下面显示分隔线。 */
@@ -105,6 +109,7 @@ const serverId = ref(
       ? route.query.server
       : serverStore.currentServerId || "",
 );
+provide(TASK_SERVER, serverId);
 
 function takeSnapshot() {
   snapshot.value = JSON.stringify(form);
@@ -241,6 +246,7 @@ onMounted(async () => {
       return;
     }
     fill(formFromTask(task));
+    loadedRevision.value = task.revision;
     takeSnapshot();
   } finally {
     loading.value = false;
@@ -456,7 +462,7 @@ async function save() {
   try {
     const task = isNew.value
       ? await automationApi.create(draft)
-      : await automationApi.update(serverId.value, taskId.value!, draft);
+      : await automationApi.update(serverId.value, taskId.value!, draft, loadedRevision.value);
     // 正在执行的那一次按旧配置跑完；同时停用的话排队的移出。保存时说清楚
     const key = !task.running
       ? "automation.save_success"
@@ -467,7 +473,12 @@ async function save() {
     saved.value = true;
     router.push({ name: "automation", query: { highlight: task.id } });
   } catch (error) {
-    toast.error(`${i18n.t("automation.save_failed")}：${String(error)}`);
+    if (isFileChangedError(error)) {
+      // 软件外面改过任务文件：不覆盖，回列表重新打开
+      toast.error(i18n.t("automation.save_file_changed"));
+    } else {
+      toast.error(`${i18n.t("automation.save_failed")}：${String(error)}`);
+    }
   } finally {
     saving.value = false;
   }

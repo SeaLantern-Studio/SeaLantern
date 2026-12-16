@@ -106,8 +106,12 @@ const axumRouteMap: Record<string, AxumRoute> = {
   create_automation_task: { method: "POST", path: () => "/automation-tasks", body: (a) => a.draft },
   update_automation_task: {
     method: "PUT",
-    path: (a) => automationTaskPath(a),
+    path: (a) => `${automationTaskPath(a)}?${query(a, ["revision"])}`,
     body: (a) => a.draft,
+  },
+  list_automation_file_problems: {
+    method: "GET",
+    path: (a) => `/instances/${encodeURIComponent(String(a.server_id))}/automation-file-problems`,
   },
   delete_automation_task: {
     method: "DELETE",

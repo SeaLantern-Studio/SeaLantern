@@ -1,0 +1,39 @@
+<script setup lang="ts">
+import { computed } from "vue";
+import { FileWarning } from "lucide-vue-next";
+import { i18n } from "@language";
+import type { AutomationFileProblem } from "@api/automation";
+
+/** 读不出来、不会运行的任务文件：文件名、哪里不对。没有操作，改好文件后自动恢复。 */
+const props = defineProps<{ problem: AutomationFileProblem }>();
+
+const reason = computed(() => {
+  const { code, params } = props.problem.message;
+  // 文件格式的问题是 file_ 开头的代码；内容检查的问题和编辑页共用一套说明
+  const key = code.startsWith("file_")
+    ? `automation.file_problem_${code}`
+    : `automation.error_${code}`;
+  return i18n.t(key, params);
+});
+
+const place = computed(() => {
+  const { line, column, step } = props.problem;
+  if (line !== null && column !== null)
+    return i18n.t("automation.file_problem_at", { line, column });
+  if (step !== null) return i18n.t("automation.file_problem_step", { n: step });
+  return "";
+});
+</script>
+
+<template>
+  <li class="auto-card is-broken">
+    <span class="auto-task-icon auto-broken-icon"><FileWarning :size="18" /></span>
+    <div class="auto-card-main">
+      <span class="auto-card-name">{{ problem.task_name ?? problem.file }}</span>
+      <span class="auto-card-trigger">
+        {{ i18n.t("automation.file_problem_title", { file: problem.file }) }}
+      </span>
+      <span class="auto-broken-reason">{{ place }}{{ reason }}</span>
+    </div>
+  </li>
+</template>

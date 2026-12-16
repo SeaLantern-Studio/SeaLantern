@@ -1,9 +1,10 @@
 //! 服务器自动任务服务。
 //!
-//! 任务定义存在各实例的 `sl.json`，执行记录、未执行记录和计数存在实例数据库里
-//! （`sealantern_feature::server::automation`）。本模块负责：
+//! 任务定义一个任务一个 YAML 文件，在各实例的 `.sealantern/automation/tasks/` 下；执行记录、
+//! 未执行记录和计数存在实例数据库里（`sealantern_feature::server::automation`）。本模块负责：
 //!
-//! - 把所有受信任实例的任务读进内存，并在增删改时写回 `sl.json`；
+//! - 把所有受信任实例的任务读进内存，并在增删改时写回任务文件；软件外面改了文件
+//!   （每两秒看一次）也会读进来，写坏的文件不运行、报告出来，改好后自动恢复；
 //! - 后台调度：每秒检查到期的定时任务，按控制台日志和进程状态触发事件任务；
 //! - 触发规则：次数保护、正在执行时跳过或排队、排队上限、总执行次数；
 //! - 执行动作、记录每一步、发提醒。
@@ -18,27 +19,29 @@ mod notice;
 #[cfg(test)]
 mod tests;
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, FixedOffset, Local, Utc};
 use sealantern_contract::AutomationServiceError;
 use sealantern_contract::automation::{
-    AutomationAction, AutomationChanged, AutomationLogFormat, AutomationNotice,
-    AutomationPlannedRun, AutomationRun, AutomationRunPage, AutomationTask, AutomationTaskDraft,
-    AutomationTrigger, ConditionGroup, ConditionTextError, ConditionTextParse, DraftInspection,
-    LogPart, PatternTest, RunError, RunMessage, RunNowOutcome, RunStatus, RunTrigger, RunningState,
-    SkippedTrigger, SkippedTriggerPage,
+    AutomationAction, AutomationChanged, AutomationFileProblem, AutomationLogFormat,
+    AutomationNotice, AutomationPlannedRun, AutomationRun, AutomationRunPage, AutomationTask,
+    AutomationTaskDraft, AutomationTrigger, ConditionGroup, ConditionTextError, ConditionTextParse,
+    DraftInspection, LogPart, PatternTest, RunError, RunMessage, RunNowOutcome, RunStatus,
+    RunTrigger, RunningState, SkippedTrigger, SkippedTriggerPage,
 };
 use sealantern_core::instance::InstanceId;
-use sealantern_feature::config::instance::{AutomationTaskEntry, DocumentStore};
+use sealantern_feature::config::instance::DocumentStore;
 use sealantern_feature::server::automation::event::is_ready_line;
+use sealantern_feature::server::automation::task_file::renumber_ids;
+use sealantern_feature::server::automation::task_store::{self, Fingerprint, TaskFile};
 use sealantern_feature::server::automation::{
-    CompiledMatcher, DraftProblem, ParsedLine, Schedule, check_draft, condition_text,
-    normalize_draft, store,
+    AutomationTaskEntry, CompiledMatcher, DraftProblem, FileProblem, ParsedLine, Schedule,
+    check_draft, condition_text, normalize_draft, store,
 };
 use sealantern_feature::server::{
     InstanceDatabase, instance_database_exists, open_instance_database,
@@ -56,8 +59,10 @@ const TARGET: &str = "sealantern.application.automation";
 
 /// 调度检查间隔。
 const TICK: Duration = Duration::from_secs(1);
-/// 每隔多少次检查重新读一遍 `sl.json`（发现新导入的服务器、外部修改）。
+/// 每隔多少次检查重新读一遍所有服务器（发现新导入的、不再受信任的服务器）。
 const RELOAD_EVERY_TICKS: u32 = 30;
+/// 每隔多少次检查看一眼任务文件有没有被软件外面改过（比修改时间和大小，变了才读内容）。
+const FILE_CHECK_EVERY_TICKS: u32 = 2;
 /// 同一任务的失败提醒间隔。
 const FAILURE_NOTICE_INTERVAL: chrono::Duration = chrono::Duration::minutes(1);
 
@@ -71,9 +76,19 @@ struct Active {
     cancel: watch::Sender<bool>,
 }
 
+/// 任务对应的文件。
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SlotFile {
+    path: PathBuf,
+    /// 文件内容的版本号（见 [`AutomationTask::revision`]）。
+    revision: String,
+    created: DateTime<FixedOffset>,
+}
+
 /// 内存里的一个任务：定义加上运行状态。
 struct Slot {
     dir: PathBuf,
+    file: SlotFile,
     entry: AutomationTaskEntry,
     schedule: Option<Schedule>,
     /// 事件任务编译好的匹配条件。
@@ -90,8 +105,10 @@ struct Slot {
     /// 过去 60 秒内被接受的自动触发，次数保护用。
     recent: VecDeque<DateTime<Utc>>,
     last_failure_notice: Option<DateTime<Utc>>,
-    /// 正在删除（写 `sl.json` 期间）：不再接受触发。
+    /// 正在删除（删文件期间）：不再接受触发。
     deleting: bool,
+    /// 文件写坏了：不再接受触发，正在执行的那次跑完后移出内存（文件改好后重新读入）。
+    broken: bool,
 }
 
 impl Slot {
@@ -99,12 +116,14 @@ impl Slot {
     /// 从它之后算错过；没记过（新任务）就从现在算。
     fn new(
         dir: PathBuf,
+        file: SlotFile,
         entry: AutomationTaskEntry,
         now: DateTime<Utc>,
         checked_until: Option<DateTime<Utc>>,
     ) -> Self {
         let mut slot = Self {
             dir,
+            file,
             entry,
             schedule: None,
             matcher: None,
@@ -116,6 +135,7 @@ impl Slot {
             recent: VecDeque::new(),
             last_failure_notice: None,
             deleting: false,
+            broken: false,
         };
         slot.reschedule(now);
         // 时钟往回调过时记下的时间会比现在晚，这时从现在算
@@ -155,6 +175,11 @@ impl Slot {
         self.entry.enabled && self.schedule.is_some()
     }
 
+    /// 正在删除、文件写坏了的不再接受触发。
+    fn accepts_triggers(&self) -> bool {
+        !self.deleting && !self.broken
+    }
+
     fn is_busy(&self) -> bool {
         self.active.is_some() || !self.queue.is_empty()
     }
@@ -185,6 +210,14 @@ impl TaskKey {
 #[derive(Default)]
 struct Runtime {
     tasks: HashMap<TaskKey, Slot>,
+    /// 每台服务器读不出来的文件。
+    problems: HashMap<String, Vec<AutomationFileProblem>>,
+    /// 上次读到的各服务器任务文件夹指纹，没变就不重新读。
+    fingerprints: HashMap<String, Fingerprint>,
+    /// 受信任的服务器（上次全部重读时的），每两秒看它们的文件有没有变。
+    servers: Vec<(String, PathBuf)>,
+    /// 已经记过日志的坏文件（服务器、文件、版本号），同一个问题只记一次。
+    logged_problems: HashSet<(String, String, String)>,
 }
 
 struct SchedulerHandle {
@@ -203,6 +236,9 @@ pub struct CoreAutomationService<H: AutomationHost = ServerHost> {
     notices: notice::Notices,
     changes: broadcast::Sender<AutomationChanged>,
     scheduler: Mutex<Option<SchedulerHandle>>,
+    /// 读文件到改内存、写文件到改内存都在这把锁里做：定时重读不会拿旧内容盖掉刚做的修改。
+    /// 不要在拿着它的时候再调 `sync_server`、`locate`（会死锁）。
+    sync_lock: Mutex<()>,
     /// 每台服务器这次运行的日志格式。
     logs: std::sync::Mutex<HashMap<String, log_format::ServerLog>>,
 }
@@ -244,6 +280,7 @@ impl<H: AutomationHost> CoreAutomationService<H> {
             notices: notice::Notices::new(),
             changes: broadcast::channel(256).0,
             scheduler: Mutex::new(None),
+            sync_lock: Mutex::new(()),
             logs: std::sync::Mutex::new(HashMap::new()),
         })
     }
@@ -289,39 +326,138 @@ impl<H: AutomationHost> CoreAutomationService<H> {
             .ok_or(AutomationServiceError::ServerNotFound)
     }
 
-    /// 把一个服务器的任务定义同步进内存，保留运行状态。
+    /// 把一个服务器的任务文件同步进内存，保留运行状态。
     async fn sync_server(&self, server_id: &str, dir: &Path) -> Result<(), AutomationServiceError> {
-        let document = DocumentStore::load(DocumentStore::path_for(dir))
-            .await
-            .map_err(storage_error)?;
-        let entries = document.get().automation.clone();
-        let checked = self.saved_checkpoints(server_id, dir, &entries).await;
+        let _sync = self.sync_lock.lock().await;
+        self.sync_server_locked(server_id, dir).await
+    }
+
+    /// [`Self::sync_server`]，调用方已经拿着 `sync_lock`。
+    async fn sync_server_locked(
+        &self,
+        server_id: &str,
+        dir: &Path,
+    ) -> Result<(), AutomationServiceError> {
+        let fingerprint = task_store::fingerprint(dir).await;
+        let files = task_store::scan(dir).await.map_err(storage_error)?;
         let now = Utc::now();
-        let mut runtime = self.runtime.lock().await;
-        // 定义里已经没有的任务（外部删除）：没在执行就移出内存
-        runtime.tasks.retain(|key, slot| {
-            key.server_id != server_id
-                || slot.is_busy()
-                || entries.iter().any(|entry| entry.id == key.task_id)
-        });
-        for entry in entries {
-            let key = TaskKey::new(server_id, entry.id.clone());
-            match runtime.tasks.get_mut(&key) {
-                Some(slot) if slot.entry != entry || slot.dir != dir => {
-                    slot.entry = entry;
-                    slot.dir = dir.to_path_buf();
-                    slot.reschedule(now);
+        let loaded = load_files(server_id, files, now);
+        let entries: Vec<AutomationTaskEntry> =
+            loaded.good.iter().map(|(entry, _)| entry.clone()).collect();
+        let checked = self.saved_checkpoints(server_id, dir, &entries).await;
+        let mut vanished = Vec::new();
+        let mut appeared = Vec::new();
+        {
+            let mut runtime = self.runtime.lock().await;
+            let runtime = &mut *runtime;
+            let good: HashSet<String> = entries.iter().map(|entry| entry.id.clone()).collect();
+            runtime.tasks.retain(|key, slot| {
+                if key.server_id != server_id || good.contains(&key.task_id) {
+                    return true;
                 }
-                Some(_) => {}
-                None => {
-                    let checked_until = checked.get(&key.task_id).copied();
-                    runtime
-                        .tasks
-                        .insert(key, Slot::new(dir.to_path_buf(), entry, now, checked_until));
+                if loaded.known_ids.contains(&key.task_id) {
+                    // 文件写坏了：和停用一样，正在执行的那次跑完，排队的移出；不再触发
+                    if slot.is_busy() {
+                        slot.broken = true;
+                        slot.drop_queue();
+                        slot.next_due = None;
+                        return true;
+                    }
+                    return false;
+                }
+                // 文件没了（手删、恢复了旧备份）：没在执行就移出内存，记录标成已删除
+                if slot.is_busy() {
+                    return true;
+                }
+                vanished.push(key.task_id.clone());
+                false
+            });
+            for (entry, file) in loaded.good {
+                let key = TaskKey::new(server_id, entry.id.clone());
+                match runtime.tasks.get_mut(&key) {
+                    Some(slot) => {
+                        let changed = slot.entry != entry || slot.dir != dir || slot.broken;
+                        slot.file = file;
+                        if changed {
+                            slot.entry = entry;
+                            slot.dir = dir.to_path_buf();
+                            slot.broken = false;
+                            slot.reschedule(now);
+                        }
+                    }
+                    None => {
+                        let checked_until = checked.get(&key.task_id).copied();
+                        appeared.push(key.task_id.clone());
+                        runtime.tasks.insert(
+                            key,
+                            Slot::new(dir.to_path_buf(), file, entry, now, checked_until),
+                        );
+                    }
+                }
+            }
+            for problem in &loaded.problems {
+                let mark = (server_id.to_owned(), problem.file.clone(), format!("{problem:?}"));
+                if runtime.logged_problems.insert(mark) {
+                    tracing::warn!(
+                        target: TARGET,
+                        server_id,
+                        file = problem.file,
+                        line = problem.line,
+                        column = problem.column,
+                        code = problem.message.code,
+                        params = ?problem.message.params,
+                        "automation task file has problems; the task will not run until it is fixed"
+                    );
+                }
+            }
+            runtime
+                .problems
+                .insert(server_id.to_owned(), loaded.problems);
+            runtime
+                .fingerprints
+                .insert(server_id.to_owned(), fingerprint);
+        }
+        if (!vanished.is_empty() || !appeared.is_empty()) && instance_database_exists(dir) {
+            self.update_deleted_marks(dir, &vanished, &appeared).await;
+        }
+        Ok(())
+    }
+
+    /// 文件没了的任务把记录标成已删除；（恢复备份等）又出现的去掉标记。
+    async fn update_deleted_marks(&self, dir: &Path, vanished: &[String], appeared: &[String]) {
+        let database = match self.database(dir).await {
+            Ok(database) => database,
+            Err(_) => return,
+        };
+        for task_id in vanished {
+            if let Err(error) = store::mark_task_deleted(&database, task_id).await {
+                tracing::warn!(target: TARGET, task_id, error = %error, "failed to mark runs of a vanished task");
+            }
+        }
+        for task_id in appeared {
+            if let Err(error) = store::unmark_task_deleted(&database, task_id).await {
+                tracing::warn!(target: TARGET, task_id, error = %error, "failed to unmark runs of a task that came back");
+            }
+        }
+    }
+
+    /// 每两秒：任务文件夹的修改时间和大小变了的服务器，重新读文件（软件外面改了也生效）。
+    async fn check_files(&self) {
+        let servers = self.runtime.lock().await.servers.clone();
+        for (server_id, dir) in servers {
+            let fingerprint = task_store::fingerprint(&dir).await;
+            let same = self.runtime.lock().await.fingerprints.get(&server_id) == Some(&fingerprint);
+            if same {
+                continue;
+            }
+            match self.sync_server(&server_id, &dir).await {
+                // 任务 id 为空：这台服务器的列表整个刷新
+                Ok(()) => self.changed(&server_id, ""),
+                Err(error) => {
+                    tracing::warn!(target: TARGET, server_id, error = %error, "failed to reload changed task files");
                 }
             }
         }
-        Ok(())
     }
 
     /// 还没读进内存的定时任务上次检查到的时间点。
@@ -388,6 +524,13 @@ impl<H: AutomationHost> CoreAutomationService<H> {
         runtime.tasks.retain(|key, slot| {
             slot.is_busy() || servers.iter().any(|(id, _)| id == &key.server_id)
         });
+        runtime
+            .problems
+            .retain(|server_id, _| servers.iter().any(|(id, _)| id == server_id));
+        runtime
+            .fingerprints
+            .retain(|server_id, _| servers.iter().any(|(id, _)| id == server_id));
+        runtime.servers = servers.to_vec();
     }
 
     /// 找到任务所在的目录；内存里没有时先重新读一遍。
@@ -414,7 +557,7 @@ impl<H: AutomationHost> CoreAutomationService<H> {
     /// 组装给前端的任务状态。
     async fn task_view(&self, key: &TaskKey) -> Result<AutomationTask, AutomationServiceError> {
         let task_id = key.task_id.as_str();
-        let (server_id, dir, entry, next_due, running) = {
+        let (server_id, dir, entry, next_due, running, revision) = {
             let runtime = self.runtime.lock().await;
             let slot = runtime
                 .tasks
@@ -430,6 +573,7 @@ impl<H: AutomationHost> CoreAutomationService<H> {
                 slot.entry.clone(),
                 slot.next_due,
                 running,
+                slot.file.revision.clone(),
             )
         };
         let database = self.database(&dir).await?;
@@ -456,31 +600,48 @@ impl<H: AutomationHost> CoreAutomationService<H> {
             run_count: counters.run_count,
             running,
             once_passed,
+            revision,
         })
     }
 
-    /// 在 `sl.json` 里改一个任务条目；`change` 返回 `false` 表示没找到。
-    async fn write_entry(
+    /// 改一个任务的文件：从磁盘读现在的内容，改完写回（任务名变了文件跟着改名）。
+    /// 调用方拿着 `sync_lock`。`expected` 是打开编辑时的版本号，文件在那之后被外面改过、
+    /// 改坏或删掉时返回 `FileChanged`，不覆盖。返回改之前的定义、改之后的定义和新的文件信息；
+    /// 内存里的定义由调用方更新。
+    async fn rewrite_task(
         &self,
-        dir: &Path,
-        change: impl FnOnce(&mut Vec<AutomationTaskEntry>) -> bool + Send,
-    ) -> Result<(), AutomationServiceError> {
-        let mut document = DocumentStore::load(DocumentStore::path_for(dir))
+        key: &TaskKey,
+        expected: Option<&str>,
+        change: impl FnOnce(&mut AutomationTaskEntry),
+    ) -> Result<(AutomationTaskEntry, AutomationTaskEntry, SlotFile), AutomationServiceError> {
+        let (dir, path) = {
+            let runtime = self.runtime.lock().await;
+            let slot = runtime
+                .tasks
+                .get(key)
+                .ok_or(AutomationServiceError::TaskNotFound)?;
+            (slot.dir.clone(), slot.file.path.clone())
+        };
+        let on_disk = task_store::read_file(path.clone())
             .await
-            .map_err(storage_error)?;
-        let mut found = false;
-        document
-            .update(|document| {
-                found = change(&mut document.automation);
-                Ok(found)
-            })
-            .await
-            .map_err(storage_error)?;
-        if found {
-            Ok(())
-        } else {
-            Err(AutomationServiceError::TaskNotFound)
+            .map_err(|_| AutomationServiceError::FileChanged)?;
+        if expected.is_some_and(|revision| revision != on_disk.revision) {
+            return Err(AutomationServiceError::FileChanged);
         }
+        let created = on_disk.created();
+        let document = on_disk
+            .parsed
+            .map_err(|_| AutomationServiceError::FileChanged)?;
+        if document.entry.id != key.task_id {
+            return Err(AutomationServiceError::FileChanged);
+        }
+        let old = document.entry;
+        let mut entry = old.clone();
+        change(&mut entry);
+        let (path, revision) = task_store::save(&dir, Some(&path), &entry, created)
+            .await
+            .map_err(storage_error)?;
+        Ok((old, entry, SlotFile { path, revision, created }))
     }
 
     // ------------------------------------------------------------------ 调度器
@@ -519,10 +680,12 @@ impl<H: AutomationHost> CoreAutomationService<H> {
                     _ = tokio::time::sleep(TICK) => {}
                 }
                 ticks = ticks.wrapping_add(1);
-                if ticks.is_multiple_of(RELOAD_EVERY_TICKS)
-                    && let Err(error) = service.reload_all().await
-                {
-                    tracing::warn!(target: TARGET, error = %error, "failed to reload automation tasks");
+                if ticks.is_multiple_of(RELOAD_EVERY_TICKS) {
+                    if let Err(error) = service.reload_all().await {
+                        tracing::warn!(target: TARGET, error = %error, "failed to reload automation tasks");
+                    }
+                } else if ticks.is_multiple_of(FILE_CHECK_EVERY_TICKS) {
+                    service.check_files().await;
                 }
                 service.fire_due(Utc::now()).await;
                 service.calibrate_pending().await;
@@ -588,7 +751,7 @@ impl<H: AutomationHost> CoreAutomationService<H> {
             .tasks
             .iter()
             .filter(|(key, slot)| {
-                key.server_id == event.instance_id && slot.entry.enabled && !slot.deleting
+                key.server_id == event.instance_id && slot.entry.enabled && slot.accepts_triggers()
             })
             .filter_map(|(key, slot)| {
                 let matcher = slot
@@ -611,7 +774,7 @@ impl<H: AutomationHost> CoreAutomationService<H> {
             .tasks
             .iter()
             .filter(|(key, slot)| {
-                key.server_id == event.instance_id && slot.entry.enabled && !slot.deleting
+                key.server_id == event.instance_id && slot.entry.enabled && slot.accepts_triggers()
             })
             .filter_map(|(key, slot)| {
                 let variables = slot.matcher.as_ref()?.match_state(kind, &variables)?;
@@ -659,7 +822,7 @@ impl<H: AutomationHost> CoreAutomationService<H> {
         {
             let mut runtime = self.runtime.lock().await;
             for (key, slot) in runtime.tasks.iter_mut() {
-                if !slot.entry.enabled || slot.deleting {
+                if !slot.entry.enabled || !slot.accepts_triggers() {
                     continue;
                 }
                 let (Some(schedule), Some(first)) = (&slot.schedule, slot.next_due) else {
@@ -789,6 +952,140 @@ impl<H: AutomationHost> CoreAutomationService<H> {
     }
 }
 
+/// 现在的本地时间（写进文件的 `created`，到秒）。
+fn now_local() -> DateTime<FixedOffset> {
+    let now = Local::now().fixed_offset();
+    now - chrono::Duration::nanoseconds(i64::from(now.timestamp_subsec_nanos()))
+}
+
+/// 读到的一台服务器的任务文件：能运行的、有问题的，以及所有文件里出现过的任务 id
+/// （包括坏文件里尽量找出的，用来区分「文件写坏了」和「文件没了」）。
+struct LoadedFiles {
+    good: Vec<(AutomationTaskEntry, SlotFile)>,
+    problems: Vec<AutomationFileProblem>,
+    known_ids: HashSet<String>,
+}
+
+/// 检查读到的文件：读不出来的、两个文件 id 重复的（两个都不运行）、内容检查不通过的都算有问题。
+fn load_files(server_id: &str, files: Vec<TaskFile>, now: DateTime<Utc>) -> LoadedFiles {
+    let mut owners: HashMap<String, Vec<String>> = HashMap::new();
+    for file in &files {
+        if let Some(id) = file.id() {
+            owners
+                .entry(id.to_owned())
+                .or_default()
+                .push(file.file_name());
+        }
+    }
+    let known_ids = owners.keys().cloned().collect();
+    let mut good = Vec::new();
+    let mut problems = Vec::new();
+    for file in files {
+        let name = file.file_name();
+        let problem = |task_id: Option<String>,
+                       task_name: Option<String>,
+                       step: Option<u32>,
+                       problem: FileProblem| {
+            AutomationFileProblem {
+                file: name.clone(),
+                task_id,
+                task_name,
+                line: problem.line,
+                column: problem.column,
+                step,
+                message: problem.message,
+            }
+        };
+        let document = match &file.parsed {
+            Ok(document) => document,
+            Err(error) => {
+                problems.push(problem(
+                    file.fallback_id.clone(),
+                    file.fallback_name.clone(),
+                    None,
+                    error.clone(),
+                ));
+                continue;
+            }
+        };
+        let id = document.entry.id.clone();
+        let name_of_task = Some(document.entry.name.clone());
+        let others: Vec<&String> = owners
+            .get(&id)
+            .map(|owners| owners.iter().filter(|owner| **owner != name).collect())
+            .unwrap_or_default();
+        if !others.is_empty() {
+            let others: Vec<&str> = others.iter().map(|other| other.as_str()).collect();
+            problems.push(problem(
+                Some(id.clone()),
+                name_of_task,
+                None,
+                FileProblem {
+                    line: None,
+                    column: None,
+                    message: RunMessage::new("file_duplicate_id")
+                        .with("id", &id)
+                        .with("files", others.join(", ")),
+                },
+            ));
+            continue;
+        }
+        // 和软件里保存时同样的检查；单次任务时间已过不算文件有误（只是不会再执行）
+        let mut draft = document.entry.to_draft(server_id);
+        let _ = normalize_draft(&mut draft, now);
+        let issue = check_draft(&draft, now)
+            .into_iter()
+            .find(|issue| issue.message.code != "once_passed");
+        if let Some(issue) = issue {
+            let step = issue
+                .action_id
+                .as_deref()
+                .and_then(|action_id| step_number(&draft.actions, action_id));
+            problems.push(problem(
+                Some(id.clone()),
+                name_of_task,
+                step,
+                FileProblem {
+                    line: None,
+                    column: None,
+                    message: issue.message,
+                },
+            ));
+            continue;
+        }
+        let created = file.created();
+        good.push((
+            AutomationTaskEntry::from_draft(id, draft),
+            SlotFile {
+                path: file.path,
+                revision: file.revision,
+                created,
+            },
+        ));
+    }
+    LoadedFiles { good, problems, known_ids }
+}
+
+/// 步骤在编辑页和执行记录里的编号：从上往下连续数，分支里的也接着数。
+fn step_number(actions: &[AutomationAction], id: &str) -> Option<u32> {
+    fn walk(actions: &[AutomationAction], id: &str, next: &mut u32) -> Option<u32> {
+        for action in actions {
+            let number = *next;
+            *next += 1;
+            if action.id() == id {
+                return Some(number);
+            }
+            for branch in action.branches().into_iter().flatten() {
+                if let Some(found) = walk(branch, id, next) {
+                    return Some(found);
+                }
+            }
+        }
+        None
+    }
+    walk(actions, id, &mut 1)
+}
+
 /// 一个任务这次要处理的到期时间点。
 struct DueWork {
     key: TaskKey,
@@ -803,19 +1100,18 @@ impl<H: AutomationHost> AutomationService for CoreAutomationService<H> {
     async fn list(&self, server_id: &str) -> Result<Vec<AutomationTask>, AutomationServiceError> {
         let dir = self.server_dir(server_id).await?;
         self.sync_server(server_id, &dir).await?;
-        // 按 sl.json 里的顺序
-        let document = DocumentStore::load(DocumentStore::path_for(&dir))
-            .await
-            .map_err(storage_error)?;
+        // 按创建时间排（一样时按文件名）；写坏了、只是在等正在执行的那次跑完的不列
         let keys: Vec<TaskKey> = {
             let runtime = self.runtime.lock().await;
-            document
-                .get()
-                .automation
+            let mut tasks: Vec<(&TaskKey, &Slot)> = runtime
+                .tasks
                 .iter()
-                .map(|entry| TaskKey::new(server_id, entry.id.clone()))
-                .filter(|key| runtime.tasks.contains_key(key))
-                .collect()
+                .filter(|(key, slot)| key.server_id == server_id && !slot.broken)
+                .collect();
+            tasks.sort_by(|(_, a), (_, b)| {
+                (a.file.created, &a.file.path).cmp(&(b.file.created, &b.file.path))
+            });
+            tasks.into_iter().map(|(key, _)| key.clone()).collect()
         };
         let mut tasks = Vec::with_capacity(keys.len());
         for key in keys {
@@ -824,16 +1120,61 @@ impl<H: AutomationHost> AutomationService for CoreAutomationService<H> {
         Ok(tasks)
     }
 
+    async fn file_problems(
+        &self,
+        server_id: &str,
+    ) -> Result<Vec<AutomationFileProblem>, AutomationServiceError> {
+        let dir = self.server_dir(server_id).await?;
+        self.sync_server(server_id, &dir).await?;
+        let mut problems = self
+            .runtime
+            .lock()
+            .await
+            .problems
+            .get(server_id)
+            .cloned()
+            .unwrap_or_default();
+        if let Err(problem) = task_store::read_settings(&dir)
+            .await
+            .map_err(storage_error)?
+        {
+            problems.push(AutomationFileProblem {
+                file: "settings.yaml".into(),
+                task_id: None,
+                task_name: None,
+                line: problem.line,
+                column: problem.column,
+                step: None,
+                message: problem.message,
+            });
+        }
+        Ok(problems)
+    }
+
     async fn get(
         &self,
         server_id: &str,
         task_id: &str,
     ) -> Result<Option<AutomationTask>, AutomationServiceError> {
+        // 先读一遍文件：编辑页按这里的内容和版本号编辑，软件外面刚改过的也要拿到
+        let dir = match self.server_dir(server_id).await {
+            Ok(dir) => dir,
+            Err(AutomationServiceError::ServerNotFound) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        self.sync_server(server_id, &dir).await?;
         let key = TaskKey::new(server_id, task_id);
-        match self.locate(&key).await {
-            Ok(_) => self.task_view(&key).await.map(Some),
-            Err(AutomationServiceError::TaskNotFound) => Ok(None),
-            Err(error) => Err(error),
+        let exists = self
+            .runtime
+            .lock()
+            .await
+            .tasks
+            .get(&key)
+            .is_some_and(|slot| !slot.broken);
+        if exists {
+            self.task_view(&key).await.map(Some)
+        } else {
+            Ok(None)
         }
     }
 
@@ -845,24 +1186,23 @@ impl<H: AutomationHost> AutomationService for CoreAutomationService<H> {
         normalize_draft(&mut draft, now).map_err(draft_error)?;
         let dir = self.server_dir(&draft.server_id).await?;
         let id = uuid::Uuid::new_v4().to_string();
-        let entry = AutomationTaskEntry::from_draft(id.clone(), draft.clone());
-        let written = entry.clone();
-        let mut document = DocumentStore::load(DocumentStore::path_for(&dir))
-            .await
-            .map_err(storage_error)?;
-        document
-            .update(move |document| {
-                document.automation.push(written);
-                Ok(true)
-            })
-            .await
-            .map_err(storage_error)?;
+        let mut entry = AutomationTaskEntry::from_draft(id.clone(), draft.clone());
+        // 内存里的步骤 id 和读文件时生成的一样，之后重读不会当成改了
+        renumber_ids(&mut entry.actions);
+        let created = now_local();
         let key = TaskKey::new(draft.server_id.clone(), id);
-        self.runtime
-            .lock()
-            .await
-            .tasks
-            .insert(key.clone(), Slot::new(dir, entry, now, None));
+        {
+            let _sync = self.sync_lock.lock().await;
+            let (path, revision) = task_store::save(&dir, None, &entry, created)
+                .await
+                .map_err(storage_error)?;
+            let file = SlotFile { path, revision, created };
+            self.runtime
+                .lock()
+                .await
+                .tasks
+                .insert(key.clone(), Slot::new(dir, file, entry, now, None));
+        }
         self.task_view(&key).await
     }
 
@@ -871,6 +1211,7 @@ impl<H: AutomationHost> AutomationService for CoreAutomationService<H> {
         server_id: &str,
         task_id: &str,
         mut draft: AutomationTaskDraft,
+        revision: Option<&str>,
     ) -> Result<AutomationTask, AutomationServiceError> {
         let now = Utc::now();
         if draft.server_id != server_id {
@@ -880,28 +1221,21 @@ impl<H: AutomationHost> AutomationService for CoreAutomationService<H> {
         let key = TaskKey::new(server_id, task_id);
         let dir = self.locate(&key).await?;
         normalize_draft(&mut draft, now).map_err(draft_error)?;
-        let entry = AutomationTaskEntry::from_draft(task_id.to_owned(), draft);
-        let written = entry.clone();
-        let id = task_id.to_owned();
-        // 和文件里原来那条比，不和内存里的比：写完到拿锁之间碰上定时重读，
-        // 内存里已经是新的，就比不出改了名字、总执行次数
-        let mut previous = None;
-        self.write_entry(&dir, |entries| match entries.iter_mut().find(|item| item.id == id) {
-            Some(item) => {
-                previous = Some(std::mem::replace(item, written));
-                true
-            }
-            None => false,
-        })
-        .await?;
-        let old = previous.ok_or(AutomationServiceError::TaskNotFound)?;
+        let mut written = AutomationTaskEntry::from_draft(task_id.to_owned(), draft);
+        renumber_ids(&mut written.actions);
 
-        let (recount, renamed) = {
+        let (recount, renamed, entry) = {
+            let _sync = self.sync_lock.lock().await;
+            // 和文件里原来那条比，不和内存里的比：内存可能还没读到外面的修改
+            let (old, entry, file) = self
+                .rewrite_task(&key, revision, |entry| *entry = written)
+                .await?;
             let mut runtime = self.runtime.lock().await;
             let slot = runtime
                 .tasks
                 .get_mut(&key)
                 .ok_or(AutomationServiceError::TaskNotFound)?;
+            slot.file = file;
             slot.entry = entry.clone();
             if !entry.enabled {
                 slot.drop_queue();
@@ -910,7 +1244,7 @@ impl<H: AutomationHost> AutomationService for CoreAutomationService<H> {
             // 修改了总执行次数，或在编辑页重新启用，都重新计数
             let recount =
                 old.settings.max_runs != entry.settings.max_runs || (entry.enabled && !old.enabled);
-            (recount, old.name != entry.name)
+            (recount, old.name != entry.name, entry)
         };
         let database = self.database(&dir).await?;
         if recount {
@@ -931,41 +1265,42 @@ impl<H: AutomationHost> AutomationService for CoreAutomationService<H> {
         let key = TaskKey::new(server_id, task_id);
         let dir = self.locate(&key).await?;
         {
+            let _sync = self.sync_lock.lock().await;
+            let path = {
+                let mut runtime = self.runtime.lock().await;
+                let slot = runtime
+                    .tasks
+                    .get_mut(&key)
+                    .ok_or(AutomationServiceError::TaskNotFound)?;
+                if slot.is_busy() {
+                    return Err(AutomationServiceError::TaskRunning);
+                }
+                // 删文件时不拿着内存的锁，这期间触发的执行会在删除之后才结束，
+                // 保存记录时又把“已删除”标记改回去；所以检查的同时标上，不再接受触发
+                slot.deleting = true;
+                slot.file.path.clone()
+            };
+            let removed = task_store::remove(&path).await;
             let mut runtime = self.runtime.lock().await;
-            let slot = runtime
-                .tasks
-                .get_mut(&key)
-                .ok_or(AutomationServiceError::TaskNotFound)?;
-            if slot.is_busy() {
-                return Err(AutomationServiceError::TaskRunning);
-            }
-            // 写文件时不拿着锁，这期间触发的执行会在删除之后才结束，
-            // 保存记录时又把“已删除”标记改回去；所以检查的同时标上，不再接受触发
-            slot.deleting = true;
-        }
-        let id = task_id.to_owned();
-        let written = self
-            .write_entry(&dir, move |entries| {
-                let before = entries.len();
-                entries.retain(|item| item.id != id);
-                entries.len() != before
-            })
-            .await;
-        {
-            let mut runtime = self.runtime.lock().await;
-            if let Err(error) = written {
+            if let Err(error) = removed {
                 if let Some(slot) = runtime.tasks.get_mut(&key) {
                     slot.deleting = false;
                 }
-                return Err(error);
+                return Err(storage_error(error));
             }
             runtime.tasks.remove(&key);
         }
+        // 任务已经删了：记录标不上「已删除」只记日志，不当成删除失败
         if instance_database_exists(&dir) {
-            let database = self.database(&dir).await?;
-            store::mark_task_deleted(&database, task_id)
-                .await
-                .map_err(storage_error)?;
+            let marked = match self.database(&dir).await {
+                Ok(database) => store::mark_task_deleted(&database, task_id)
+                    .await
+                    .map_err(storage_error),
+                Err(error) => Err(error),
+            };
+            if let Err(error) = marked {
+                tracing::warn!(target: TARGET, task_id, error = %error, "task deleted but its runs were not marked");
+            }
         }
         self.changed(server_id, task_id);
         Ok(())
@@ -981,41 +1316,35 @@ impl<H: AutomationHost> AutomationService for CoreAutomationService<H> {
         let key = TaskKey::new(server_id, task_id);
         let dir = self.locate(&key).await?;
         let was_enabled = {
-            let runtime = self.runtime.lock().await;
-            let slot = runtime
-                .tasks
-                .get(&key)
-                .ok_or(AutomationServiceError::TaskNotFound)?;
-            if enabled
-                && slot.schedule.as_ref().is_some_and(|schedule| {
-                    schedule.is_once() && schedule.next_after(now).is_none()
-                })
+            let _sync = self.sync_lock.lock().await;
             {
-                return Err(AutomationServiceError::OncePassed);
-            }
-            slot.entry.enabled
-        };
-        let id = task_id.to_owned();
-        self.write_entry(&dir, move |entries| {
-            match entries.iter_mut().find(|item| item.id == id) {
-                Some(item) => {
-                    item.enabled = enabled;
-                    true
+                let runtime = self.runtime.lock().await;
+                let slot = runtime
+                    .tasks
+                    .get(&key)
+                    .ok_or(AutomationServiceError::TaskNotFound)?;
+                if enabled
+                    && slot.schedule.as_ref().is_some_and(|schedule| {
+                        schedule.is_once() && schedule.next_after(now).is_none()
+                    })
+                {
+                    return Err(AutomationServiceError::OncePassed);
                 }
-                None => false,
             }
-        })
-        .await?;
-        {
+            let (old, _, file) = self
+                .rewrite_task(&key, None, |entry| entry.enabled = enabled)
+                .await?;
             let mut runtime = self.runtime.lock().await;
             if let Some(slot) = runtime.tasks.get_mut(&key) {
+                slot.file = file;
                 slot.entry.enabled = enabled;
                 if !enabled {
                     slot.drop_queue();
                 }
                 slot.reschedule(now);
             }
-        }
+            old.enabled
+        };
         if enabled && !was_enabled {
             let database = self.database(&dir).await?;
             store::reset_run_count(&database, task_id)

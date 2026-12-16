@@ -5,9 +5,9 @@ use sealantern_application::port::{AutomationService, DequeueTarget};
 use sealantern_application::services::AppServices;
 use sealantern_contract::AutomationServiceError;
 use sealantern_contract::automation::{
-    AutomationLogFormat, AutomationPlannedRun, AutomationRun, AutomationRunPage, AutomationTask,
-    AutomationTaskDraft, ConditionGroup, ConditionTextParse, DraftInspection, LogPart, PatternTest,
-    RunNowOutcome, SkippedTrigger, SkippedTriggerPage,
+    AutomationFileProblem, AutomationLogFormat, AutomationPlannedRun, AutomationRun,
+    AutomationRunPage, AutomationTask, AutomationTaskDraft, ConditionGroup, ConditionTextParse,
+    DraftInspection, LogPart, PatternTest, RunNowOutcome, SkippedTrigger, SkippedTriggerPage,
 };
 use tauri::State;
 
@@ -20,6 +20,15 @@ pub async fn list_automation_tasks(
     server_id: String,
 ) -> Result<Vec<AutomationTask>> {
     services.automation().list(&server_id).await
+}
+
+/// 某服务器读不出来、不会运行的任务文件。
+#[tauri::command(rename_all = "snake_case")]
+pub async fn list_automation_file_problems(
+    services: State<'_, AppServices>,
+    server_id: String,
+) -> Result<Vec<AutomationFileProblem>> {
+    services.automation().file_problems(&server_id).await
 }
 
 /// 取一个自动任务。
@@ -48,10 +57,11 @@ pub async fn update_automation_task(
     server_id: String,
     task_id: String,
     draft: AutomationTaskDraft,
+    revision: Option<String>,
 ) -> Result<AutomationTask> {
     services
         .automation()
-        .update(&server_id, &task_id, draft)
+        .update(&server_id, &task_id, draft, revision.as_deref())
         .await
 }
 

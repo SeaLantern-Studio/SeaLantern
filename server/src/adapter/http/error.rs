@@ -60,6 +60,7 @@ impl HttpError {
             AutomationServiceError::InvalidInput => (StatusCode::BAD_REQUEST, "invalid_input"),
             AutomationServiceError::TaskRunning => (StatusCode::CONFLICT, "task_running"),
             AutomationServiceError::OncePassed => (StatusCode::CONFLICT, "once_passed"),
+            AutomationServiceError::FileChanged => (StatusCode::CONFLICT, "file_changed"),
             AutomationServiceError::StorageFailed => {
                 (StatusCode::INTERNAL_SERVER_ERROR, "storage_failed")
             }

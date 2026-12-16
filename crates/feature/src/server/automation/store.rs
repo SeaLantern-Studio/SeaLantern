@@ -1,7 +1,7 @@
 //! 自动任务的执行记录、未执行记录和计数，存在实例数据库（[`crate::server::database`]）里。
 //!
-//! 任务定义在 `sl.json`；这里只存会频繁变化的东西。任务删除后记录保留，标上
-//! `task_deleted`。排队中的执行只在内存里，不落库。时间一律存 Unix 毫秒。
+//! 任务定义在任务文件里（见 [`super::task_file`]）；这里只存会频繁变化的东西。
+//! 任务删除后记录保留，标上 `task_deleted`。排队中的执行只在内存里，不落库。时间一律存 Unix 毫秒。
 
 use chrono::{DateTime, TimeZone, Utc};
 use rusqlite::Row;
@@ -543,6 +543,27 @@ pub async fn mark_task_deleted(
             )?;
             transaction
                 .execute("DELETE FROM automation_task_state WHERE task_id = ?1", [&task_id])?;
+            Ok(())
+        })
+        .await
+}
+
+/// 标成已删除的任务又出现了（任务文件被放回来、恢复了备份）：记录去掉已删除标记。
+pub async fn unmark_task_deleted(
+    database: &SqliteDatabase,
+    task_id: &str,
+) -> Result<(), PersistenceError> {
+    let task_id = task_id.to_owned();
+    database
+        .write("unmark automation task deleted", move |transaction| {
+            transaction.execute(
+                "UPDATE automation_runs SET task_deleted = 0 WHERE task_id = ?1 AND task_deleted = 1",
+                [&task_id],
+            )?;
+            transaction.execute(
+                "UPDATE automation_skips SET task_deleted = 0 WHERE task_id = ?1 AND task_deleted = 1",
+                [&task_id],
+            )?;
             Ok(())
         })
         .await

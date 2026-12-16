@@ -8,9 +8,9 @@ use serde::Deserialize;
 
 use sealantern_application::port::{AutomationService, DequeueTarget};
 use sealantern_contract::automation::{
-    AutomationLogFormat, AutomationPlannedRun, AutomationRun, AutomationRunPage, AutomationTask,
-    AutomationTaskDraft, ConditionGroup, ConditionTextParse, DraftInspection, LogPart, PatternTest,
-    RunNowOutcome, SkippedTrigger, SkippedTriggerPage,
+    AutomationFileProblem, AutomationLogFormat, AutomationPlannedRun, AutomationRun,
+    AutomationRunPage, AutomationTask, AutomationTaskDraft, ConditionGroup, ConditionTextParse,
+    DraftInspection, LogPart, PatternTest, RunNowOutcome, SkippedTrigger, SkippedTriggerPage,
 };
 
 use super::super::error::HttpError;
@@ -70,18 +70,34 @@ pub async fn create_automation_task(
     Ok((StatusCode::CREATED, Json(state.automation().create(draft).await?)))
 }
 
-/// `PUT /api/instances/{server_id}/automation-tasks/{task_id}`
+/// 保存时带上的版本号（打开编辑时任务的 `revision`）。
+#[derive(Debug, Deserialize)]
+pub struct RevisionQuery {
+    #[serde(default)]
+    pub revision: Option<String>,
+}
+
+/// `PUT /api/instances/{server_id}/automation-tasks/{task_id}?revision=`
 pub async fn update_automation_task(
     State(state): State<AppState>,
     Path((server_id, task_id)): Path<(String, String)>,
+    Query(query): Query<RevisionQuery>,
     Json(draft): Json<AutomationTaskDraft>,
 ) -> Result<Json<AutomationTask>> {
     Ok(Json(
         state
             .automation()
-            .update(&server_id, &task_id, draft)
+            .update(&server_id, &task_id, draft, query.revision.as_deref())
             .await?,
     ))
+}
+
+/// `GET /api/instances/{server_id}/automation-file-problems`
+pub async fn automation_file_problems(
+    State(state): State<AppState>,
+    Path(server_id): Path<String>,
+) -> Result<Json<Vec<AutomationFileProblem>>> {
+    Ok(Json(state.automation().file_problems(&server_id).await?))
 }
 
 /// `DELETE /api/instances/{server_id}/automation-tasks/{task_id}`

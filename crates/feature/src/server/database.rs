@@ -69,9 +69,17 @@ pub fn instance_database_exists(instance_dir: &Path) -> bool {
 }
 
 /// 取 `instance_dir` 的实例数据库：已经打开就共享同一个连接，否则打开并确保表结构是最新的。
+///
+/// 实例目录不存在时直接失败，不替它建目录：服务器目录被移走、改了位置后，
+/// 还在跑的定时任务不能在原位置重新建出一个只有数据库的目录。
 pub async fn open_instance_database(
     instance_dir: &Path,
 ) -> Result<InstanceDatabase, PersistenceError> {
+    if !instance_dir.is_dir() {
+        return Err(PersistenceError::InvalidInput {
+            reason: format!("instance directory {} does not exist", instance_dir.display()),
+        });
+    }
     let path = instance_dir.join(INSTANCE_DATABASE_FILE);
     // 整个打开过程持锁，避免并发打开同一个文件时各开一个连接。
     let mut registry = registry().lock().await;

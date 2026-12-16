@@ -1,0 +1,394 @@
+//! 任务文件的读写：实例目录 `.sealantern/automation/` 下，`tasks/*.yaml` 一个文件一个任务，
+//! `settings.yaml` 放跨任务的设置。格式见 [`super::task_file`]。
+//!
+//! - 只认 `tasks/` 下扩展名是 `.yaml` 的文件；文件名不可靠，任务靠文件里的 `id` 区分。
+//! - 写文件用原子写入（先写临时文件再改名）。只在实例目录存在时建 `.sealantern/automation/tasks`，
+//!   不会建出实例目录本身。
+//! - 软件新建的任务按任务名起文件名（去掉不能用的字符，重名加 `-2`），改名时文件跟着改名。
+//! - 永远不改、不删、不覆盖写坏的文件（读不出来的文件只报告）。
+
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+use chrono::{DateTime, FixedOffset, Local, Utc};
+use sha2::{Digest, Sha256};
+
+use super::task_file::{
+    self, AutomationFileSettings, AutomationTaskEntry, FileProblem, TaskDocument,
+};
+
+/// 自动任务文件夹（相对实例目录）。
+pub const AUTOMATION_DIR: &str = ".sealantern/automation";
+const TASKS_DIR: &str = "tasks";
+const SETTINGS_FILE: &str = "settings.yaml";
+const EXTENSION: &str = "yaml";
+/// 文件名里任务名部分最多多少个字符。
+const NAME_MAX_CHARS: usize = 60;
+/// 单个文件最大字节数，超过的当作文件有误（不读进内存）。
+const FILE_MAX_BYTES: u64 = 1024 * 1024;
+
+pub fn tasks_dir(instance_dir: &Path) -> PathBuf {
+    instance_dir.join(AUTOMATION_DIR).join(TASKS_DIR)
+}
+
+pub fn settings_path(instance_dir: &Path) -> PathBuf {
+    instance_dir.join(AUTOMATION_DIR).join(SETTINGS_FILE)
+}
+
+/// 读写失败（文件系统层面的）。
+#[derive(Debug, thiserror::Error)]
+pub enum TaskStoreError {
+    #[error("instance directory {0} does not exist")]
+    InstanceMissing(PathBuf),
+    #[error("{path}: {source}")]
+    Io {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    #[error("{0}")]
+    Write(#[from] sealantern_infra::fs::FsError),
+}
+
+fn io_error(path: &Path) -> impl FnOnce(std::io::Error) -> TaskStoreError + '_ {
+    move |source| TaskStoreError::Io { path: path.to_path_buf(), source }
+}
+
+/// 读到的一个任务文件。
+#[derive(Debug, Clone)]
+pub struct TaskFile {
+    pub path: PathBuf,
+    /// 文件内容的哈希：内容没变就不重新处理；保存前用它确认文件没被外面改过。
+    pub revision: String,
+    /// 文件系统记的创建时间（读不到用修改时间），文件里没写 `created` 时用。
+    pub file_created: DateTime<Utc>,
+    pub parsed: Result<TaskDocument, FileProblem>,
+    /// 读不出来时尽量找出的 id 和名字。
+    pub fallback_id: Option<String>,
+    pub fallback_name: Option<String>,
+}
+
+impl TaskFile {
+    /// 文件名（显示用）。
+    pub fn file_name(&self) -> String {
+        self.path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    }
+
+    /// 任务 id：读出来的，或者从坏文件里尽量找出的。
+    pub fn id(&self) -> Option<&str> {
+        match &self.parsed {
+            Ok(document) => Some(&document.entry.id),
+            Err(_) => self.fallback_id.as_deref(),
+        }
+    }
+
+    /// 创建时间：文件里写的，没写就用文件系统的。
+    pub fn created(&self) -> DateTime<FixedOffset> {
+        self.parsed
+            .as_ref()
+            .ok()
+            .and_then(|document| document.created)
+            .unwrap_or_else(|| self.file_created.with_timezone(&Local).fixed_offset())
+    }
+}
+
+pub fn revision_of(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    digest
+        .iter()
+        .take(12)
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// 读这个实例的所有任务文件（按文件名排序）。没有文件夹时为空。
+pub async fn scan(instance_dir: &Path) -> Result<Vec<TaskFile>, TaskStoreError> {
+    let dir = tasks_dir(instance_dir);
+    let mut entries = match tokio::fs::read_dir(&dir).await {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(io_error(&dir)(error)),
+    };
+    let mut paths = Vec::new();
+    while let Some(entry) = entries.next_entry().await.map_err(io_error(&dir))? {
+        let path = entry.path();
+        let is_yaml = path.extension().is_some_and(|ext| ext == EXTENSION);
+        let is_file = entry.file_type().await.is_ok_and(|kind| kind.is_file());
+        if is_yaml && is_file {
+            paths.push(path);
+        }
+    }
+    paths.sort();
+    let mut files = Vec::with_capacity(paths.len());
+    for path in paths {
+        files.push(read_file(path).await?);
+    }
+    Ok(files)
+}
+
+/// 读一个任务文件。
+pub async fn read_file(path: PathBuf) -> Result<TaskFile, TaskStoreError> {
+    let metadata = tokio::fs::metadata(&path).await.map_err(io_error(&path))?;
+    let file_created = metadata
+        .created()
+        .or_else(|_| metadata.modified())
+        .map(DateTime::<Utc>::from)
+        .unwrap_or_else(|_| Utc::now());
+    if metadata.len() > FILE_MAX_BYTES {
+        return Ok(TaskFile {
+            revision: format!("size-{}", metadata.len()),
+            file_created,
+            parsed: Err(FileProblem {
+                line: None,
+                column: None,
+                message: sealantern_contract::automation::RunMessage::new("file_too_large"),
+            }),
+            fallback_id: None,
+            fallback_name: None,
+            path,
+        });
+    }
+    let bytes = tokio::fs::read(&path).await.map_err(io_error(&path))?;
+    let revision = revision_of(&bytes);
+    let (parsed, fallback_id, fallback_name) = match String::from_utf8(bytes) {
+        Ok(text) => {
+            let parsed = task_file::parse(&text);
+            let (id, name) = if parsed.is_err() {
+                task_file::lenient_identity(&text)
+            } else {
+                (None, None)
+            };
+            (parsed, id, name)
+        }
+        Err(_) => (
+            Err(FileProblem {
+                line: None,
+                column: None,
+                message: sealantern_contract::automation::RunMessage::new("file_not_utf8"),
+            }),
+            None,
+            None,
+        ),
+    };
+    Ok(TaskFile {
+        path,
+        revision,
+        file_created,
+        parsed,
+        fallback_id,
+        fallback_name,
+    })
+}
+
+/// 判断文件有没有变化用的「指纹」：每个文件的名字、大小、修改时间。
+pub type Fingerprint = Vec<(String, u64, Option<SystemTime>)>;
+
+/// 这个实例的任务文件夹和设置文件的指纹（每隔两秒比一次，变了才读内容）。
+pub async fn fingerprint(instance_dir: &Path) -> Fingerprint {
+    let mut out = Vec::new();
+    let settings = settings_path(instance_dir);
+    if let Ok(metadata) = tokio::fs::metadata(&settings).await {
+        out.push((SETTINGS_FILE.to_owned(), metadata.len(), metadata.modified().ok()));
+    }
+    let dir = tasks_dir(instance_dir);
+    if let Ok(mut entries) = tokio::fs::read_dir(&dir).await {
+        while let Ok(Some(entry)) = entries.next_entry().await {
+            if let Ok(metadata) = entry.metadata().await {
+                out.push((
+                    entry.file_name().to_string_lossy().into_owned(),
+                    metadata.len(),
+                    metadata.modified().ok(),
+                ));
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// 写一个任务。`existing` 是它现在的文件（新建时为空）：任务名对应的文件名没变就原地写；
+/// 变了就写到新文件名再删掉旧文件。返回写到的文件和新内容的版本号。
+pub async fn save(
+    instance_dir: &Path,
+    existing: Option<&Path>,
+    entry: &AutomationTaskEntry,
+    created: DateTime<FixedOffset>,
+) -> Result<(PathBuf, String), TaskStoreError> {
+    if !instance_dir.is_dir() {
+        return Err(TaskStoreError::InstanceMissing(instance_dir.to_path_buf()));
+    }
+    let dir = tasks_dir(instance_dir);
+    tokio::fs::create_dir_all(&dir)
+        .await
+        .map_err(io_error(&dir))?;
+    let path = match existing {
+        Some(path) if file_matches_name(path, &entry.name) => path.to_path_buf(),
+        _ => free_path(&dir, &entry.name, existing).await,
+    };
+    let text = task_file::write(entry, created);
+    sealantern_infra::fs::write_atomic(&path, text.as_bytes()).await?;
+    if let Some(old) = existing.filter(|old| *old != path) {
+        match tokio::fs::remove_file(old).await {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(io_error(old)(error)),
+        }
+    }
+    Ok((path, revision_of(text.as_bytes())))
+}
+
+/// 删掉一个任务文件。
+pub async fn remove(path: &Path) -> Result<(), TaskStoreError> {
+    match tokio::fs::remove_file(path).await {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(io_error(path)(error)),
+    }
+}
+
+/// 读设置文件；没有文件时是默认设置。
+pub async fn read_settings(
+    instance_dir: &Path,
+) -> Result<Result<AutomationFileSettings, FileProblem>, TaskStoreError> {
+    let path = settings_path(instance_dir);
+    match tokio::fs::read(&path).await {
+        Ok(bytes) => Ok(match String::from_utf8(bytes) {
+            Ok(text) => task_file::parse_settings(&text),
+            Err(_) => Err(FileProblem {
+                line: None,
+                column: None,
+                message: sealantern_contract::automation::RunMessage::new("file_not_utf8"),
+            }),
+        }),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            Ok(Ok(AutomationFileSettings::default()))
+        }
+        Err(error) => Err(io_error(&path)(error)),
+    }
+}
+
+/// 写设置文件。
+pub async fn save_settings(
+    instance_dir: &Path,
+    settings: &AutomationFileSettings,
+) -> Result<(), TaskStoreError> {
+    if !instance_dir.is_dir() {
+        return Err(TaskStoreError::InstanceMissing(instance_dir.to_path_buf()));
+    }
+    let path = settings_path(instance_dir);
+    if let Some(parent) = path.parent() {
+        tokio::fs::create_dir_all(parent)
+            .await
+            .map_err(io_error(parent))?;
+    }
+    sealantern_infra::fs::write_atomic(&path, task_file::write_settings(settings).as_bytes())
+        .await?;
+    Ok(())
+}
+
+/// 任务名换成文件名的主体：去掉文件名里不能用的字符，空的用 `task`。
+fn base_name(name: &str) -> String {
+    let cleaned: String = name
+        .trim()
+        .chars()
+        .map(|c| {
+            if c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
+                '_'
+            } else {
+                c
+            }
+        })
+        .take(NAME_MAX_CHARS)
+        .collect();
+    // Windows 不允许文件名以点或空格结尾
+    let cleaned = cleaned
+        .trim_end_matches(['.', ' '])
+        .trim_start_matches('.')
+        .to_owned();
+    if cleaned.is_empty() || is_reserved_windows_name(&cleaned) {
+        format!("task-{cleaned}").trim_end_matches('-').to_owned()
+    } else {
+        cleaned
+    }
+}
+
+fn is_reserved_windows_name(name: &str) -> bool {
+    let upper = name.to_ascii_uppercase();
+    let stem = upper.split('.').next().unwrap_or(&upper);
+    matches!(stem, "CON" | "PRN" | "AUX" | "NUL")
+        || (stem.len() == 4
+            && (stem.starts_with("COM") || stem.starts_with("LPT"))
+            && stem.as_bytes()[3].is_ascii_digit())
+}
+
+/// 文件名是不是这个任务名对应的（`名字.yaml` 或 `名字-N.yaml`）。
+fn file_matches_name(path: &Path, name: &str) -> bool {
+    let Some(stem) = path
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().into_owned())
+    else {
+        return false;
+    };
+    let base = base_name(name);
+    stem == base
+        || stem
+            .strip_prefix(&base)
+            .and_then(|rest| rest.strip_prefix('-'))
+            .is_some_and(|number| number.parse::<u32>().is_ok_and(|number| number >= 2))
+}
+
+/// 找一个没被占用的文件名：`名字.yaml`、`名字-2.yaml`……（`except` 是这个任务现在的文件，不算占用）。
+async fn free_path(dir: &Path, name: &str, except: Option<&Path>) -> PathBuf {
+    let base = base_name(name);
+    for number in 1u32.. {
+        let file = if number == 1 {
+            format!("{base}.{EXTENSION}")
+        } else {
+            format!("{base}-{number}.{EXTENSION}")
+        };
+        let path = dir.join(file);
+        if Some(path.as_path()) == except || !taken(&path).await {
+            return path;
+        }
+    }
+    unreachable!("ran out of file names")
+}
+
+/// 文件名被占用（不区分大小写，Windows 上 `A.yaml` 和 `a.yaml` 是同一个文件）。
+async fn taken(path: &Path) -> bool {
+    if tokio::fs::try_exists(path).await.unwrap_or(true) {
+        return true;
+    }
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
+        return false;
+    };
+    let wanted = name.to_string_lossy().to_lowercase();
+    let Ok(mut entries) = tokio::fs::read_dir(dir).await else {
+        return false;
+    };
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        if entry.file_name().to_string_lossy().to_lowercase() == wanted {
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn file_names_come_from_task_names() {
+        assert_eq!(base_name("每日备份"), "每日备份");
+        assert_eq!(base_name("  a/b:c*  "), "a_b_c_");
+        assert_eq!(base_name("..."), "task");
+        assert_eq!(base_name("CON"), "task-CON");
+        assert!(file_matches_name(Path::new("/x/每日备份.yaml"), "每日备份"));
+        assert!(file_matches_name(Path::new("/x/每日备份-3.yaml"), "每日备份"));
+        assert!(!file_matches_name(Path::new("/x/每日备份-1.yaml"), "每日备份"));
+        assert!(!file_matches_name(Path::new("/x/晚间.yaml"), "每日备份"));
+    }
+}

@@ -256,6 +256,8 @@ export interface AutomationTask extends AutomationTaskDraft {
   run_count: number;
   /** 单次任务的时间已经过了（不会再执行，启用前要先改时间）。 */
   once_passed: boolean;
+  /** 任务文件内容的版本号：保存时带回去，文件在这之后被软件外面改过就拒绝保存（file_changed）。 */
+  revision: string;
   /** 正在执行时的进度。 */
   running: {
     /** 正在执行的这一次（取消时传给后端，确认取消的是这一次）。 */
@@ -270,6 +272,19 @@ export interface AutomationTask extends AutomationTaskDraft {
     /** 排在这一次后面等着执行的次数。 */
     queued: number;
   } | null;
+}
+
+/** 读不出来、不会运行的任务文件（或写坏了的设置文件）。改好后自动恢复。 */
+export interface AutomationFileProblem {
+  /** 文件名（tasks/ 下的，或 settings.yaml）。 */
+  file: string;
+  task_id: string | null;
+  task_name: string | null;
+  /** 出问题的位置（从 1 起）；内容检查的问题给出第几步。 */
+  line: number | null;
+  column: number | null;
+  step: number | null;
+  message: RunMessage;
 }
 
 export interface RunStep {
@@ -383,6 +398,7 @@ export interface TimeSegment {
 /** 任务的进度或状态变了，页面据此刷新。 */
 export interface AutomationChanged {
   server_id: string;
+  /** 为空表示这台服务器的任务文件被软件外面改过，整个列表都要刷新。 */
   task_id: string;
 }
 
@@ -403,6 +419,15 @@ function subscribe<T>(event: string, handler: (payload: T) => void): () => void 
   };
 }
 
+/**
+ * 保存失败是因为任务文件在打开之后被软件外面改过。桌面端错误是代码 `file_changed`，
+ * 网页端是后端的英文说明。
+ */
+export function isFileChangedError(error: unknown): boolean {
+  const text = String(error);
+  return text.includes("file_changed") || text.includes("changed outside the app");
+}
+
 export const automationApi = {
   list(serverId: string): Promise<AutomationTask[]> {
     return invoke("list_automation_tasks", { server_id: serverId });
@@ -413,8 +438,23 @@ export const automationApi = {
   create(draft: AutomationTaskDraft): Promise<AutomationTask> {
     return invoke("create_automation_task", { draft });
   },
-  update(serverId: string, taskId: string, draft: AutomationTaskDraft): Promise<AutomationTask> {
-    return invoke("update_automation_task", { server_id: serverId, task_id: taskId, draft });
+  /** `revision` 是打开编辑时任务的版本号：文件在那之后被外面改过时保存失败（file_changed）。 */
+  update(
+    serverId: string,
+    taskId: string,
+    draft: AutomationTaskDraft,
+    revision: string | null,
+  ): Promise<AutomationTask> {
+    return invoke("update_automation_task", {
+      server_id: serverId,
+      task_id: taskId,
+      draft,
+      revision,
+    });
+  },
+  /** 读不出来、不会运行的任务文件。 */
+  fileProblems(serverId: string): Promise<AutomationFileProblem[]> {
+    return invoke("list_automation_file_problems", { server_id: serverId });
   },
   delete(serverId: string, taskId: string): Promise<void> {
     return invoke("delete_automation_task", { server_id: serverId, task_id: taskId });

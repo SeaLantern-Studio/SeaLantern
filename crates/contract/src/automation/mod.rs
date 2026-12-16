@@ -530,6 +530,24 @@ pub struct AutomationTask {
     pub running: Option<RunningState>,
     /// 单次任务的时间已经过了（不会再执行，启用前要先改时间）。
     pub once_passed: bool,
+    /// 任务文件内容的版本号。保存时带回来：文件在这之后被软件外面改过就拒绝保存
+    /// （[`crate::AutomationServiceError::FileChanged`]），不覆盖别人的修改。
+    pub revision: String,
+}
+
+/// 一个读不出来、不会运行的任务文件（或写坏了的设置文件）。改好后自动恢复。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AutomationFileProblem {
+    /// 文件名（`tasks/` 下的，或 `settings.yaml`）。
+    pub file: String,
+    /// 能看出来的任务 id、名字（文件坏得厉害时没有）。
+    pub task_id: Option<String>,
+    pub task_name: Option<String>,
+    /// 出问题的位置（行列从 1 起）；内容检查的问题给出第几步。
+    pub line: Option<u32>,
+    pub column: Option<u32>,
+    pub step: Option<u32>,
+    pub message: RunMessage,
 }
 
 // ---------------------------------------------------------------------------
@@ -868,6 +886,7 @@ impl AutomationNotice {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AutomationChanged {
     pub server_id: String,
+    /// 为空表示这台服务器的任务文件被软件外面改过，整个列表都要刷新。
     pub task_id: String,
 }
 
@@ -992,6 +1011,7 @@ mod tests {
             run_count: 0,
             running: None,
             once_passed: false,
+            revision: "r1".into(),
         };
         let value = serde_json::to_value(&task).unwrap();
         assert_eq!(value["server_id"], "s1");

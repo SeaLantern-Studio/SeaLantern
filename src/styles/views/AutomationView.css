@@ -587,6 +587,20 @@
   flex-shrink: 0;
 }
 
+/* 写坏了的任务文件：警告色图标，下面一行写原因 */
+.auto-broken-icon {
+  width: 40px;
+  height: 40px;
+  background: color-mix(in srgb, var(--sl-warning) 14%, transparent);
+  color: var(--sl-warning);
+}
+
+.auto-broken-reason {
+  font-size: var(--sl-font-size-sm);
+  color: var(--sl-text-secondary);
+  overflow-wrap: anywhere;
+}
+
 /* ------------------------------------------------------------------ 任务图标 */
 
 /* 底色表示触发方式；线条颜色默认跟随，选了预设色时由行内样式覆盖 */

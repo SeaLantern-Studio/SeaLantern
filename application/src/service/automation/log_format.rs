@@ -4,7 +4,7 @@
 //! 两次运行之间可能换了核心或改了日志配置，前缀会变。一次运行里只发一次。
 //! 只有这台服务器上有用到日志事件的已启用任务时才校准，没有就不发命令。
 //!
-//! 用户手动填了前缀（存在 sl.json 的 `automation_log_prefix`）时一直按它，不再校准。
+//! 用户手动填了前缀（存在 `.sealantern/automation/settings.yaml` 的 `log_prefix`）时一直按它，不再校准。
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -15,9 +15,9 @@ use sealantern_contract::automation::{
     LogPart, PatternTest,
 };
 use sealantern_core::instance::InstanceId;
-use sealantern_feature::config::instance::DocumentStore;
 use sealantern_feature::server::automation::LogFormat;
 use sealantern_feature::server::automation::event::{is_state_event, test_pattern, test_prefix};
+use sealantern_feature::server::automation::task_store;
 use tokio::sync::broadcast;
 
 use super::{AutomationHost, CoreAutomationService, TARGET, storage_error};
@@ -86,13 +86,15 @@ impl<H: AutomationHost> CoreAutomationService<H> {
         LogFormat::for_core(&instance.core_type).map(Arc::new)
     }
 
-    /// sl.json 里手动填的前缀。没填、读不到，或者正则写错（手改了文件）时为空，退回自动识别。
+    /// 设置文件（`.sealantern/automation/settings.yaml`）里手动填的前缀。没填、读不到，
+    /// 或者正则写错（手改了文件）时为空，退回自动识别。
     async fn manual_format(&self, server_id: &str) -> Option<LogFormat> {
         let dir = self.server_dir(server_id).await.ok()?;
-        let document = DocumentStore::load(DocumentStore::path_for(&dir))
+        let prefix = task_store::read_settings(&dir)
             .await
-            .ok()?;
-        let prefix = document.get().automation_log_prefix.clone()?;
+            .ok()?
+            .ok()?
+            .log_prefix?;
         match LogFormat::manual(&prefix) {
             Ok(format) => Some(format),
             Err(error) => {
@@ -118,16 +120,18 @@ impl<H: AutomationHost> CoreAutomationService<H> {
             None => None,
         };
         let dir = self.server_dir(server_id).await?;
-        let mut document = DocumentStore::load(DocumentStore::path_for(&dir))
-            .await
-            .map_err(storage_error)?;
-        document
-            .update(|document| {
-                document.automation_log_prefix = prefix.clone();
-                Ok(true)
-            })
-            .await
-            .map_err(storage_error)?;
+        {
+            let _sync = self.sync_lock.lock().await;
+            // 设置文件写坏了（手改）时不覆盖，让用户先改好
+            let mut settings = task_store::read_settings(&dir)
+                .await
+                .map_err(storage_error)?
+                .map_err(|_| AutomationServiceError::FileChanged)?;
+            settings.log_prefix = prefix.clone();
+            task_store::save_settings(&dir, &settings)
+                .await
+                .map_err(storage_error)?;
+        }
 
         let core = match manual {
             Some(_) => None,

@@ -60,6 +60,28 @@ fn format_items(group: &ConditionGroup, depth: usize, out: &mut String) {
     }
 }
 
+/// 条件树写成一行表达式（任务文件里用）：子组加括号，不换行。
+pub fn format_inline(group: &ConditionGroup) -> String {
+    let joiner = match group.join {
+        ConditionJoin::All => " && ",
+        ConditionJoin::Any => " || ",
+    };
+    group
+        .items
+        .iter()
+        .map(|item| match item {
+            ConditionItem::Condition(condition) => format!(
+                "{} {} {}",
+                format_operand(&condition.left),
+                op_text(condition.op),
+                format_operand(&condition.right)
+            ),
+            ConditionItem::Group(inner) => format!("({})", format_inline(inner)),
+        })
+        .collect::<Vec<_>>()
+        .join(joiner)
+}
+
 fn op_text(op: CompareOp) -> &'static str {
     match op {
         CompareOp::Eq => "==",
@@ -429,6 +451,9 @@ mod tests {
             ],
         );
         assert_eq!(parse(&format(&tricky)).unwrap(), tricky);
+        assert_eq!(parse(&format_inline(&sample())).unwrap(), sample());
+        assert_eq!(parse(&format_inline(&tricky)).unwrap(), tricky);
+        assert!(!format_inline(&sample()).contains('\n'));
     }
 
     #[test]

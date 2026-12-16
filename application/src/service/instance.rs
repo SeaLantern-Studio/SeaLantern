@@ -117,9 +117,8 @@ impl CoreInstanceService {
             .find(|item| item.instance.document.id.as_str() == id.as_str())
     }
 
-    /// 受信任实例的目录列表，供实例文档级访问者（自动任务/备份等）按
-    /// `DocumentStore` 打开 `sl.json`。未标记/已忽略的实例不在列——
-    /// 它们的任务不应被自动调度执行。
+    /// 受信任实例的目录列表，供按实例目录存数据的模块（自动任务/备份等）使用。
+    /// 未标记/已忽略的实例不在列——它们的任务不应被自动调度执行。
     pub(crate) async fn trusted_instance_dirs(&self) -> Result<Vec<PathBuf>, InstanceError> {
         let scan = self.scan().await?;
         Ok(scan
@@ -1244,6 +1243,11 @@ mod tests {
         let created = service.create(spec).await.expect("create");
         assert_eq!(created.directory, dir);
 
+        // 自动任务存在目录里自己的文件中：接管不能丢掉它们
+        let task_file = dir.join(".sealantern/automation/tasks/nightly.yaml");
+        std::fs::create_dir_all(task_file.parent().unwrap()).expect("task dir");
+        std::fs::write(&task_file, "version: 1\n").expect("task file");
+
         service.delete(&created.id).await.expect("delete");
         assert!(service.list().await.expect("list").is_empty());
 
@@ -1271,6 +1275,7 @@ mod tests {
             .await
             .expect("reload document");
         assert_eq!(store.get().id, created.id);
+        assert_eq!(std::fs::read_to_string(&task_file).expect("task file kept"), "version: 1\n");
 
         // 名单回到一致状态：信任、无 pending、无孤儿。
         let discovery = service.discovery().await.expect("discovery");

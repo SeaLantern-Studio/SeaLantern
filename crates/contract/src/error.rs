@@ -47,6 +47,8 @@ pub enum AutomationServiceError {
     OncePassed,
     /// 读写任务定义或执行记录失败。
     StorageFailed,
+    /// 任务文件在打开之后被软件外面改过（或改坏、删掉），不覆盖。
+    FileChanged,
     /// 未分类的内部操作失败。
     OperationFailed,
 }
@@ -60,6 +62,7 @@ impl std::fmt::Display for AutomationServiceError {
             Self::TaskRunning => "automation task is running",
             Self::OncePassed => "one-time schedule is in the past",
             Self::StorageFailed => "automation storage failed",
+            Self::FileChanged => "automation task file was changed outside the app",
             Self::OperationFailed => "automation operation failed",
         };
         formatter.write_str(message)

@@ -4,8 +4,8 @@
 use chrono::{DateTime, Utc};
 use sealantern_contract::automation::{
     AutomationAction, AutomationEventKind, AutomationSettings, AutomationTaskDraft,
-    AutomationTrigger, ConditionGroup, ConditionItem, DraftIssue, EventMatcher, IssueField,
-    LogPart, RunMessage,
+    AutomationTrigger, CompareOp, ConditionGroup, ConditionItem, DraftIssue, EventMatcher,
+    IssueField, LogPart, RunMessage,
 };
 
 use super::event::{compile_pattern, matcher_patterns};
@@ -123,8 +123,13 @@ pub fn check_draft(draft: &AutomationTaskDraft, now: DateTime<Utc>) -> Vec<Draft
                 RunMessage::new("schedule_invalid").with("detail", error),
             )),
             Ok(schedule) => {
-                if schedule.is_once() && draft.enabled && schedule.next_after(now).is_none() {
+                let never = schedule.next_after(now).is_none();
+                if schedule.is_once() && draft.enabled && never {
                     issues.push(task_issue(IssueField::Schedule, RunMessage::new("once_passed")));
+                } else if !schedule.is_once() && never {
+                    // 例如 2 月 31 日、只限定了已经过去的年份：永远不会触发
+                    issues
+                        .push(task_issue(IssueField::Schedule, RunMessage::new("schedule_never")));
                 }
             }
         },
@@ -147,7 +152,33 @@ fn check_actions(actions: &[AutomationAction], settings: &AutomationSettings) ->
     };
     let mut issues = Vec::new();
     collect_issues(actions, &Place::default(), &limits, &mut issues);
+    // 步骤 id 重复：问题、提前监听都按 id 对应到步骤，重复会指错地方
+    let mut seen = std::collections::HashSet::new();
+    let mut duplicates = Vec::new();
+    collect_duplicate_ids(actions, &mut seen, &mut duplicates);
+    for id in duplicates {
+        issues.push(DraftIssue {
+            action_id: Some(id),
+            field: IssueField::Step,
+            message: RunMessage::new("action_id_duplicate"),
+        });
+    }
     issues
+}
+
+fn collect_duplicate_ids<'a>(
+    actions: &'a [AutomationAction],
+    seen: &mut std::collections::HashSet<&'a str>,
+    duplicates: &mut Vec<String>,
+) {
+    for action in actions {
+        if !action.id().trim().is_empty() && !seen.insert(action.id()) {
+            duplicates.push(action.id().to_owned());
+        }
+        for branch in action.branches().into_iter().flatten() {
+            collect_duplicate_ids(branch, seen, duplicates);
+        }
+    }
 }
 
 struct Limits {
@@ -211,6 +242,21 @@ fn matcher_problems(matcher: &EventMatcher) -> Vec<(IssueField, RunMessage)> {
         .collect()
 }
 
+/// 找一个两边都是固定内容（没有变量、表达式）、至少一边不是数字、却用了大于小于的条件。
+fn fixed_text_order(group: &ConditionGroup) -> Option<(String, String)> {
+    group.items.iter().find_map(|item| match item {
+        ConditionItem::Group(inner) => fixed_text_order(inner),
+        ConditionItem::Condition(condition) => {
+            let ordering = !matches!(condition.op, CompareOp::Eq | CompareOp::Ne);
+            let fixed = |side: &str| !side.contains('{');
+            let both_numbers = expr::parse_number(&condition.left).is_some()
+                && expr::parse_number(&condition.right).is_some();
+            (ordering && fixed(&condition.left) && fixed(&condition.right) && !both_numbers)
+                .then(|| (condition.left.clone(), condition.right.clone()))
+        }
+    })
+}
+
 /// 一步的问题收集器。
 struct Issues<'a> {
     action_id: &'a str,
@@ -267,6 +313,16 @@ impl Issues<'_> {
         walk(group, &mut empty, &mut sides);
         if empty {
             self.push(IssueField::Condition, RunMessage::new("condition_required"));
+            return;
+        }
+        if let Some((left, right)) = fixed_text_order(group) {
+            // 两边都是写死的文字却比大小，执行时一定失败，保存时就拦下
+            self.push(
+                IssueField::Condition,
+                RunMessage::new("text_order_compare")
+                    .with("left", left)
+                    .with("right", right),
+            );
             return;
         }
         self.texts(IssueField::Condition, sides);
@@ -640,6 +696,48 @@ mod tests {
         );
         assert!(check(vec![nested.clone()]).is_ok());
         assert!(check(vec![repeat("2", "k", vec![nested])]).is_err());
+    }
+
+    #[test]
+    fn problems_that_would_only_show_up_at_run_time_are_caught_when_saving() {
+        let now = Utc::now();
+        let codes = |draft: &AutomationTaskDraft| -> Vec<String> {
+            check_draft(draft, now)
+                .into_iter()
+                .map(|issue| issue.message.code)
+                .collect()
+        };
+        // 2 月 31 日永远不会到
+        let never = draft(
+            AutomationTrigger::Schedule { cron_expression: "0 0 4 31 2 *".into() },
+            vec![command("say hi")],
+        );
+        assert_eq!(codes(&never), vec!["schedule_never"]);
+        // 步骤 id 重复
+        let duplicated = draft(daily(), vec![command("say a"), command("say b")]);
+        assert_eq!(codes(&duplicated), vec!["action_id_duplicate"]);
+        // 两边都是固定文字却比大小；有变量、两边都是数字的不算
+        let compare = |left: &str, right: &str| {
+            draft(
+                daily(),
+                vec![AutomationAction::If {
+                    id: "c".into(),
+                    condition: ConditionGroup {
+                        join: ConditionJoin::All,
+                        items: vec![ConditionItem::Condition(Condition {
+                            left: left.into(),
+                            op: CompareOp::Gt,
+                            right: right.into(),
+                        })],
+                    },
+                    on_true: vec![],
+                    on_false: vec![],
+                }],
+            )
+        };
+        assert_eq!(codes(&compare("Steve", "1")), vec!["text_order_compare"]);
+        assert!(codes(&compare("{n}", "1")).is_empty());
+        assert!(codes(&compare("2", "1.5")).is_empty());
     }
 
     #[test]

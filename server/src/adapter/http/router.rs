@@ -93,6 +93,10 @@ pub fn build_router(services: AppServices, assets: FrontendAssets<'static>) -> R
 
     let automation_routes = Router::new()
         .route("/instances/{server_id}/automation-tasks", get(handlers::automation_tasks))
+        .route(
+            "/instances/{server_id}/automation-file-problems",
+            get(handlers::automation_file_problems),
+        )
         .route("/automation-tasks", post(handlers::create_automation_task))
         .route(
             "/instances/{server_id}/automation-tasks/{task_id}",

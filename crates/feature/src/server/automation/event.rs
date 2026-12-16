@@ -334,7 +334,8 @@ pub fn is_state_event(kind: AutomationEventKind) -> bool {
     )
 }
 
-fn is_player_event(kind: AutomationEventKind) -> bool {
+/// 玩家类事件：可以按玩家筛选，带 `player` 变量。
+pub fn is_player_event(kind: AutomationEventKind) -> bool {
     matches!(
         kind,
         AutomationEventKind::PlayerJoin
@@ -455,7 +456,7 @@ impl ParsedLine {
 }
 
 impl CompiledMatcher {
-    /// 自定义规则编译不了时返回 `None`（保存时已校验，这里只防外部改坏的 sl.json）。
+    /// 自定义规则编译不了时返回 `None`（保存和读文件时都校验过，这里只是兜底）。
     pub fn new(matcher: &EventMatcher) -> Option<Self> {
         let custom = if matcher.event == AutomationEventKind::Custom {
             Some(CustomRule::compile(matcher)?)

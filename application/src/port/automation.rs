@@ -4,9 +4,10 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use sealantern_contract::AutomationServiceError;
 use sealantern_contract::automation::{
-    AutomationChanged, AutomationLogFormat, AutomationNotice, AutomationPlannedRun, AutomationRun,
-    AutomationRunPage, AutomationTask, AutomationTaskDraft, ConditionGroup, ConditionTextParse,
-    DraftInspection, LogPart, PatternTest, RunNowOutcome, SkippedTrigger, SkippedTriggerPage,
+    AutomationChanged, AutomationFileProblem, AutomationLogFormat, AutomationNotice,
+    AutomationPlannedRun, AutomationRun, AutomationRunPage, AutomationTask, AutomationTaskDraft,
+    ConditionGroup, ConditionTextParse, DraftInspection, LogPart, PatternTest, RunNowOutcome,
+    SkippedTrigger, SkippedTriggerPage,
 };
 use tokio::sync::broadcast;
 
@@ -25,7 +26,14 @@ pub enum DequeueTarget {
 /// 任务删除后也只能靠它找到记录。
 #[async_trait]
 pub trait AutomationService: Send + Sync {
+    /// 某服务器的任务，按创建时间排。读不出来的任务文件不在里面，见 [`Self::file_problems`]。
     async fn list(&self, server_id: &str) -> Result<Vec<AutomationTask>, AutomationServiceError>;
+
+    /// 某服务器读不出来、不会运行的任务文件（和写坏了的设置文件）。
+    async fn file_problems(
+        &self,
+        server_id: &str,
+    ) -> Result<Vec<AutomationFileProblem>, AutomationServiceError>;
 
     async fn get(
         &self,
@@ -40,11 +48,14 @@ pub trait AutomationService: Send + Sync {
 
     /// 修改任务。正在执行的那次按修改前的设置执行完，排队的和之后的按新设置；
     /// 改为停用时排队的移出。
+    /// `revision` 是打开编辑时任务的版本号（[`AutomationTask::revision`]）：文件在那之后
+    /// 被软件外面改过时拒绝保存（`FileChanged`）。为空时不检查。
     async fn update(
         &self,
         server_id: &str,
         task_id: &str,
         draft: AutomationTaskDraft,
+        revision: Option<&str>,
     ) -> Result<AutomationTask, AutomationServiceError>;
 
     /// 删除任务，记录保留。正在执行（包括还有排队）时拒绝。

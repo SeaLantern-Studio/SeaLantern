@@ -16,7 +16,7 @@ import {
   type LogPart,
   type PatternTest,
 } from "@api/automation";
-import { useServerStore } from "@stores/serverStore";
+import { useTaskServer } from "./taskServer";
 import SLDialog from "@components/common/SLDialog.vue";
 import {
   applyPatternTest,
@@ -70,7 +70,7 @@ const REFERENCE = [
   { token: "(?i)", key: "ignore_case" },
 ];
 
-const serverStore = useServerStore();
+const taskServer = useTaskServer();
 const draft = ref("");
 /** 测试区域的文字，和编辑器双向同步。 */
 const testText = ref("");
@@ -83,7 +83,7 @@ let requestSeq = 0;
 
 /** 读这台服务器最近的输出；没有日志时用示例。 */
 async function loadRecentLogs() {
-  const serverId = serverStore.currentServerId;
+  const serverId = taskServer.value;
   loadingLogs.value = true;
   try {
     const recent = serverId ? await recentServerLines(serverId, RECENT_LOG_LINES) : [];
@@ -123,7 +123,7 @@ async function reloadLogs() {
 // ---- 测试：输入停下来后交给后端 ----
 
 async function runTest() {
-  const serverId = serverStore.currentServerId;
+  const serverId = taskServer.value;
   if (!serverId || !props.visible) return;
   const seq = ++requestSeq;
   // 每一行都送去测，结果和编辑器的行一一对应

@@ -8,6 +8,7 @@ import { useServerStore } from "@stores/serverStore";
 import { isBrowserEnv } from "@api/tauri";
 import {
   automationApi,
+  type AutomationFileProblem,
   type AutomationPlannedRun,
   type AutomationRun,
   type AutomationTask,
@@ -18,6 +19,7 @@ import AutomationTaskCard, {
   type CardAction,
 } from "@components/views/automation/AutomationTaskCard.vue";
 import AutomationFilterMenu from "@components/views/automation/AutomationFilterMenu.vue";
+import FileProblemCard from "@components/views/automation/FileProblemCard.vue";
 import DateRangeMenu from "@components/views/automation/DateRangeMenu.vue";
 import ScheduleTimeline from "@components/views/automation/ScheduleTimeline.vue";
 import RunDetailDrawer from "@components/views/automation/RunDetailDrawer.vue";
@@ -68,6 +70,8 @@ const historyFocusRunId = ref<string | null>(null);
 const historyFocusSkipId = ref<string | null>(null);
 
 const tasks = ref<AutomationTask[]>([]);
+/** 读不出来、不会运行的任务文件。 */
+const fileProblems = ref<AutomationFileProblem[]>([]);
 const runs = ref<AutomationRun[]>([]);
 const skipped = ref<SkippedTrigger[]>([]);
 const planned = ref<AutomationPlannedRun[]>([]);
@@ -288,9 +292,13 @@ async function loadTasks(silent = false, reorder = !silent) {
   const seq = ++tasksSeq;
   if (!silent) loading.value = true;
   try {
-    const list = await automationApi.list(serverId.value);
+    const [list, problems] = await Promise.all([
+      automationApi.list(serverId.value),
+      automationApi.fileProblems(serverId.value),
+    ]);
     if (seq !== tasksSeq) return;
     tasks.value = list;
+    fileProblems.value = problems;
     cardError.value = null;
     now.value = Date.now();
     if (reorder) resort();
@@ -364,6 +372,7 @@ watch(serverId, () => {
   runFilters.value = { tasks: [], results: [], triggers: [] };
   detailOpen.value = false;
   historyOpen.value = false;
+  fileProblems.value = [];
   loadTasks();
 });
 
@@ -703,7 +712,12 @@ onDeactivated(() => {
     </div>
 
     <template v-else-if="tab === 'tasks'">
-      <div v-if="tasks.length === 0" class="auto-empty">
+      <!-- 写坏了的任务文件：改好之前不运行，改好后自动恢复 -->
+      <ul v-if="fileProblems.length > 0" class="auto-list auto-broken-list">
+        <FileProblemCard v-for="problem in fileProblems" :key="problem.file" :problem="problem" />
+      </ul>
+
+      <div v-if="tasks.length === 0 && fileProblems.length === 0" class="auto-empty">
         <div class="auto-empty-icon"><CalendarClock :size="28" /></div>
         <div class="auto-empty-title">{{ i18n.t("automation.empty_title") }}</div>
         <div class="auto-empty-desc">{{ i18n.t("automation.empty_desc") }}</div>
@@ -713,7 +727,7 @@ onDeactivated(() => {
         </cmz-button>
       </div>
 
-      <div v-else-if="visibleTasks.length === 0" class="auto-empty">
+      <div v-else-if="tasks.length > 0 && visibleTasks.length === 0" class="auto-empty">
         <div class="auto-empty-icon"><SearchX :size="26" /></div>
         <div class="auto-empty-title">{{ i18n.t("automation.no_match") }}</div>
         <cmz-button variant="outline" @click="((search = ''), clearFilters())">

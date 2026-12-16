@@ -18,7 +18,8 @@ use sealantern_contract::backup::BackupContentType;
 use sealantern_contract::console::ConsoleLogLine;
 use sealantern_core::instance::{InstanceId, InstanceSpec, LocalLaunch, StartupMode};
 use sealantern_feature::config::SettingsManager;
-use sealantern_feature::config::instance::{AutomationTaskEntry, DocumentStore};
+use sealantern_feature::server::automation::AutomationTaskEntry;
+use sealantern_feature::server::automation::task_store;
 use tokio::sync::broadcast;
 
 use super::engine::{Accepted, TriggerMode, schedule_trigger};
@@ -29,6 +30,16 @@ use crate::service::{
 };
 
 const SERVER: &str = "srv";
+
+/// 一个实例目录里读得出来的任务定义（按文件名）。
+async fn task_entries(dir: &std::path::Path) -> Vec<AutomationTaskEntry> {
+    task_store::scan(dir)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter_map(|file| file.parsed.ok().map(|document| document.entry))
+        .collect()
+}
 
 /// 测试服务器上一个任务的键。
 fn key(task_id: &str) -> TaskKey {
@@ -449,7 +460,7 @@ impl Fixture {
 }
 
 #[tokio::test]
-async fn tasks_are_written_to_the_instance_document() {
+async fn tasks_are_written_to_task_files() {
     let fixture = Fixture::new(false).await;
     let task = fixture
         .service
@@ -458,17 +469,15 @@ async fn tasks_are_written_to_the_instance_document() {
         .unwrap();
     assert!(task.next_run_at.is_some());
 
-    let document = DocumentStore::load(DocumentStore::path_for(&fixture.dir))
-        .await
-        .unwrap();
-    assert_eq!(document.get().automation.len(), 1);
-    assert_eq!(document.get().automation[0].name, "每日公告");
+    let entries = task_entries(&fixture.dir).await;
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].name, "每日公告");
 
     let mut changed = draft(vec![command("a1", "say bye", WhenUnmet::Skip)]);
     changed.name = "  晚间公告 ".into();
     let task = fixture
         .service
-        .update(SERVER, &task.id, changed)
+        .update(SERVER, &task.id, changed, None)
         .await
         .unwrap();
     assert_eq!(task.draft.name, "晚间公告");
@@ -479,10 +488,7 @@ async fn tasks_are_written_to_the_instance_document() {
 
     fixture.service.delete(SERVER, &task.id).await.unwrap();
     assert!(fixture.service.list(SERVER).await.unwrap().is_empty());
-    let document = DocumentStore::load(DocumentStore::path_for(&fixture.dir))
-        .await
-        .unwrap();
-    assert!(document.get().automation.is_empty());
+    assert!(task_entries(&fixture.dir).await.is_empty());
 }
 
 #[tokio::test]
@@ -879,10 +885,7 @@ async fn reaching_max_runs_disables_the_task() {
     assert!(!viewed.draft.enabled);
     assert_eq!(viewed.run_count, 2);
     assert!(viewed.next_run_at.is_none());
-    let document = DocumentStore::load(DocumentStore::path_for(&fixture.dir))
-        .await
-        .unwrap();
-    assert!(!document.get().automation[0].enabled);
+    assert!(!task_entries(&fixture.dir).await[0].enabled);
 
     // 重新启用后重新计数
     let viewed = fixture
@@ -1028,7 +1031,7 @@ async fn an_update_after_a_reload_still_renames_and_recounts() {
 
     let viewed = fixture
         .service
-        .update(SERVER, &task.id, changed)
+        .update(SERVER, &task.id, changed, None)
         .await
         .unwrap();
     assert_eq!(viewed.run_count, 0, "改了总执行次数要重新计数");
@@ -1466,7 +1469,7 @@ async fn a_manual_log_prefix_replaces_detection() {
     assert_eq!(runs[0].trigger.variables["player"], "Steve");
     assert!(!fixture.host().commands().contains(&"list".to_owned()));
 
-    // 存在 sl.json 里，服务器重新启动后照样用
+    // 存在设置文件里，服务器重新启动后照样用
     fixture.host().change(ServerLifecycleKind::Started);
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert_eq!(
@@ -1633,7 +1636,7 @@ async fn restart_after_gap(
     sealantern_feature::server::automation::store::set_checked_until(&database, &task.id, base)
         .await
         .unwrap();
-    // 内存里的状态清掉，像软件重新启动一样从 sl.json 和数据库读入
+    // 内存里的状态清掉，像软件重新启动一样从任务文件和数据库读入
     fixture.service.runtime.lock().await.tasks.clear();
     fixture.service.reload_all().await.unwrap();
     (task.id, base)
@@ -2180,7 +2183,13 @@ async fn inspect_draft_reports_problems_preview_and_early_listens() {
         when(
             "if",
             condition("{x}", CompareOp::Eq, "1"),
-            vec![command("c2", "list", WhenUnmet::Fail), listen(custom("x"), 5, vec![], vec![])],
+            vec![command("c2", "list", WhenUnmet::Fail), {
+                let mut inner = listen(custom("x"), 5, vec![], vec![]);
+                if let AutomationAction::Listen { id, .. } = &mut inner {
+                    *id = "l2".into();
+                }
+                inner
+            }],
             vec![],
         ),
     ]);
@@ -2209,7 +2218,7 @@ async fn inspect_draft_reports_problems_preview_and_early_listens() {
     assert_eq!(inspection.early_listens[0], listens[1]);
 }
 
-/// 复制实例目录后，两台服务器的 sl.json 里有同 ID 的任务：各管各的，互不影响（R1）。
+/// 复制实例目录后，两台服务器有同 ID 的任务：各管各的，互不影响（R1）。
 #[tokio::test]
 async fn copied_instances_keep_tasks_with_the_same_id_apart() {
     const COPY: &str = "copy";
@@ -2228,28 +2237,18 @@ async fn copied_instances_keep_tasks_with_the_same_id_apart() {
         .await
         .unwrap();
 
-    // 复制实例目录：副本的 sl.json 里是同样的任务
+    // 复制实例目录：副本里是同样的任务文件
     let copy_dir = fixture.dir.parent().unwrap().join(COPY);
     std::fs::create_dir_all(&copy_dir).unwrap();
     InstanceService::create(fixture.service.instance.as_ref(), spec_for(COPY, copy_dir.clone()))
         .await
         .unwrap();
-    let original = DocumentStore::load(DocumentStore::path_for(&fixture.dir))
-        .await
-        .unwrap()
-        .get()
-        .automation
-        .clone();
-    let mut copied = DocumentStore::load(DocumentStore::path_for(&copy_dir))
-        .await
-        .unwrap();
-    copied
-        .update(move |document| {
-            document.automation = original;
-            Ok(true)
-        })
-        .await
-        .unwrap();
+    let copied_tasks = task_store::tasks_dir(&copy_dir);
+    std::fs::create_dir_all(&copied_tasks).unwrap();
+    for file in std::fs::read_dir(task_store::tasks_dir(&fixture.dir)).unwrap() {
+        let file = file.unwrap();
+        std::fs::copy(file.path(), copied_tasks.join(file.file_name())).unwrap();
+    }
 
     // 两边各读一份，定时重读之后也不会合成一个
     assert_eq!(fixture.service.list(COPY).await.unwrap().len(), 2);
@@ -2369,10 +2368,7 @@ async fn copied_instances_keep_tasks_with_the_same_id_apart() {
             .unwrap()
             .is_some()
     );
-    let own_document = DocumentStore::load(DocumentStore::path_for(&fixture.dir))
-        .await
-        .unwrap();
-    assert_eq!(own_document.get().automation.len(), 2);
+    assert_eq!(task_entries(&fixture.dir).await.len(), 2);
 }
 
 /// 取消只认指定的那一次：已经换成下一次时不取消（连点、页面没刷新）。
@@ -2417,4 +2413,163 @@ async fn cancel_only_stops_the_given_run() {
         .unwrap();
     fixture.settle(&task.id).await;
     assert_eq!(fixture.only_run(&task.id).await.status, RunStatus::Cancelled);
+}
+
+/// 改名时文件跟着改名；保存前文件被外面改过就拒绝保存，不覆盖。
+#[tokio::test]
+async fn task_files_follow_renames_and_refuse_stale_saves() {
+    let fixture = Fixture::new(false).await;
+    let task = fixture
+        .service
+        .create(draft(vec![command("a1", "say hi", WhenUnmet::Skip)]))
+        .await
+        .unwrap();
+    let tasks_dir = task_store::tasks_dir(&fixture.dir);
+    assert!(tasks_dir.join("每日公告.yaml").is_file());
+
+    let mut renamed = draft(vec![command("a1", "say hi", WhenUnmet::Skip)]);
+    renamed.name = "晚间公告".into();
+    let task = fixture
+        .service
+        .update(SERVER, &task.id, renamed.clone(), Some(&task.revision))
+        .await
+        .unwrap();
+    assert!(!tasks_dir.join("每日公告.yaml").exists());
+    let path = tasks_dir.join("晚间公告.yaml");
+    assert!(path.is_file());
+
+    // 外面改了文件：旧的版本号保存被拒绝
+    let text = std::fs::read_to_string(&path)
+        .unwrap()
+        .replace("say hi", "say changed");
+    std::fs::write(&path, text).unwrap();
+    let error = fixture
+        .service
+        .update(SERVER, &task.id, renamed.clone(), Some(&task.revision))
+        .await
+        .unwrap_err();
+    assert_eq!(error, AutomationServiceError::FileChanged);
+    assert!(
+        std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("say changed")
+    );
+
+    // 重新打开（拿到新版本号）就能保存
+    let fresh = fixture
+        .service
+        .get(SERVER, &task.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_ne!(fresh.revision, task.revision);
+    fixture
+        .service
+        .update(SERVER, &task.id, renamed, Some(&fresh.revision))
+        .await
+        .unwrap();
+}
+
+/// 软件外面改的、写坏的、重复 id 的文件：改的生效；坏的不运行、报出来，改好后恢复。
+#[tokio::test]
+async fn hand_edited_task_files() {
+    let fixture = Fixture::new(false).await;
+    let _ = fixture.service.list(SERVER).await.unwrap();
+    fixture.service.reload_all().await.unwrap();
+    let tasks_dir = task_store::tasks_dir(&fixture.dir);
+    std::fs::create_dir_all(&tasks_dir).unwrap();
+    let good = "version: 1\nid: hello\nname: 打招呼\ntrigger:\n  schedule: '0 0 4 * * *'\nsteps:\n  - command: say hi\n";
+    std::fs::write(tasks_dir.join("hello.yaml"), good).unwrap();
+
+    // 每两秒的检查会发现新文件
+    fixture.service.check_files().await;
+    let listed = fixture.service.list(SERVER).await.unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].id, "hello");
+    assert!(
+        fixture
+            .service
+            .file_problems(SERVER)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    // 写坏：任务不运行、不在列表里，问题带文件名和行列
+    std::fs::write(tasks_dir.join("hello.yaml"), good.replace("- command", "- comand")).unwrap();
+    fixture.service.check_files().await;
+    assert!(fixture.service.list(SERVER).await.unwrap().is_empty());
+    let problems = fixture.service.file_problems(SERVER).await.unwrap();
+    assert_eq!(problems.len(), 1);
+    assert_eq!(problems[0].file, "hello.yaml");
+    assert_eq!(problems[0].task_id.as_deref(), Some("hello"));
+    assert_eq!(problems[0].message.code, "file_unknown_key");
+    assert_eq!(problems[0].message.params["key"], "comand");
+    assert_eq!(problems[0].line, Some(7));
+    assert_eq!(
+        fixture.service.run_now(SERVER, "hello").await.unwrap_err(),
+        AutomationServiceError::TaskNotFound
+    );
+
+    // 改好后自动恢复
+    std::fs::write(tasks_dir.join("hello.yaml"), good).unwrap();
+    fixture.service.check_files().await;
+    assert_eq!(fixture.service.list(SERVER).await.unwrap().len(), 1);
+
+    // 内容检查不通过（空命令）：报出第几步
+    std::fs::write(
+        tasks_dir.join("hello.yaml"),
+        good.replace("- command: say hi", "- wait: 1s\n  - command: ''"),
+    )
+    .unwrap();
+    let problems = fixture.service.file_problems(SERVER).await.unwrap();
+    assert_eq!(problems[0].step, Some(2));
+    std::fs::write(tasks_dir.join("hello.yaml"), good).unwrap();
+
+    // 两个文件 id 重复：两个都不运行
+    std::fs::write(tasks_dir.join("copy.yaml"), good).unwrap();
+    assert!(fixture.service.list(SERVER).await.unwrap().is_empty());
+    let problems = fixture.service.file_problems(SERVER).await.unwrap();
+    assert_eq!(problems.len(), 2);
+    assert!(
+        problems
+            .iter()
+            .all(|problem| problem.message.code == "file_duplicate_id")
+    );
+    std::fs::remove_file(tasks_dir.join("copy.yaml")).unwrap();
+    assert_eq!(fixture.service.list(SERVER).await.unwrap().len(), 1);
+}
+
+/// 任务文件没了（手删）：记录标成已删除；放回来以后去掉标记。
+#[tokio::test]
+async fn vanished_task_files_mark_their_runs() {
+    let fixture = Fixture::new(false).await;
+    fixture.host().set_running(true);
+    let task = fixture
+        .service
+        .create(draft(vec![command("a1", "say hi", WhenUnmet::Skip)]))
+        .await
+        .unwrap();
+    fixture.service.run_now(SERVER, &task.id).await.unwrap();
+    fixture.settle(&task.id).await;
+    let path = task_store::tasks_dir(&fixture.dir).join("每日公告.yaml");
+    let text = std::fs::read_to_string(&path).unwrap();
+
+    std::fs::remove_file(&path).unwrap();
+    assert!(fixture.service.list(SERVER).await.unwrap().is_empty());
+    let page = fixture
+        .service
+        .task_runs(SERVER, &task.id, None, 10)
+        .await
+        .unwrap();
+    assert!(page.runs[0].task_deleted);
+
+    std::fs::write(&path, text).unwrap();
+    assert_eq!(fixture.service.list(SERVER).await.unwrap().len(), 1);
+    let page = fixture
+        .service
+        .task_runs(SERVER, &task.id, None, 10)
+        .await
+        .unwrap();
+    assert!(!page.runs[0].task_deleted);
 }

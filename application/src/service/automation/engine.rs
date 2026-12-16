@@ -125,7 +125,7 @@ enum Decision {
     Ignore,
 }
 
-/// 一次执行刚开始时的进度；任务没有动作时为空（外部改坏的 sl.json）。
+/// 一次执行刚开始时的进度；任务没有动作时为空（读文件时会检查，这里只是兜底）。
 /// 排队数不在这里记，读的时候按队列长度填（`task_view`）。
 fn initial_progress(actions: &[AutomationAction], run_id: &str) -> Option<RunningState> {
     actions.first().map(|action| RunningState {
@@ -291,7 +291,7 @@ impl<H: AutomationHost> CoreAutomationService<H> {
             let slot = runtime
                 .tasks
                 .get_mut(key)
-                .filter(|slot| !slot.deleting)
+                .filter(|slot| slot.accepts_triggers())
                 .ok_or(AutomationServiceError::TaskNotFound)?;
             let settings = slot.entry.settings.clone();
             let decision = if (!manual && !slot.entry.enabled) || slot.entry.actions.is_empty() {
@@ -370,7 +370,7 @@ impl<H: AutomationHost> CoreAutomationService<H> {
                 .await
                 .map_err(storage_error)?;
             if max_runs.is_some_and(|max| count >= max) {
-                self.auto_disable(key, &dir).await;
+                self.auto_disable(key).await;
             }
         }
         self.changed(server_id, task_id);
@@ -378,26 +378,22 @@ impl<H: AutomationHost> CoreAutomationService<H> {
     }
 
     /// 总执行次数用完后自动停用。这一次照常执行，排队的也不移出。
-    async fn auto_disable(&self, key: &TaskKey, dir: &std::path::Path) {
-        let task_id = key.task_id.as_str();
-        let id = task_id.to_owned();
+    async fn auto_disable(&self, key: &TaskKey) {
+        let _sync = self.sync_lock.lock().await;
         let result = self
-            .write_entry(dir, move |entries| match entries.iter_mut().find(|item| item.id == id) {
-                Some(item) => {
-                    item.enabled = false;
-                    true
-                }
-                None => false,
-            })
+            .rewrite_task(key, None, |entry| entry.enabled = false)
             .await;
-        if let Err(error) = result {
-            tracing::warn!(target: TARGET, task_id, error = %error, "failed to disable task after max runs");
-            return;
-        }
         let mut runtime = self.runtime.lock().await;
         if let Some(slot) = runtime.tasks.get_mut(key) {
+            // 文件写不进去也在内存里停用，不超过总执行次数
             slot.entry.enabled = false;
             slot.next_due = None;
+            match result {
+                Ok((_, _, file)) => slot.file = file,
+                Err(error) => {
+                    tracing::warn!(target: TARGET, task_id = key.task_id, error = %error, "failed to disable task after max runs");
+                }
+            }
         }
     }
 

@@ -10,9 +10,6 @@
 
 use std::path::{Path, PathBuf};
 
-use sealantern_contract::automation::{
-    AutomationAction, AutomationSettings, AutomationTaskDraft, AutomationTrigger,
-};
 use sealantern_core::instance::{
     Instance, InstanceId, InstanceSpec, LocalLaunch, ServerMetadataSnapshot, StartupMode,
 };
@@ -69,15 +66,6 @@ pub struct InstanceDocument {
     #[serde(default)]
     pub startup: StartupSpec,
 
-    /// 实例的自动任务（只存定义；执行记录和计数在实例数据库里）。
-    #[serde(default)]
-    pub automation: Vec<AutomationTaskEntry>,
-
-    /// 自动任务用的日志前缀正则，用户手动填写。为空时自动识别（核心类型的内置格式，
-    /// 启动后发 `list` 校准）；填了就一直按它分开前缀和正文，不再发 `list`。
-    #[serde(default)]
-    pub automation_log_prefix: Option<String>,
-
     /// 最近一次运行时采集的服务器元数据快照。
     #[serde(default)]
     pub server_metadata: Option<ServerMetadataSnapshot>,
@@ -109,8 +97,6 @@ impl InstanceDocument {
             mc_version: Some(instance.game_version.clone()),
             required_java: instance.required_java,
             startup: StartupSpec::try_from_instance(instance)?,
-            automation: Vec::new(),
-            automation_log_prefix: None,
             server_metadata: instance.server_metadata.clone(),
             created_at_unix_secs: Some(instance.created_at_unix_secs),
             last_started_at_unix_secs: instance.last_started_at_unix_secs,
@@ -322,52 +308,6 @@ impl StartupSpec {
             .normalize_and_validate()
             .map_err(|error| DocumentError::invalid(error.to_string()))?;
         Ok(())
-    }
-}
-
-/// 实例的一个自动任务定义（等价于 `AutomationTaskDraft`，归属由所在文档隐含）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AutomationTaskEntry {
-    pub id: String,
-    pub name: String,
-    #[serde(default)]
-    pub icon: Option<String>,
-    #[serde(default)]
-    pub icon_color: Option<String>,
-    pub enabled: bool,
-    pub trigger: AutomationTrigger,
-    pub actions: Vec<AutomationAction>,
-    #[serde(default)]
-    pub settings: AutomationSettings,
-}
-
-impl AutomationTaskEntry {
-    /// 由提交的内容建立条目（丢弃 `server_id`）。
-    pub fn from_draft(id: String, draft: AutomationTaskDraft) -> Self {
-        Self {
-            id,
-            name: draft.name,
-            icon: draft.icon,
-            icon_color: draft.icon_color,
-            enabled: draft.enabled,
-            trigger: draft.trigger,
-            actions: draft.actions,
-            settings: draft.settings,
-        }
-    }
-
-    /// 转换为契约层的提交内容；`server_id` 由所属实例补充。
-    pub fn to_draft(&self, server_id: &str) -> AutomationTaskDraft {
-        AutomationTaskDraft {
-            server_id: server_id.to_string(),
-            name: self.name.clone(),
-            icon: self.icon.clone(),
-            icon_color: self.icon_color.clone(),
-            enabled: self.enabled,
-            trigger: self.trigger.clone(),
-            actions: self.actions.clone(),
-            settings: self.settings.clone(),
-        }
     }
 }
 
@@ -647,8 +587,6 @@ mod tests {
                 ..StartupSpec::default()
             }
             .with_port(25565),
-            automation: Vec::new(),
-            automation_log_prefix: None,
             server_metadata: None,
             created_at_unix_secs: Some(1_700_000_000),
             last_started_at_unix_secs: None,
@@ -942,35 +880,14 @@ mod tests {
     }
 
     #[test]
-    fn automation_entry_round_trips_through_the_draft() {
-        let draft = AutomationTaskDraft {
-            server_id: "instance-a".to_string(),
-            name: "Nightly restart".to_string(),
-            icon: None,
-            icon_color: None,
-            enabled: true,
-            trigger: AutomationTrigger::Schedule {
-                cron_expression: "0 0 4 * * *".to_string(),
-            },
-            actions: vec![AutomationAction::Restart {
-                id: "a1".to_string(),
-                wait_ready: true,
-                timeout_seconds: 300,
-            }],
-            settings: AutomationSettings::default(),
-        };
-
-        let entry = AutomationTaskEntry::from_draft("task-1".to_string(), draft.clone());
-        assert_eq!(entry.to_draft("instance-a"), draft);
-    }
-
-    #[test]
-    fn documents_written_with_the_old_cron_field_still_load() {
-        // v1.3.1 写出的 sl.json 带一个空的 `cron`，改名后直接忽略。
+    fn documents_with_old_task_fields_still_load() {
+        // v1.3.1 写出的 sl.json 带一个空的 `cron`，开发版写过 `automation`（自动任务现在存在
+        // `.sealantern/automation/` 下），都直接忽略。
         let mut value = serde_json::to_value(base_document()).expect("serialize");
-        value.as_object_mut().unwrap().remove("automation");
         value["cron"] = serde_json::json!([]);
+        value["automation"] = serde_json::json!([]);
+        value["automation_log_prefix"] = serde_json::json!("^x");
         let document: InstanceDocument = serde_json::from_value(value).expect("deserialize");
-        assert!(document.automation.is_empty());
+        assert_eq!(document, base_document());
     }
 }

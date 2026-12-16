@@ -11,7 +11,7 @@ import {
   type AutomationLogFormat,
   type EventMatcher,
 } from "@api/automation";
-import { useServerStore } from "@stores/serverStore";
+import { useTaskServer } from "./taskServer";
 import { EVENT_GROUPS, PLAYER_EVENTS, eventLabel } from "./automationText";
 import { matcherVariables } from "./actionTree";
 import RegexMatchField from "./RegexMatchField.vue";
@@ -49,7 +49,7 @@ const isPlayerEvent = computed(() => PLAYER_EVENTS.includes(props.matcher.event)
 
 const variables = computed(() => matcherVariables(props.matcher));
 
-const serverStore = useServerStore();
+const taskServer = useTaskServer();
 
 // ---- 这台服务器的日志格式：认不出时内置日志事件不会触发 ----
 const logFormat = ref<AutomationLogFormat | null>(null);
@@ -57,7 +57,7 @@ const logFormat = ref<AutomationLogFormat | null>(null);
 const editingLogFormat = ref(false);
 
 onMounted(async () => {
-  const serverId = serverStore.currentServerId;
+  const serverId = taskServer.value;
   if (!serverId) return;
   try {
     logFormat.value = await automationApi.logFormat(serverId);
@@ -177,9 +177,9 @@ const formatUnknown = computed(
     <span class="auto-hint">{{ i18n.t("automation.variables_hint") }}</span>
   </div>
   <LogFormatDialog
-    v-if="serverStore.currentServerId"
+    v-if="taskServer"
     :visible="editingLogFormat"
-    :server-id="serverStore.currentServerId"
+    :server-id="taskServer"
     @close="editingLogFormat = false"
     @saved="(format: AutomationLogFormat) => (logFormat = format)"
   />

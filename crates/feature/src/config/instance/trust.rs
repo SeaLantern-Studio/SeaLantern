@@ -350,8 +350,6 @@ mod tests {
                     port: 25565,
                     ..StartupSpec::default()
                 },
-                automation: Vec::new(),
-                automation_log_prefix: None,
                 server_metadata: None,
                 created_at_unix_secs: None,
                 last_started_at_unix_secs: None,
