@@ -1,6 +1,10 @@
 _version: 1
 "automation.backup_config": "Cấu hình"
 "automation.backup_core": "Nhân"
+"automation.backup_error_invalid_input": "Nội dung cần sao lưu không tồn tại hoặc cài đặt sao lưu sai"
+"automation.backup_error_not_found": "Không tìm thấy máy chủ"
+"automation.backup_error_operation_failed": "Ghi tệp sao lưu thất bại"
+"automation.backup_error_server_running": "Máy chủ đang chạy; hãy dừng trước"
 "automation.backup_logs": "Nhật ký"
 "automation.backup_plugins": "Plugin"
 "automation.backup_world": "Thế giới"

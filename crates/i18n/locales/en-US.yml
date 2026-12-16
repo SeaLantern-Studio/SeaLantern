@@ -1,6 +1,10 @@
 _version: 1
 "automation.backup_config": "Config"
 "automation.backup_core": "Core"
+"automation.backup_error_invalid_input": "The content to back up doesn't exist, or the backup settings are invalid"
+"automation.backup_error_not_found": "The server can't be found"
+"automation.backup_error_operation_failed": "Writing the backup file failed"
+"automation.backup_error_server_running": "The server is running; stop it first"
 "automation.backup_logs": "Logs"
 "automation.backup_plugins": "Plugins"
 "automation.backup_world": "World"

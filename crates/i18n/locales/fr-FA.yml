@@ -1,6 +1,10 @@
 _version: 1
 "automation.backup_config": "Configuration"
 "automation.backup_core": "Cœur"
+"automation.backup_error_invalid_input": "Le contenu à sauvegarder n'existe pas ou les réglages de sauvegarde sont invalides"
+"automation.backup_error_not_found": "Serveur introuvable"
+"automation.backup_error_operation_failed": "Échec de l'écriture du fichier de sauvegarde"
+"automation.backup_error_server_running": "Le serveur tourne ; arrêtez-le d'abord"
 "automation.backup_logs": "Journaux"
 "automation.backup_plugins": "Plugins"
 "automation.backup_world": "Monde"

@@ -1,6 +1,10 @@
 _version: 1
 "automation.backup_config": "Konfiguration"
 "automation.backup_core": "Kern"
+"automation.backup_error_invalid_input": "Die zu sichernden Inhalte fehlen oder die Sicherungseinstellungen sind ungültig"
+"automation.backup_error_not_found": "Server nicht gefunden"
+"automation.backup_error_operation_failed": "Schreiben der Sicherungsdatei fehlgeschlagen"
+"automation.backup_error_server_running": "Der Server läuft; zuerst stoppen"
 "automation.backup_logs": "Logs"
 "automation.backup_plugins": "Plugins"
 "automation.backup_world": "Welt"

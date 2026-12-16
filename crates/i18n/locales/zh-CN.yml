@@ -1,6 +1,10 @@
 _version: 1
 "automation.backup_config": "配置"
 "automation.backup_core": "核心"
+"automation.backup_error_invalid_input": "要备份的内容不存在，或备份设置有误"
+"automation.backup_error_not_found": "找不到这台服务器"
+"automation.backup_error_operation_failed": "写备份文件失败"
+"automation.backup_error_server_running": "服务器正在运行，要先停止"
 "automation.backup_logs": "日志"
 "automation.backup_plugins": "插件"
 "automation.backup_world": "世界"

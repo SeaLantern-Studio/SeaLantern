@@ -1,6 +1,10 @@
 _version: 1
 "automation.backup_config": "Configuración"
 "automation.backup_core": "Núcleo"
+"automation.backup_error_invalid_input": "El contenido a respaldar no existe o la configuración de copia es inválida"
+"automation.backup_error_not_found": "No se encuentra el servidor"
+"automation.backup_error_operation_failed": "No se pudo escribir el archivo de copia"
+"automation.backup_error_server_running": "El servidor está en marcha; detenlo primero"
 "automation.backup_logs": "Registros"
 "automation.backup_plugins": "Plugins"
 "automation.backup_world": "Mundo"

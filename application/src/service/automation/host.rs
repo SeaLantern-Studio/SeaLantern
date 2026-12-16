@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use sealantern_contract::BackupServiceError;
 use sealantern_contract::backup::{BackupContentType, CreateBackupRequest};
 use sealantern_contract::server::ServerState;
 use sealantern_contract::settings::AUTOMATION_SKIP_KEEP_MAX;
@@ -109,8 +110,24 @@ impl AutomationHost for ServerHost {
         server_id: &str,
         contents: &[BackupContentType],
     ) -> Result<String, HostError> {
+        // 失败原因写进执行记录，按软件语言说（备份服务的错误原文是英文的）
+        let language = self.language().await;
+        let explain = |error: BackupServiceError| {
+            let code = serde_json::to_value(error)
+                .ok()
+                .and_then(|value| value.as_str().map(str::to_owned))
+                .unwrap_or_default();
+            let key = format!("automation.backup_error_{code}");
+            HostError {
+                detail: if sealantern_i18n::has(&language, &key) {
+                    sealantern_i18n::t(&language, &key, &[])
+                } else {
+                    error.to_string()
+                },
+            }
+        };
         // 格式和压缩级别用这个服务器备份设置里的默认值
-        let settings = self.backup.settings(server_id).await?;
+        let settings = self.backup.settings(server_id).await.map_err(explain)?;
         let item = self
             .backup
             .create(CreateBackupRequest {
@@ -120,7 +137,8 @@ impl AutomationHost for ServerHost {
                 compression_level: settings.compression_level,
                 name: None,
             })
-            .await?;
+            .await
+            .map_err(explain)?;
         Ok(item.name)
     }
 

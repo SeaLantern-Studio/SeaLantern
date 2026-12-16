@@ -1,6 +1,10 @@
 _version: 1
 "automation.backup_config": "Конфигурация"
 "automation.backup_core": "Ядро"
+"automation.backup_error_invalid_input": "Нет содержимого для копии или настройки резервного копирования неверны"
+"automation.backup_error_not_found": "Сервер не найден"
+"automation.backup_error_operation_failed": "Не удалось записать файл копии"
+"automation.backup_error_server_running": "Сервер работает; сначала остановите его"
 "automation.backup_logs": "Логи"
 "automation.backup_plugins": "Плагины"
 "automation.backup_world": "Мир"

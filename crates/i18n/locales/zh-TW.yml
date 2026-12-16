@@ -1,6 +1,10 @@
 _version: 1
 "automation.backup_config": "設定"
 "automation.backup_core": "核心"
+"automation.backup_error_invalid_input": "要備份的內容不存在，或備份設定有誤"
+"automation.backup_error_not_found": "找不到這台伺服器"
+"automation.backup_error_operation_failed": "寫入備份檔案失敗"
+"automation.backup_error_server_running": "伺服器正在執行，要先停止"
 "automation.backup_logs": "日誌"
 "automation.backup_plugins": "外掛"
 "automation.backup_world": "世界"

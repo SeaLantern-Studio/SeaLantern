@@ -1,6 +1,10 @@
 _version: 1
 "automation.backup_config": "設定"
 "automation.backup_core": "コア"
+"automation.backup_error_invalid_input": "バックアップ対象がないか、バックアップ設定に誤りがあります"
+"automation.backup_error_not_found": "サーバーが見つかりません"
+"automation.backup_error_operation_failed": "バックアップファイルの書き込みに失敗しました"
+"automation.backup_error_server_running": "サーバーが実行中です。先に停止してください"
 "automation.backup_logs": "ログ"
 "automation.backup_plugins": "プラグイン"
 "automation.backup_world": "ワールド"
