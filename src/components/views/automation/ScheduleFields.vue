@@ -3,12 +3,7 @@
 import { computed, ref } from "vue";
 import { CalendarClock, CalendarDays, ChevronDown } from "lucide-vue-next";
 import { i18n } from "@language";
-import {
-  INTERVAL_MAX,
-  validateSchedule,
-  type ScheduleForm,
-  type ScheduleKind,
-} from "@utils/cronSchedule";
+import { validateSchedule, type ScheduleForm, type ScheduleKind } from "@utils/cronSchedule";
 import { toDateKey } from "@utils/dateKey";
 import {
   describeSchedule,
@@ -31,6 +26,8 @@ const props = defineProps<{
   nextRunAt: string | null;
   /** 定时按哪个时区算（后端本机的）；取不到时为空。 */
   timeZone: string | null;
+  /** 「每隔几分钟」的上限（后端给的）；还没查到时为 0，不显示说明。 */
+  intervalMax: number;
 }>();
 
 const emit = defineEmits<{ expressionBlur: [] }>();
@@ -107,8 +104,8 @@ const preview = computed(() => {
         <span>{{ i18n.t("automation.schedule_interval_unit") }}</span>
         <p v-if="errors.interval" class="auto-error">{{ errors.interval }}</p>
       </div>
-      <p class="auto-hint">
-        {{ i18n.t("automation.schedule_interval_hint", { max: INTERVAL_MAX }) }}
+      <p v-if="intervalMax > 0" class="auto-hint">
+        {{ i18n.t("automation.schedule_interval_hint", { max: intervalMax }) }}
       </p>
     </div>
   </div>

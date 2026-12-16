@@ -418,6 +418,41 @@ pub fn compile_pattern(pattern: &str) -> Result<Option<Regex>, regex::Error> {
     }
 }
 
+/// 服务器崩溃事件带出的退出码变量名。
+pub const CRASH_EXIT_CODE: &str = "exit_code";
+
+/// 事件带出的变量名（编辑页列出可用变量）：内置事件是固定的几个，自定义规则是两个正则里的
+/// 命名分组（编译不了的正则不算），顺序和执行时填变量的一致。
+pub fn matcher_variable_names(matcher: &EventMatcher) -> Vec<String> {
+    match matcher.event {
+        AutomationEventKind::Custom => {
+            let mut names: Vec<String> = Vec::new();
+            for (_, pattern) in matcher_patterns(matcher) {
+                if let Ok(Some(regex)) = compile_pattern(pattern) {
+                    for name in regex.capture_names().flatten() {
+                        if !names.iter().any(|known| known == name) {
+                            names.push(name.to_owned());
+                        }
+                    }
+                }
+            }
+            names
+        }
+        AutomationEventKind::ServerCrashed => vec![CRASH_EXIT_CODE.to_owned()],
+        kind => BUILT_INS
+            .iter()
+            .find(|rule| rule.kind == kind)
+            .map(|rule| rule.names.iter().map(|name| (*name).to_owned()).collect())
+            .unwrap_or_default(),
+    }
+}
+
+/// 正则里的命名分组，按出现的顺序；编译不了时为空。
+fn group_names(regex: Option<&Regex>) -> Vec<String> {
+    regex
+        .map_or_else(Vec::new, |regex| regex.capture_names().flatten().map(str::to_owned).collect())
+}
+
 /// 自定义规则的两个正则，按 [`LogPart`] 对应。
 pub fn matcher_patterns(matcher: &EventMatcher) -> [(LogPart, &str); 2] {
     [
@@ -599,7 +634,11 @@ pub fn test_pattern(
         .iter()
         .map(|line| test_line(&ParsedLine::new(line, format), part, regex.as_ref()))
         .collect();
-    PatternTest { error, lines }
+    PatternTest {
+        error,
+        lines,
+        groups: group_names(regex.as_ref()),
+    }
 }
 
 /// 试一个手动填写的前缀：每行拆成前缀和正文两段，前缀对不上的行只有正文一段。
@@ -610,6 +649,7 @@ pub fn test_prefix(prefix: &str, lines: &[String]) -> PatternTest {
         Err(error) => PatternTest {
             error: Some(error.to_string()),
             lines: Vec::new(),
+            groups: Vec::new(),
         },
     }
 }

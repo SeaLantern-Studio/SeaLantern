@@ -160,6 +160,7 @@ pub fn build_router(services: AppServices, assets: FrontendAssets<'static>) -> R
             post(handlers::test_automation_pattern),
         )
         .route("/automation-draft-inspect", post(handlers::inspect_automation_draft))
+        .route("/automation-default-settings", get(handlers::get_automation_default_settings))
         .route("/automation-condition-format", post(handlers::format_automation_condition))
         .route("/automation-condition-parse", post(handlers::parse_automation_condition));
 

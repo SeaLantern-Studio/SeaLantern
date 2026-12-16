@@ -9,8 +9,9 @@ use serde::Deserialize;
 use sealantern_application::port::{AutomationService, DequeueTarget};
 use sealantern_contract::automation::{
     AutomationFileProblem, AutomationLogFormat, AutomationPlannedRun, AutomationRun,
-    AutomationRunPage, AutomationTask, AutomationTaskDraft, ConditionGroup, ConditionTextParse,
-    DraftInspection, LogPart, PatternTest, RunNowOutcome, SkippedTrigger, SkippedTriggerPage,
+    AutomationRunPage, AutomationSettings, AutomationTask, AutomationTaskDraft, ConditionGroup,
+    ConditionTextParse, DraftInspection, LogPart, PatternTest, RunNowOutcome, SkippedTrigger,
+    SkippedTriggerPage,
 };
 
 use super::super::error::HttpError;
@@ -317,6 +318,11 @@ pub async fn inspect_automation_draft(
 #[derive(Debug, Deserialize)]
 pub struct ConditionFormatRequest {
     pub condition: ConditionGroup,
+}
+
+/// `GET /api/automation-default-settings`：新任务的默认执行规则。
+pub async fn get_automation_default_settings() -> Json<AutomationSettings> {
+    Json(AutomationSettings::default())
 }
 
 /// `POST /api/automation-condition-format`：条件树写成表达式并排好格式。

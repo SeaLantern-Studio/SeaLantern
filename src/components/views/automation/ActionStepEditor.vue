@@ -16,10 +16,8 @@ import {
   flatten,
   type ActionLocation,
   type StepErrors,
+  varToken,
 } from "./actionTree";
-
-/** 变量在命令里的写法，例如 {player}。 */
-const varToken = (name: string) => `{${name}}`;
 
 const props = defineProps<{
   location: ActionLocation;
@@ -27,7 +25,8 @@ const props = defineProps<{
   number: number;
   /** 这一步可以使用的变量。 */
   variables: string[];
-  listenMaxSeconds: number;
+  /** 监听步骤等到的事件带出的变量（后端算的）。 */
+  listenVariables: string[];
   errors: StepErrors;
   /** 会在命令发出前就开始监听（后端算的）。 */
   listensEarly: boolean;
@@ -462,6 +461,7 @@ const loopWithoutWait = computed(
         </div>
         <EventMatcherFields
           :matcher="action.matcher"
+          :variables="listenVariables"
           :errors="{ prefix_pattern: errors.prefix_pattern, body_pattern: errors.body_pattern }"
         />
       </template>

@@ -59,6 +59,7 @@ impl HttpError {
             AutomationServiceError::ServerNotFound => (StatusCode::NOT_FOUND, "server_not_found"),
             AutomationServiceError::InvalidInput => (StatusCode::BAD_REQUEST, "invalid_input"),
             AutomationServiceError::TaskRunning => (StatusCode::CONFLICT, "task_running"),
+            AutomationServiceError::QueueFull => (StatusCode::CONFLICT, "queue_full"),
             AutomationServiceError::OncePassed => (StatusCode::CONFLICT, "once_passed"),
             AutomationServiceError::FileChanged => (StatusCode::CONFLICT, "file_changed"),
             AutomationServiceError::StorageFailed => {

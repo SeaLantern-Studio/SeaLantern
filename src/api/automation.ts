@@ -188,22 +188,6 @@ export interface AutomationSettings {
   max_runs: number | null;
 }
 
-export function defaultAutomationSettings(): AutomationSettings {
-  return {
-    when_running: "skip",
-    queue_limit: 5,
-    rate_limit_per_minute: 10,
-    skip_notice: "page",
-    failure_notice: "page",
-    catch_up: false,
-    catch_up_limit: 1,
-    max_depth: 3,
-    listen_max_seconds: 3600,
-    keep_runs: null,
-    max_runs: null,
-  };
-}
-
 // ---------------------------------------------------------------------------
 // 任务与执行记录
 // ---------------------------------------------------------------------------
@@ -256,6 +240,10 @@ export interface AutomationTask extends AutomationTaskDraft {
   run_count: number;
   /** 单次任务的时间已经过了（不会再执行，启用前要先改时间）。 */
   once_passed: boolean;
+  /** 是不是单次执行的定时。 */
+  is_once: boolean;
+  /** 正在执行时，现在点「立即执行」能不能排到后面（设成排队等待、队列没满）。 */
+  can_enqueue: boolean;
   /** 任务文件内容的版本号：保存时带回去，文件在这之后被软件外面改过就拒绝保存（file_changed）。 */
   revision: string;
   /** 定时按哪个时区算（后端本机的）；网页端浏览器在别的时区时按它说明时间。 */
@@ -319,6 +307,22 @@ export interface DraftInspection {
   early_listens: string[];
   /** 定时按哪个时区算（后端本机的）；取不到时为空。 */
   time_zone: string | null;
+  /** 是不是单次执行的定时（总执行次数固定为 1）。 */
+  is_once: boolean;
+  /** 「每隔几分钟」的上限。 */
+  interval_max_minutes: number;
+  /** 每一处能用哪些变量。 */
+  variables: DraftVariables;
+}
+
+/** 编辑页上各处能用的变量，规则和执行时一致（后端算）。 */
+export interface DraftVariables {
+  /** 触发的事件带出的变量；定时触发为空。 */
+  trigger: string[];
+  /** 每一步能用的变量，按步骤 id。 */
+  steps: Record<string, string[]>;
+  /** 每个监听步骤等到的事件带出的变量，按步骤 id。 */
+  listens: Record<string, string[]>;
 }
 
 /**
@@ -531,6 +535,10 @@ export const automationApi = {
   ): Promise<PatternTest> {
     return invoke("test_automation_pattern", { server_id: serverId, part, pattern, lines });
   },
+  /** 新任务的默认执行规则。 */
+  defaultSettings(): Promise<AutomationSettings> {
+    return invoke("get_automation_default_settings");
+  },
   /** 条件树写成表达式并排好格式（条件弹窗切到“表达式”时用）。 */
   formatCondition(condition: ConditionGroup): Promise<string> {
     return invoke("format_automation_condition", { condition });
@@ -742,4 +750,6 @@ export interface PatternTest {
   /** 正则写错时的说明（后端正则引擎的原文）。 */
   error: string | null;
   lines: PatternTestLine[];
+  /** 正则里的命名分组，按出现的顺序（按这个顺序配色）。 */
+  groups: string[];
 }

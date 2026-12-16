@@ -65,7 +65,10 @@ test("intervals that cron cannot express use @every and count from midnight", ()
     assert.equal(parsed.intervalMinutes, minutes);
   }
   assert.equal(validateSchedule(form({ kind: "interval", intervalMinutes: 0 })), "interval");
-  assert.equal(validateSchedule(form({ kind: "interval", intervalMinutes: 1441 })), "interval");
+  // 上限由后端检查，超出的照样拼成 @every，读回来还是「每隔几分钟」（错误显示在间隔框下）
+  assert.equal(validateSchedule(form({ kind: "interval", intervalMinutes: 1441 })), null);
+  assert.equal(buildExpression(form({ kind: "interval", intervalMinutes: 1441 })), "@every 1441m");
+  assert.equal(parseExpression("@every 1441m").intervalMinutes, 1441);
   assert.equal(validateSchedule(form({ kind: "hourly", minute: 60 })), "minute");
 });
 

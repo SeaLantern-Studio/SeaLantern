@@ -531,6 +531,10 @@ pub struct AutomationTask {
     pub running: Option<RunningState>,
     /// 单次任务的时间已经过了（不会再执行，启用前要先改时间）。
     pub once_passed: bool,
+    /// 是不是单次执行的定时。
+    pub is_once: bool,
+    /// 正在执行时，现在点「立即执行」能不能排到后面（设成排队等待、队列没满）。
+    pub can_enqueue: bool,
     /// 任务文件内容的版本号。保存时带回来：文件在这之后被软件外面改过就拒绝保存
     /// （[`crate::AutomationServiceError::FileChanged`]），不覆盖别人的修改。
     pub revision: String,
@@ -634,6 +638,24 @@ pub struct DraftInspection {
     pub early_listens: Vec<String>,
     /// 定时按哪个时区算（后端本机的，如 `Asia/Shanghai`）；取不到时为空。
     pub time_zone: Option<String>,
+    /// 是不是单次执行的定时（只会执行一次，总执行次数固定为 1）。
+    pub is_once: bool,
+    /// 「每隔几分钟」的上限，编辑页的说明用。
+    pub interval_max_minutes: u32,
+    /// 每一处能用哪些变量。
+    pub variables: DraftVariables,
+}
+
+/// 编辑页上各处能用的变量（插入变量的按钮用），规则和执行时一致。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DraftVariables {
+    /// 触发的事件带出的变量；定时触发为空。
+    pub trigger: Vec<String>,
+    /// 每一步能用的变量，按步骤 id：触发事件的、外面各层「监听到了」分支的、循环变量，
+    /// 以及同一层或外层在它前面设置过的（分支里设置的出了分支就没了）。
+    pub steps: BTreeMap<String, Vec<String>>,
+    /// 每个监听步骤等到的事件带出的变量，按步骤 id。
+    pub listens: BTreeMap<String, Vec<String>>,
 }
 
 /// 编辑页上的一个问题：哪一步（任务本身的问题为空）、哪个输入项、什么问题
@@ -823,6 +845,8 @@ pub struct PatternTest {
     /// 正则写错时的说明（正则引擎原文）。
     pub error: Option<String>,
     pub lines: Vec<PatternTestLine>,
+    /// 正则里的命名分组，按出现的顺序（编辑页按这个顺序配色）。
+    pub groups: Vec<String>,
 }
 
 /// 手动执行的结果：立即开始，或加入了队列。
@@ -1026,6 +1050,8 @@ mod tests {
             run_count: 0,
             running: None,
             once_passed: false,
+            is_once: false,
+            can_enqueue: false,
             revision: "r1".into(),
             time_zone: None,
         };

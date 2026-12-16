@@ -6,8 +6,9 @@ use sealantern_application::services::AppServices;
 use sealantern_contract::AutomationServiceError;
 use sealantern_contract::automation::{
     AutomationFileProblem, AutomationLogFormat, AutomationPlannedRun, AutomationRun,
-    AutomationRunPage, AutomationTask, AutomationTaskDraft, ConditionGroup, ConditionTextParse,
-    DraftInspection, LogPart, PatternTest, RunNowOutcome, SkippedTrigger, SkippedTriggerPage,
+    AutomationRunPage, AutomationSettings, AutomationTask, AutomationTaskDraft, ConditionGroup,
+    ConditionTextParse, DraftInspection, LogPart, PatternTest, RunNowOutcome, SkippedTrigger,
+    SkippedTriggerPage,
 };
 use tauri::State;
 
@@ -272,6 +273,12 @@ pub async fn inspect_automation_draft(
     draft: AutomationTaskDraft,
 ) -> Result<DraftInspection> {
     Ok(services.automation().inspect_draft(&draft))
+}
+
+/// 新任务的默认执行规则（新建任务时填进表单）。
+#[tauri::command(rename_all = "snake_case")]
+pub async fn get_automation_default_settings() -> Result<AutomationSettings> {
+    Ok(AutomationSettings::default())
 }
 
 /// 条件树写成表达式并排好格式。

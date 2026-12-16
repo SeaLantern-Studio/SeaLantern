@@ -47,6 +47,10 @@ const menuGroups = computed(() =>
   })),
 );
 
+/**
+ * 菜单里能不能选（只是引导，后端保存时会检查层数和“跳出循环”的位置）：
+ * 点菜单时就要知道，不能等后端查询。
+ */
 function canAdd(kind: AutomationActionKind): boolean {
   return !BRANCHING.has(kind) || props.depth < props.maxDepth;
 }

@@ -19,7 +19,6 @@ import {
 } from "lucide-vue-next";
 import { i18n } from "@language";
 import type { AutomationTask } from "@api/automation";
-import { parseExpression } from "@utils/cronSchedule";
 import { formatDateTime, formatRelative } from "./scheduleText";
 import { ACTION_ICONS, actionKindLabel, describeTrigger } from "./automationText";
 import SLTooltip from "@components/common/SLTooltip.vue";
@@ -69,12 +68,8 @@ function timeText(iso: string): string {
 
 const lastRun = computed(() => props.task.last_run);
 
-/** 单次执行的定时任务。 */
-const isOnce = computed(
-  () =>
-    props.task.trigger.kind === "schedule" &&
-    parseExpression(props.task.trigger.cron_expression).kind === "once",
-);
+/** 单次执行的定时任务（后端判断）。 */
+const isOnce = computed(() => props.task.is_once);
 
 /** 停用中的单次任务时间已经过了：打开也不会执行，开关不让打开，要先改时间。 */
 const oncePassed = computed(() => !props.task.enabled && props.task.once_passed);
@@ -98,12 +93,8 @@ const hasMeta = computed(() => {
   );
 });
 
-/** 正在执行时，设置了排队且队列没满才能再点“立即执行”，点了就排到后面。 */
-const canQueue = computed(
-  () =>
-    props.task.settings.when_running === "queue" &&
-    (props.task.running?.queued ?? 0) < props.task.settings.queue_limit,
-);
+/** 正在执行时，设置了排队且队列没满才能再点“立即执行”，点了就排到后面（后端判断）。 */
+const canQueue = computed(() => props.task.can_enqueue);
 
 /** 这个控件上次操作失败的原因；没有失败时为空，提示框就不显示。 */
 function errorOf(action: CardAction): string {

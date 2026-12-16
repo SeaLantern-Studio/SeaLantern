@@ -14,8 +14,8 @@ use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 
 use adapter::tauri::commands::automation::{
     cancel_automation_run, create_automation_task, delete_automation_task, dequeue_automation_runs,
-    format_automation_condition, get_automation_log_format, get_automation_run,
-    get_automation_task, inspect_automation_draft, list_automation_active_runs,
+    format_automation_condition, get_automation_default_settings, get_automation_log_format,
+    get_automation_run, get_automation_task, inspect_automation_draft, list_automation_active_runs,
     list_automation_file_problems, list_automation_planned_between, list_automation_runs,
     list_automation_skipped, list_automation_skipped_between, list_automation_task_runs,
     list_automation_tasks, mark_automation_skipped_seen, parse_automation_condition,
@@ -297,6 +297,7 @@ fn main() {
             inspect_automation_draft,
             format_automation_condition,
             parse_automation_condition,
+            get_automation_default_settings,
             desktop::automation_notice::take_automation_open_target,
             desktop::automation_notice::take_automation_page_notices,
             //服务器类型目录契约命令
@@ -533,6 +534,7 @@ mod tests {
         "inspect_automation_draft",
         "format_automation_condition",
         "parse_automation_condition",
+        "get_automation_default_settings",
         "get_default_run_path",
         "get_server_resource_usage",
         "get_system_snapshot",

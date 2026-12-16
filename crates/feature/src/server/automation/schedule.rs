@@ -78,13 +78,22 @@ fn is_fixed_moment(expression: &str) -> bool {
             .all(|(index, field)| index == 5 || number(field))
 }
 
+/// `@every Nm` 里的 N（不管范围）；不是这种写法时为空。超出范围时编辑页说清楚上限用。
+pub fn every_minutes(expression: &str) -> Option<u64> {
+    expression
+        .trim()
+        .strip_prefix("@every ")?
+        .strip_suffix('m')?
+        .parse()
+        .ok()
+}
+
 impl Schedule {
     pub fn parse(expression: &str) -> Result<Self, InvalidSchedule> {
         let trimmed = expression.trim();
-        if let Some(rest) = trimmed.strip_prefix("@every ") {
-            let minutes = rest
-                .strip_suffix('m')
-                .and_then(|value| value.parse::<u32>().ok())
+        if trimmed.starts_with("@every ") {
+            let minutes = every_minutes(trimmed)
+                .and_then(|minutes| u32::try_from(minutes).ok())
                 .filter(|minutes| (1..=INTERVAL_MAX_MINUTES).contains(minutes))
                 .ok_or_else(|| InvalidSchedule(format!("bad interval `{trimmed}`")))?;
             return Ok(Self::Every { minutes });

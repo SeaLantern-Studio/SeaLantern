@@ -32,7 +32,7 @@ use sealantern_contract::automation::{
     AutomationNotice, AutomationPlannedRun, AutomationRun, AutomationRunPage, AutomationTask,
     AutomationTaskDraft, AutomationTrigger, ConditionGroup, ConditionTextParse, DraftInspection,
     LogPart, PatternTest, RunError, RunMessage, RunNowOutcome, RunStatus, RunTrigger, RunningState,
-    SkippedTrigger, SkippedTriggerPage,
+    SkippedTrigger, SkippedTriggerPage, WhenRunning,
 };
 use sealantern_core::instance::InstanceId;
 use sealantern_feature::config::instance::DocumentStore;
@@ -40,8 +40,9 @@ use sealantern_feature::server::automation::event::is_ready_line;
 use sealantern_feature::server::automation::task_file::renumber_ids;
 use sealantern_feature::server::automation::task_store::{self, Fingerprint, TaskFile};
 use sealantern_feature::server::automation::{
-    AutomationTaskEntry, CompiledMatcher, DraftProblem, FileProblem, MissedTimes, ONCE_PASSED,
-    ParsedLine, Schedule, check_draft, condition_text, local_time_zone, normalize_draft, store,
+    AutomationTaskEntry, CompiledMatcher, DraftProblem, FileProblem, INTERVAL_MAX_MINUTES,
+    MissedTimes, ONCE_PASSED, ParsedLine, Schedule, check_draft, condition_text, draft_variables,
+    local_time_zone, normalize_draft, store,
 };
 use sealantern_feature::server::{
     InstanceDatabase, instance_database_exists, open_instance_database,
@@ -191,6 +192,12 @@ impl Slot {
 
     fn is_busy(&self) -> bool {
         self.active.is_some() || !self.queue.is_empty()
+    }
+
+    /// 正在执行时，现在手动执行能不能排到后面：设成排队等待、队列没满。
+    fn can_enqueue(&self) -> bool {
+        self.entry.settings.when_running == WhenRunning::Queue
+            && (self.queue.len() as u32) < self.entry.settings.queue_limit
     }
 
     /// 总执行次数用掉的名额：已经开始的，加上排队中的自动触发（手动立即执行不计）。
@@ -625,7 +632,7 @@ impl<H: AutomationHost> CoreAutomationService<H> {
     /// 组装给前端的任务状态。
     async fn task_view(&self, key: &TaskKey) -> Result<AutomationTask, AutomationServiceError> {
         let task_id = key.task_id.as_str();
-        let (server_id, dir, entry, next_due, running, revision) = {
+        let (server_id, dir, entry, next_due, running, revision, can_enqueue) = {
             let runtime = self.runtime.lock().await;
             let slot = runtime
                 .tasks
@@ -642,6 +649,7 @@ impl<H: AutomationHost> CoreAutomationService<H> {
                 slot.next_due,
                 running,
                 slot.file.revision.clone(),
+                slot.can_enqueue(),
             )
         };
         let database = self.database(&dir).await?;
@@ -652,11 +660,16 @@ impl<H: AutomationHost> CoreAutomationService<H> {
             .await
             .map_err(storage_error)?;
         let draft = entry.to_draft(&server_id);
-        let once_passed = match &draft.trigger {
-            AutomationTrigger::Schedule { cron_expression } => Schedule::parse(cron_expression)
-                .is_ok_and(|schedule| schedule.once_passed(Utc::now())),
-            AutomationTrigger::Event(_) => false,
+        let schedule = match &draft.trigger {
+            AutomationTrigger::Schedule { cron_expression } => {
+                Schedule::parse(cron_expression).ok()
+            }
+            AutomationTrigger::Event(_) => None,
         };
+        let once_passed = schedule
+            .as_ref()
+            .is_some_and(|schedule| schedule.once_passed(Utc::now()));
+        let is_once = schedule.as_ref().is_some_and(Schedule::is_once);
         Ok(AutomationTask {
             id: entry.id.clone(),
             draft,
@@ -666,6 +679,8 @@ impl<H: AutomationHost> CoreAutomationService<H> {
             run_count: counters.run_count,
             running,
             once_passed,
+            is_once,
+            can_enqueue,
             revision,
             time_zone: local_time_zone(),
         })
@@ -1817,19 +1832,24 @@ impl<H: AutomationHost> AutomationService for CoreAutomationService<H> {
 
     fn inspect_draft(&self, draft: &AutomationTaskDraft) -> DraftInspection {
         let now = Utc::now();
-        let next_run_at = match &draft.trigger {
-            AutomationTrigger::Schedule { cron_expression } => Schedule::parse(cron_expression)
-                .ok()
-                .and_then(|schedule| schedule.next_after(now)),
+        let schedule = match &draft.trigger {
+            AutomationTrigger::Schedule { cron_expression } => {
+                Schedule::parse(cron_expression).ok()
+            }
             AutomationTrigger::Event(_) => None,
         };
         let mut early_listens = Vec::new();
         collect_early_listens(&draft.actions, &mut early_listens);
         DraftInspection {
             issues: check_draft(draft, now),
-            next_run_at,
+            next_run_at: schedule
+                .as_ref()
+                .and_then(|schedule| schedule.next_after(now)),
             early_listens,
             time_zone: local_time_zone(),
+            is_once: schedule.as_ref().is_some_and(Schedule::is_once),
+            interval_max_minutes: INTERVAL_MAX_MINUTES,
+            variables: draft_variables(draft),
         }
     }
 

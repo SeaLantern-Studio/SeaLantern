@@ -4,14 +4,14 @@
 use chrono::{DateTime, Utc};
 use sealantern_contract::automation::{
     AutomationAction, AutomationEventKind, AutomationSettings, AutomationTaskDraft,
-    AutomationTrigger, CompareOp, ConditionGroup, ConditionItem, DraftIssue, EventMatcher,
-    IssueField, LogPart, RunMessage, WhenRunning,
+    AutomationTrigger, CompareOp, ConditionGroup, ConditionItem, DraftIssue, DraftVariables,
+    EventMatcher, IssueField, LogPart, RunMessage, WhenRunning,
 };
 
 use super::condition_text;
-use super::event::{compile_pattern, matcher_patterns};
+use super::event::{compile_pattern, matcher_patterns, matcher_variable_names};
 use super::expr::{self, LOOP_MAX_ROUNDS};
-use super::schedule::Schedule;
+use super::schedule::{INTERVAL_MAX_MINUTES, Schedule, every_minutes};
 
 /// 「单次任务时间已过」的问题代码：保存时单独报成 [`DraftProblem::OncePassed`]，
 /// 检查文件时不算文件有误（只是不会再执行）。
@@ -129,6 +129,11 @@ pub fn check_draft(draft: &AutomationTaskDraft, now: DateTime<Utc>) -> Vec<Draft
             issues.push(task_issue(IssueField::Schedule, RunMessage::new("schedule_required")));
         }
         AutomationTrigger::Schedule { cron_expression } => match Schedule::parse(cron_expression) {
+            // 「每隔几分钟」超出范围：说清楚范围，不给解析器的原文
+            Err(_) if every_minutes(cron_expression).is_some() => issues.push(task_issue(
+                IssueField::Schedule,
+                RunMessage::new("schedule_interval").with("max", INTERVAL_MAX_MINUTES),
+            )),
             Err(error) => issues.push(task_issue(
                 IssueField::Schedule,
                 RunMessage::new("schedule_invalid").with("detail", error),
@@ -154,6 +159,66 @@ pub fn check_draft(draft: &AutomationTaskDraft, now: DateTime<Utc>) -> Vec<Draft
 
     issues.extend(check_actions(&draft.actions, settings));
     issues
+}
+
+/// 编辑页上各处能用的变量（插入变量的按钮用），规则和执行时一致。
+pub fn draft_variables(draft: &AutomationTaskDraft) -> DraftVariables {
+    let trigger = match &draft.trigger {
+        AutomationTrigger::Event(matcher) => matcher_variable_names(matcher),
+        AutomationTrigger::Schedule { .. } => Vec::new(),
+    };
+    let mut variables = DraftVariables {
+        trigger: trigger.clone(),
+        ..DraftVariables::default()
+    };
+    collect_variables(&draft.actions, &trigger, &mut variables);
+    variables
+}
+
+/// `available` 是这一层开头就能用的；这一层里每设置一个变量，后面的步骤就多一个。
+fn collect_variables(actions: &[AutomationAction], available: &[String], out: &mut DraftVariables) {
+    let mut here = available.to_vec();
+    let with = |base: &[String], extra: &[String]| {
+        let mut names = base.to_vec();
+        for name in extra {
+            if !names.contains(name) {
+                names.push(name.clone());
+            }
+        }
+        names
+    };
+    for action in actions {
+        out.steps.insert(action.id().to_owned(), here.clone());
+        match action {
+            AutomationAction::Listen { matcher, on_match, on_timeout, .. } => {
+                let names = matcher_variable_names(matcher);
+                collect_variables(on_match, &with(&here, &names), out);
+                collect_variables(on_timeout, &here, out);
+                out.listens.insert(action.id().to_owned(), names);
+            }
+            AutomationAction::If { on_true, on_false, .. } => {
+                collect_variables(on_true, &here, out);
+                collect_variables(on_false, &here, out);
+            }
+            AutomationAction::Loop { variable, body, on_exit_unmet, .. } => {
+                let variable = variable.trim();
+                let inner = if variable.is_empty() {
+                    here.clone()
+                } else {
+                    with(&here, &[variable.to_owned()])
+                };
+                collect_variables(body, &inner, out);
+                collect_variables(on_exit_unmet, &here, out);
+            }
+            AutomationAction::SetVariable { name, .. } => {
+                let name = name.trim();
+                if !name.is_empty() {
+                    here = with(&here, &[name.to_owned()]);
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 /// 检查每一步，收集所有问题。
@@ -854,6 +919,58 @@ mod tests {
             vec![(IssueField::Condition, "condition_required".to_owned())]
         );
         assert!(codes(with_group(condition().items)).is_empty());
+    }
+
+    #[test]
+    fn variables_follow_the_same_scopes_as_running() {
+        let custom = EventMatcher {
+            event: AutomationEventKind::Custom,
+            players: vec![],
+            keyword: String::new(),
+            prefix_pattern: String::new(),
+            // 转义的 `\(?<x>` 不是分组
+            body_pattern: r"^(?<who>\w+) paid (?P<amount>\d+) \(?<x>".into(),
+        };
+        let set = |id: &str, name: &str| AutomationAction::SetVariable {
+            id: id.into(),
+            name: name.into(),
+            value: "1".into(),
+        };
+        let after_set = AutomationAction::Wait { id: "after".into(), seconds: 1 };
+        let mut looped = repeat("2", "round", vec![set("inner", "n"), after_set]);
+        if let AutomationAction::Loop { on_exit_unmet, .. } = &mut looped {
+            on_exit_unmet.push(AutomationAction::Wait { id: "unmet".into(), seconds: 1 });
+        }
+        let mut listened = listen(1);
+        if let AutomationAction::Listen { on_timeout, .. } = &mut listened {
+            on_timeout.push(AutomationAction::Wait { id: "late".into(), seconds: 1 });
+        }
+        let task = draft(
+            AutomationTrigger::Event(custom),
+            vec![set("a", "total"), looped, listened, command("say end")],
+        );
+        let variables = draft_variables(&task);
+        assert_eq!(variables.trigger, vec!["who", "amount"]);
+        let at = |id: &str| variables.steps[id].join(",");
+        assert_eq!(at("a"), "who,amount");
+        // 循环体里多一个轮次变量，里面设置的只在里面后面的步骤能用
+        assert_eq!(at("inner"), "who,amount,total,round");
+        assert_eq!(at("after"), "who,amount,total,round,n");
+        assert_eq!(at("unmet"), "who,amount,total");
+        // 监听：等到了的分支多出事件的变量，超时分支没有
+        assert_eq!(at("late"), "who,amount,total");
+        assert_eq!(variables.listens["l1"], vec!["player"]);
+    }
+
+    #[test]
+    fn interval_out_of_range_says_the_range() {
+        let task = draft(
+            AutomationTrigger::Schedule { cron_expression: "@every 1441m".into() },
+            vec![command("say hi")],
+        );
+        let issues = check_draft(&task, Utc::now());
+        assert_eq!(issues[0].message.code, "schedule_interval");
+        assert_eq!(issues[0].message.params["max"], "1440");
     }
 
     #[test]

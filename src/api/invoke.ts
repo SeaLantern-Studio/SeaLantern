@@ -197,6 +197,7 @@ const axumRouteMap: Record<string, AxumRoute> = {
     path: () => "/automation-draft-inspect",
     body: (a) => a.draft,
   },
+  get_automation_default_settings: { method: "GET", path: () => "/automation-default-settings" },
   format_automation_condition: {
     method: "POST",
     path: () => "/automation-condition-format",

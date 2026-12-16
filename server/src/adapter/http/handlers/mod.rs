@@ -18,10 +18,10 @@ pub use automation::{
     automation_planned_between, automation_run, automation_runs, automation_skipped,
     automation_skipped_between, automation_task, automation_task_runs, automation_tasks,
     cancel_automation_run, create_automation_task, delete_automation_task, dequeue_automation_runs,
-    format_automation_condition, inspect_automation_draft, mark_automation_skipped_seen,
-    parse_automation_condition, run_automation_task, set_automation_log_prefix,
-    set_automation_task_enabled, test_automation_log_prefix, test_automation_pattern,
-    update_automation_task,
+    format_automation_condition, get_automation_default_settings, inspect_automation_draft,
+    mark_automation_skipped_seen, parse_automation_condition, run_automation_task,
+    set_automation_log_prefix, set_automation_task_enabled, test_automation_log_prefix,
+    test_automation_pattern, update_automation_task,
 };
 pub use console::console_logs;
 pub use download::{

@@ -1,8 +1,7 @@
 import { i18n } from "@language";
 import type { ScheduleForm } from "@utils/cronSchedule";
+import { pad } from "@utils/dateKey";
 import { zoneCity } from "@utils/zoneCities";
-
-const pad = (value: number) => String(value).padStart(2, "0");
 
 /** 星期列表的本地化文本，按周一到周日排序（周日放最后，符合多数用户习惯）。 */
 function describeWeekdays(weekdays: number[]): string {

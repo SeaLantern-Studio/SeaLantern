@@ -49,7 +49,7 @@ pub(super) fn lifecycle_event(kind: &ServerLifecycleKind) -> (AutomationEventKin
         ServerLifecycleKind::Crashed { exit_code } => (
             AutomationEventKind::ServerCrashed,
             EventVariables::from([(
-                "exit_code".to_owned(),
+                events::CRASH_EXIT_CODE.to_owned(),
                 exit_code.map(|code| code.to_string()).unwrap_or_default(),
             )]),
         ),
@@ -115,7 +115,8 @@ pub(super) enum TriggerMode {
     /// 补跑错过的定时：条数已由补跑设置限定，所以不受次数保护，正在执行时总是排队；
     /// 计入总执行次数。
     CatchUp,
-    /// 手动执行：不受次数保护，正在执行时总是排队，不计入总执行次数。
+    /// 手动执行：不受次数保护，不计入总执行次数。正在执行时和界面一致：设成排队等待、
+    /// 队列没满才排到后面，否则报错（不记未执行，是用户自己点的）。
     Manual,
 }
 
@@ -124,6 +125,8 @@ enum Decision {
     Queue,
     Skip(SkipReason, Option<u32>),
     Ignore,
+    /// 手动执行时排不进去，原样报给调用方。
+    Reject(AutomationServiceError),
 }
 
 /// 一次执行刚开始时的进度；任务没有动作时为空（读文件时会检查，这里只是兜底）。
@@ -319,18 +322,22 @@ impl<H: AutomationHost> CoreAutomationService<H> {
                 if auto && slot.recent.len() as u32 >= settings.rate_limit_per_minute {
                     Decision::Skip(SkipReason::RateLimit, Some(settings.rate_limit_per_minute))
                 } else if slot.active.is_some() {
-                    if !auto {
-                        Decision::Queue
-                    } else {
-                        match settings.when_running {
-                            WhenRunning::Skip => Decision::Skip(SkipReason::Running, None),
-                            WhenRunning::Queue
-                                if slot.queue.len() as u32 >= settings.queue_limit =>
-                            {
-                                Decision::Skip(SkipReason::QueueFull, Some(settings.queue_limit))
-                            }
-                            WhenRunning::Queue => Decision::Queue,
+                    match (mode, settings.when_running) {
+                        (TriggerMode::CatchUp, _) => Decision::Queue,
+                        _ if mode == TriggerMode::Manual && slot.can_enqueue() => Decision::Queue,
+                        (TriggerMode::Manual, WhenRunning::Skip) => {
+                            Decision::Reject(AutomationServiceError::TaskRunning)
                         }
+                        (TriggerMode::Manual, WhenRunning::Queue) => {
+                            Decision::Reject(AutomationServiceError::QueueFull)
+                        }
+                        (TriggerMode::Auto, WhenRunning::Skip) => {
+                            Decision::Skip(SkipReason::Running, None)
+                        }
+                        (TriggerMode::Auto, WhenRunning::Queue) if !slot.can_enqueue() => {
+                            Decision::Skip(SkipReason::QueueFull, Some(settings.queue_limit))
+                        }
+                        (TriggerMode::Auto, WhenRunning::Queue) => Decision::Queue,
                     }
                 } else {
                     let run = new_run(task_id, &slot.entry.name, trigger.clone(), now, false);
@@ -370,6 +377,7 @@ impl<H: AutomationHost> CoreAutomationService<H> {
 
         let accepted = match decision {
             Decision::Ignore => return Ok(Accepted::Ignored),
+            Decision::Reject(error) => return Err(error),
             Decision::Skip(reason, limit) => {
                 self.record_skip(key, &dir, trigger, reason, limit, now)
                     .await?;

@@ -41,8 +41,10 @@ pub enum AutomationServiceError {
     ServerNotFound,
     /// 任务内容不合法。
     InvalidInput,
-    /// 任务正在执行（包括还有排队），不能删除。
+    /// 任务正在执行（包括还有排队）：不能删除；没设成排队等待时也不能再手动执行。
     TaskRunning,
+    /// 正在执行时手动执行，但排队已经满了。
+    QueueFull,
     /// 单次任务的时间已经过了，不能启用。
     OncePassed,
     /// 读写任务定义或执行记录失败。
@@ -58,6 +60,7 @@ impl std::fmt::Display for AutomationServiceError {
             Self::ServerNotFound => "server not found",
             Self::InvalidInput => "invalid automation task",
             Self::TaskRunning => "automation task is running",
+            Self::QueueFull => "automation task queue is full",
             Self::OncePassed => "one-time schedule is in the past",
             Self::StorageFailed => "automation storage failed",
             Self::FileChanged => "automation task file was changed outside the app",
@@ -740,6 +743,7 @@ mod tests {
     fn public_service_errors_serialize_as_snake_case() {
         let cases = [
             (serde_json::to_string(&AutomationServiceError::TaskRunning), "\"task_running\""),
+            (serde_json::to_string(&AutomationServiceError::QueueFull), "\"queue_full\""),
             (serde_json::to_string(&InstanceServiceError::InvalidInput), "\"invalid_input\""),
             (serde_json::to_string(&ServerServiceError::InvalidState), "\"invalid_state\""),
             (

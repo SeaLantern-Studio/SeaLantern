@@ -15,6 +15,7 @@ import { i18n } from "@language";
 import { automationApi, type Condition, type ConditionGroup } from "@api/automation";
 import SLDialog from "@components/common/SLDialog.vue";
 import ConditionGroupEditor from "./ConditionGroupEditor.vue";
+import { varToken } from "./actionTree";
 import { COMPARE_OPS, serviceErrorText } from "./automationText";
 
 const props = defineProps<{
@@ -33,9 +34,6 @@ type Mode = "visual" | "text";
 
 /** 上次用的编辑方式记在这台电脑上。 */
 const MODE_KEY = "sealantern_automation_condition_mode";
-
-/** 变量在条件里的写法，例如 {player}。 */
-const varToken = (name: string) => `{${name}}`;
 
 /** 写法说明：一行一个写法，右边是它的意思。 */
 interface ReferenceItem {

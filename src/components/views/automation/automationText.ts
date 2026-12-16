@@ -48,21 +48,6 @@ export const EVENT_GROUPS: { key: string; events: AutomationEventKind[] }[] = [
 
 export const PLAYER_EVENTS: AutomationEventKind[] = EVENT_GROUPS[0].events;
 
-/** 各事件可以在动作里使用的变量。 */
-export const EVENT_VARIABLES: Record<AutomationEventKind, string[]> = {
-  player_join: ["player"],
-  player_leave: ["player"],
-  player_login: ["player", "ip"],
-  player_chat: ["player", "message"],
-  player_advancement: ["player", "advancement"],
-  server_ready: ["seconds"],
-  server_lag: ["ms", "ticks"],
-  server_started: [],
-  server_stopped: [],
-  server_crashed: ["exit_code"],
-  custom: [],
-};
-
 export function eventLabel(event: AutomationEventKind): string {
   return i18n.t(`automation.event_${event}`);
 }
@@ -238,6 +223,7 @@ const SERVICE_ERRORS: [code: string, display: string][] = [
   ["server_not_found", "server not found"],
   ["invalid_input", "invalid automation task"],
   ["task_running", "automation task is running"],
+  ["queue_full", "automation task queue is full"],
   ["once_passed", "one-time schedule is in the past"],
   ["storage_failed", "automation storage failed"],
   ["file_changed", "automation task file was changed outside the app"],

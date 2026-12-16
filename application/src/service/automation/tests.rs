@@ -607,17 +607,53 @@ async fn skipped_steps_mark_the_run_as_succeeded_with_skips() {
 }
 
 #[tokio::test]
-async fn manual_runs_queue_behind_the_active_one_and_can_be_removed() {
+async fn manual_run_while_running_is_refused_when_the_task_skips_overlaps() {
     let fixture = Fixture::new(false).await;
     let task = fixture
         .service
         .create(draft(vec![wait("w", 1)]))
         .await
         .unwrap();
+    assert_eq!(fixture.service.run_now(SERVER, &task.id).await.unwrap(), RunNowOutcome::Started);
+    assert_eq!(
+        fixture.service.run_now(SERVER, &task.id).await.unwrap_err(),
+        AutomationServiceError::TaskRunning
+    );
+    let viewed = fixture
+        .service
+        .get(SERVER, &task.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!viewed.can_enqueue);
+    assert_eq!(viewed.running.unwrap().queued, 0);
+    // 用户自己点的，不记未执行
+    fixture.settle(&task.id).await;
+    let skipped = fixture
+        .service
+        .skipped_triggers(SERVER, &task.id, None, 10)
+        .await
+        .unwrap();
+    assert!(skipped.items.is_empty());
+}
+
+#[tokio::test]
+async fn manual_runs_queue_behind_the_active_one_and_can_be_removed() {
+    let fixture = Fixture::new(false).await;
+    let mut queued = draft(vec![wait("w", 1)]);
+    queued.settings.when_running = WhenRunning::Queue;
+    queued.settings.queue_limit = 2;
+    let task = fixture.service.create(queued).await.unwrap();
+    assert!(task.can_enqueue);
 
     assert_eq!(fixture.service.run_now(SERVER, &task.id).await.unwrap(), RunNowOutcome::Started);
     assert_eq!(fixture.service.run_now(SERVER, &task.id).await.unwrap(), RunNowOutcome::Queued);
     assert_eq!(fixture.service.run_now(SERVER, &task.id).await.unwrap(), RunNowOutcome::Queued);
+    // 和界面一致：排队满了不能再排
+    assert_eq!(
+        fixture.service.run_now(SERVER, &task.id).await.unwrap_err(),
+        AutomationServiceError::QueueFull
+    );
 
     let active = fixture.service.active_runs(SERVER, &task.id).await.unwrap();
     assert_eq!(active.len(), 3);
@@ -630,6 +666,7 @@ async fn manual_runs_queue_behind_the_active_one_and_can_be_removed() {
         .unwrap()
         .unwrap();
     assert_eq!(viewed.running.unwrap().queued, 2);
+    assert!(!viewed.can_enqueue);
 
     // 正在执行时不能删除
     assert_eq!(

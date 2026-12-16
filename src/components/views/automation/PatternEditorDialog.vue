@@ -25,6 +25,7 @@ import {
   revealLine,
 } from "./patternLogEditor";
 import { recentServerLines } from "./recentLogs";
+import { varToken } from "./actionTree";
 
 const props = defineProps<{
   visible: boolean;
@@ -190,15 +191,8 @@ function reveal(line: number) {
 const hasPattern = computed(() => draft.value.trim() !== "");
 const hasError = computed(() => !!result.value?.error);
 
-/** 命名分组按在规则里出现的顺序配色。 */
-const groupNames = computed(() =>
-  [...draft.value.matchAll(/\(\?P?<([A-Za-z_]\w*)>/g)].map((match) => match[1]),
-);
-
-/** 变量在命令里的写法，例如 {player}。 */
-function varToken(name: string): string {
-  return `{${name}}`;
-}
+/** 命名分组按在规则里出现的顺序配色（后端按正则引擎认出的分组给）。 */
+const groupNames = computed(() => result.value?.groups ?? []);
 
 function groupClass(name: string): string {
   return `is-color-${Math.max(0, groupNames.value.indexOf(name)) % GROUP_COLORS}`;

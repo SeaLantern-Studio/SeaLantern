@@ -13,7 +13,7 @@ import {
 } from "@api/automation";
 import { useTaskServer } from "./taskServer";
 import { EVENT_GROUPS, PLAYER_EVENTS, eventLabel } from "./automationText";
-import { matcherVariables } from "./actionTree";
+import { varToken } from "./actionTree";
 import RegexMatchField from "./RegexMatchField.vue";
 import LogFormatDialog from "./LogFormatDialog.vue";
 
@@ -23,11 +23,10 @@ const STATE_EVENTS = new Set<EventMatcher["event"]>([
   "server_crashed",
 ]);
 
-/** 变量在命令里的写法，例如 {player}。 */
-const varToken = (name: string) => `{${name}}`;
-
 const props = defineProps<{
   matcher: EventMatcher;
+  /** 这个事件带出的变量（后端算的）。 */
+  variables: string[];
   errors?: Partial<Record<"prefix_pattern" | "body_pattern", string>>;
 }>();
 
@@ -55,8 +54,6 @@ watch(playersText, (text) => {
 });
 
 const isPlayerEvent = computed(() => PLAYER_EVENTS.includes(props.matcher.event));
-
-const variables = computed(() => matcherVariables(props.matcher));
 
 const taskServer = useTaskServer();
 

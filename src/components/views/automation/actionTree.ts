@@ -4,10 +4,8 @@ import type {
   AutomationActionKind,
   ConditionGroup,
   ConditionItem,
-  EventMatcher,
   IssueField,
 } from "@api/automation";
-import { EVENT_VARIABLES } from "./automationText";
 
 let nextActionId = 0;
 
@@ -125,51 +123,19 @@ export function locate(
   return null;
 }
 
-/** 在不在循环里（循环体内，含其中的其他分支）：“跳出循环”“下一轮”只在这里可用。 */
-export function insideLoop(enclosing: Enclosing[]): boolean {
-  return enclosing.some((outer) => outer.action.kind === "loop" && outer.branch === 0);
-}
-
-/** 自定义规则里命名分组的名字（前缀、正文两个正则的都算），即监听、触发匹配到后带出的变量。 */
-export function matcherVariables(matcher: EventMatcher): string[] {
-  if (matcher.event !== "custom") return EVENT_VARIABLES[matcher.event];
-  const names = [matcher.prefix_pattern, matcher.body_pattern].flatMap((pattern) =>
-    [...pattern.matchAll(/\(\?P?<([A-Za-z_]\w*)>/g)].map((match) => match[1]),
-  );
-  return [...new Set(names)];
-}
-
-/**
- * 某一步能用的变量：触发事件的变量，外面各层“监听到了”分支的变量、循环变量，
- * 以及同一层或外层在它前面设置过的变量（分支里设置的出了分支就没了）。
- */
-export function variablesAt(location: ActionLocation, triggerVariables: string[]): string[] {
-  const names = new Set(triggerVariables);
-  const addSetBefore = (list: AutomationAction[], index: number) => {
-    for (const action of list.slice(0, index)) {
-      if (action.kind === "set_variable" && action.name.trim()) names.add(action.name.trim());
-    }
-  };
-  for (const outer of location.enclosing) {
-    addSetBefore(outer.list, outer.index);
-    const { action, branch } = outer;
-    if (action.kind === "listen" && branch === 0) {
-      for (const name of matcherVariables(action.matcher)) names.add(name);
-    }
-    if (action.kind === "loop" && branch === 0 && action.variable.trim()) {
-      names.add(action.variable.trim());
-    }
-  }
-  addSetBefore(location.list, location.index);
-  return [...names];
-}
+/** 变量在命令、条件里的写法，例如 {player}。 */
+export const varToken = (name: string) => `{${name}}`;
 
 /** 所有动作（含分支内）的扁平列表，从上往下的顺序：带分支的动作之后是它的第一个分支，再是第二个。 */
 export function flatten(list: AutomationAction[]): AutomationAction[] {
   return list.flatMap((action) => [action, ...branchesOf(action).flatMap(flatten)]);
 }
 
-/** 每一步是第几步：从上往下连续数（从 1 起），分支里的步骤也接着数。编辑页左边列表和右栏共用。 */
+/**
+ * 每一步是第几步：从上往下连续数（从 1 起），分支里的步骤也接着数。编辑页左边列表和右栏共用。
+ * 和执行记录里的步骤号是同一种数法（后端 `AutomationAction::count`）；加步骤时要立刻显示，
+ * 所以前端自己数。
+ */
 export function stepNumbers(list: AutomationAction[]): Map<string, number> {
   return new Map(flatten(list).map((action, index) => [action.id, index + 1]));
 }

@@ -7,13 +7,13 @@
 import { computed, nextTick, ref, watch } from "vue";
 import { Clock } from "lucide-vue-next";
 import { i18n } from "@language";
+import { pad } from "@utils/dateKey";
 import SLPopover from "./SLPopover.vue";
 
 const model = defineModel<string>({ required: true });
 
 withDefaults(defineProps<{ invalid?: boolean }>(), { invalid: false });
 
-const pad = (value: number) => String(value).padStart(2, "0");
 const HOURS = Array.from({ length: 24 }, (_, h) => h);
 const MINUTES = Array.from({ length: 60 }, (_, m) => m);
 

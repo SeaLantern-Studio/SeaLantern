@@ -18,13 +18,13 @@
  */
 
 // node 测试直接加载这个文件，相对导入要带扩展名
-import { toDateKey } from "./dateKey.ts";
+import { pad, toDateKey } from "./dateKey.ts";
 
 export type ScheduleKind = "once" | "interval" | "hourly" | "daily" | "weekly" | "custom";
 
 export interface ScheduleForm {
   kind: ScheduleKind;
-  /** interval：每隔多少分钟，1 到 INTERVAL_MAX。 */
+  /** interval：每隔多少分钟（上限由后端定）。 */
   intervalMinutes: number;
   /** hourly：每小时的第几分钟。 */
   minute: number;
@@ -37,9 +37,6 @@ export interface ScheduleForm {
   /** custom：用户输入的表达式。 */
   expression: string;
 }
-
-/** 每隔多少分钟的上限：一天。 */
-export const INTERVAL_MAX = 1440;
 
 /** 能用 cron 的 `*\/N` 表达的间隔：整除 60，整点前后间隔才均匀。 */
 function cronInterval(minutes: number): boolean {
@@ -59,8 +56,6 @@ export function defaultScheduleForm(): ScheduleForm {
     expression: "",
   };
 }
-
-const pad = (value: number) => String(value).padStart(2, "0");
 
 /** 单次执行默认选明天，避免一切换过来就是已经过去的时间。 */
 function tomorrowKey(): string {
@@ -100,10 +95,9 @@ export function validateSchedule(
   form: ScheduleForm,
 ): "date" | "time" | "weekdays" | "interval" | "minute" | null {
   switch (form.kind) {
+    // 上限由后端检查；这里只管能不能拼出表达式
     case "interval":
-      return Number.isInteger(form.intervalMinutes) &&
-        form.intervalMinutes >= 1 &&
-        form.intervalMinutes <= INTERVAL_MAX
+      return Number.isInteger(form.intervalMinutes) && form.intervalMinutes >= 1
         ? null
         : "interval";
     case "hourly":
@@ -180,13 +174,10 @@ function parseDayList(field: string): number[] | null {
  */
 export function parseExpression(expression: string): ScheduleForm {
   const form: ScheduleForm = { ...defaultScheduleForm(), kind: "custom", expression };
-  const every = /^@every (\d{1,4})m$/.exec(expression.trim());
+  // 范围由后端检查（超出时编辑页在间隔输入框下面提示），这里只认写法
+  const every = /^@every (\d{1,9})m$/.exec(expression.trim());
   if (every) {
-    const minutes = Number(every[1]);
-    if (minutes >= 1 && minutes <= INTERVAL_MAX) {
-      return { ...form, kind: "interval", intervalMinutes: minutes, expression: "" };
-    }
-    return form;
+    return { ...form, kind: "interval", intervalMinutes: Number(every[1]), expression: "" };
   }
   const fields = expression.trim().split(/\s+/);
   if (fields.length === 7) return parseOnce(fields) ?? form;

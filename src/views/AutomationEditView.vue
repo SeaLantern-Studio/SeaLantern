@@ -16,7 +16,6 @@ import { TASK_SERVER } from "@components/views/automation/taskServer";
 import { serviceErrorText } from "@components/views/automation/automationText";
 import {
   automationApi,
-  defaultAutomationSettings,
   type AutomationAction,
   type AutomationSettings,
   type AutomationTask,
@@ -45,9 +44,7 @@ import {
   createAction,
   flatten,
   locate,
-  matcherVariables,
   stepNumbers,
-  variablesAt,
   type StepErrors,
 } from "@components/views/automation/actionTree";
 import "@styles/views/AutomationView.css";
@@ -72,6 +69,12 @@ interface FormState {
   settings: AutomationSettings;
 }
 
+/**
+ * 新任务的默认执行规则，由后端给（规则只在后端一份）。新建页加载完之前表单不显示，
+ * 在那之前这里是空对象，不会被用到。
+ */
+let defaultSettings = {} as AutomationSettings;
+
 function emptyForm(): FormState {
   return {
     name: "",
@@ -88,7 +91,7 @@ function emptyForm(): FormState {
       body_pattern: "",
     },
     actions: [],
-    settings: defaultAutomationSettings(),
+    settings: structuredClone(defaultSettings),
   };
 }
 
@@ -96,7 +99,8 @@ const form = reactive<FormState>(emptyForm());
 const snapshot = ref("");
 /** 打开编辑时任务文件的版本号，保存时带回去（见 `AutomationTask.revision`）。 */
 const loadedRevision = ref<string | null>(null);
-const loading = ref(false);
+/** 正在读任务（编辑、复制）或新任务的默认设置，读完才显示表单。 */
+const loading = ref(true);
 const saving = ref(false);
 /** 表单滚动后在工具栏下面显示分隔线。 */
 const scrolled = ref(false);
@@ -226,10 +230,19 @@ function formFromTask(task: AutomationTask): FormState {
 
 onMounted(async () => {
   if (isNew.value && !copyFrom.value) {
-    takeSnapshot();
+    try {
+      defaultSettings = await automationApi.defaultSettings();
+      fill(emptyForm());
+      takeSnapshot();
+    } catch (error) {
+      toast.error(i18n.t("automation.load_task_failed", { error: serviceErrorText(error) }));
+      saved.value = true;
+      router.replace({ name: "automation" });
+    } finally {
+      loading.value = false;
+    }
     return;
   }
-  loading.value = true;
   try {
     const task = await automationApi.get(serverId.value, copyFrom.value ?? taskId.value!);
     if (!task) {
@@ -265,12 +278,10 @@ onMounted(async () => {
 const selected = computed(() => (selectedId.value ? locate(form.actions, selectedId.value) : null));
 const numbers = computed(() => stepNumbers(form.actions));
 
-/** 选中步骤能用的变量：触发事件的变量，外面的监听、循环带出的，和前面设置过的。 */
-const stepVariables = computed(() => {
-  if (!selected.value) return [];
-  const trigger = form.triggerKind === "event" ? matcherVariables(form.matcher) : [];
-  return variablesAt(selected.value, trigger);
-});
+/** 选中步骤能用的变量（后端按执行时的规则算）：触发事件的、外面的监听和循环带出的、前面设置过的。 */
+const stepVariables = computed(() =>
+  selectedId.value ? (inspection.value.variables.steps[selectedId.value] ?? []) : [],
+);
 
 function removeSelected() {
   const loc = selected.value;
@@ -347,19 +358,6 @@ watch(
   () => (expressionTouched.value = false),
 );
 
-const isOnce = computed(() => form.triggerKind === "schedule" && form.schedule.kind === "once");
-
-// 单次执行只会执行一次，总执行次数固定为 1；换回周期时恢复原来的设置
-let maxRunsBeforeOnce: number | null = null;
-watch(isOnce, (once, was) => {
-  if (once) {
-    if (form.settings.max_runs !== 1) maxRunsBeforeOnce = form.settings.max_runs;
-    form.settings.max_runs = 1;
-  } else if (was) {
-    form.settings.max_runs = maxRunsBeforeOnce;
-  }
-});
-
 /** 现在填的内容拼成的任务（保存和后端查询都用）。 */
 function buildDraft(): AutomationTaskDraft {
   return {
@@ -386,6 +384,9 @@ const inspection = ref<DraftInspection>({
   next_run_at: null,
   early_listens: [],
   time_zone: null,
+  is_once: false,
+  interval_max_minutes: 0,
+  variables: { trigger: [], steps: {}, listens: {} },
 });
 let inspectToken = 0;
 let inspectTimer: ReturnType<typeof setTimeout> | undefined;
@@ -394,6 +395,8 @@ let inspectTimer: ReturnType<typeof setTimeout> | undefined;
 let inspectionStale = false;
 
 async function inspect() {
+  // 表单还没读好（新建页的默认设置、编辑页的任务）时不查，读好后再查
+  if (loading.value) return;
   const token = ++inspectToken;
   let result: DraftInspection;
   try {
@@ -419,7 +422,24 @@ watch(
   },
   { deep: true, immediate: true },
 );
+watch(loading, (now) => {
+  if (!now) void inspect();
+});
 onBeforeUnmount(() => clearTimeout(inspectTimer));
+
+/** 单次执行的定时（后端按表达式判断，自定义表达式写成单次的也算）。 */
+const isOnce = computed(() => form.triggerKind === "schedule" && inspection.value.is_once);
+
+// 单次执行只会执行一次，总执行次数固定为 1；换回周期时恢复原来的设置
+let maxRunsBeforeOnce: number | null = null;
+watch(isOnce, (once, was) => {
+  if (once) {
+    if (form.settings.max_runs !== 1) maxRunsBeforeOnce = form.settings.max_runs;
+    form.settings.max_runs = 1;
+  } else if (was) {
+    form.settings.max_runs = maxRunsBeforeOnce;
+  }
+});
 
 const issueText = (issue: DraftIssue) =>
   i18n.t(`automation.error_${issue.message.code}`, issue.message.params);
@@ -439,7 +459,11 @@ const scheduleErrors = computed(() => {
   const formError = scheduleFormError.value;
   if (formError) {
     return triggerShown.value
-      ? { [formError]: i18n.t(`automation.schedule_error_${formError}`) }
+      ? {
+          [formError]: i18n.t(`automation.schedule_error_${formError}`, {
+            max: inspection.value.interval_max_minutes,
+          }),
+        }
       : {};
   }
   const issue = taskIssue("schedule");
@@ -451,7 +475,9 @@ const scheduleErrors = computed(() => {
     triggerShown.value ||
     code === "once_passed" ||
     (custom && expressionTouched.value && code !== "schedule_required");
-  return show ? { [custom ? "expression" : "time"]: issueText(issue) } : {};
+  // 问题显示在哪个输入框下：自定义的在表达式框，每隔几分钟的在间隔框，其他在时间框
+  const field = custom ? "expression" : form.schedule.kind === "interval" ? "interval" : "time";
+  return show ? { [field]: issueText(issue) } : {};
 });
 
 const matcherErrors = computed(() => {
@@ -707,9 +733,15 @@ watch(
               :errors="scheduleErrors"
               :next-run-at="scheduleFormError ? null : inspection.next_run_at"
               :time-zone="inspection.time_zone"
+              :interval-max="inspection.interval_max_minutes"
               @expression-blur="expressionTouched = !!form.schedule.expression.trim()"
             />
-            <EventMatcherFields v-else :matcher="form.matcher" :errors="matcherErrors" />
+            <EventMatcherFields
+              v-else
+              :matcher="form.matcher"
+              :variables="inspection.variables.trigger"
+              :errors="matcherErrors"
+            />
           </div>
         </section>
 
@@ -737,7 +769,7 @@ watch(
                 :location="selected"
                 :number="numbers.get(selected.action.id) ?? 0"
                 :variables="stepVariables"
-                :listen-max-seconds="form.settings.listen_max_seconds"
+                :listen-variables="inspection.variables.listens[selected.action.id] ?? []"
                 :errors="selectedErrors"
                 :listens-early="earlyListens.has(selected.action.id)"
                 @remove="removeSelected"
