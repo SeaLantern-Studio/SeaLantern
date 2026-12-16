@@ -1268,6 +1268,12 @@ impl<H: AutomationHost> Execution<'_, H> {
                 }
             }
             AutomationAction::Backup { contents, when_running, .. } => {
+                // 同一台服务器的备份一个一个来（见 `backup_lock`）；等的时候可以取消
+                let lock = self.service.backup_lock(server);
+                let _backing_up = tokio::select! {
+                    guard = lock.lock_owned() => guard,
+                    _ = until_cancelled(&mut self.cancel) => return StepResult::Cancelled,
+                };
                 let resume = match self.running().await {
                     Ok(false) => false,
                     Ok(true) => match when_running {

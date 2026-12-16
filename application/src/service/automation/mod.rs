@@ -284,6 +284,9 @@ pub struct CoreAutomationService<H: AutomationHost = ServerHost> {
     sync_lock: Mutex<()>,
     /// 每台服务器这次运行的日志格式。
     logs: std::sync::Mutex<HashMap<String, log_format::ServerLog>>,
+    /// 每台服务器一把备份锁：两个任务同时备份同一台（尤其是「先停服务器、备份完再启动」）时
+    /// 一个做完另一个再做，不然一个刚启动回来，另一个的备份就因为服务器在运行而失败。
+    backups: std::sync::Mutex<HashMap<String, Arc<Mutex<()>>>>,
 }
 
 fn storage_error(error: impl std::fmt::Display) -> AutomationServiceError {
@@ -327,7 +330,17 @@ impl<H: AutomationHost> CoreAutomationService<H> {
             desktop: std::sync::atomic::AtomicBool::new(false),
             sync_lock: Mutex::new(()),
             logs: std::sync::Mutex::new(HashMap::new()),
+            backups: std::sync::Mutex::new(HashMap::new()),
         })
+    }
+
+    /// 这台服务器的备份锁（见 `backups`）。
+    fn backup_lock(&self, server_id: &str) -> Arc<Mutex<()>> {
+        let mut locks = self
+            .backups
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        locks.entry(server_id.to_owned()).or_default().clone()
     }
 
     /// 宿主说明自己有没有桌面（桌面端在调度器启动前调用）。
