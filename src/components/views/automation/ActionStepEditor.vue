@@ -58,6 +58,9 @@ const commandBox = ref<HTMLElement>();
 /** 在命令输入框的光标处插入变量。 */
 /** 命令框点过没有：没点过时光标位置不可信（WebKitGTK 里是 0），插到末尾。 */
 let caretKnown = false;
+function markCaret() {
+  caretKnown = true;
+}
 
 async function insertVariable(name: string) {
   if (action.value.kind !== "command") return;
@@ -251,7 +254,7 @@ const loopWithoutWait = computed(
           <span class="auto-field-label">
             {{ i18n.t("automation.field_command") }}<span class="auto-required">*</span>
           </span>
-          <div ref="commandBox" @focusin="caretKnown = true" class="auto-field-control">
+          <div ref="commandBox" @focusin="markCaret" class="auto-field-control">
             <cmz-input
               v-model="action.text"
               multiline
