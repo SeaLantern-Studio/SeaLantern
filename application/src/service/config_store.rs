@@ -43,12 +43,7 @@ impl ConfigStore {
     /// 获取唯一管理器；并发首次加载只执行一次，失败后仍可重试。
     pub(super) async fn manager(&self) -> Result<&Mutex<SettingsManager>, SettingsError> {
         self.manager
-            .get_or_try_init(|| async {
-                SettingsManager::load_default()
-                    .await
-                    .map(Mutex::new)
-                    .map_err(SettingsError::from)
-            })
+            .get_or_try_init(|| async { SettingsManager::load_default().await.map(Mutex::new) })
             .await
     }
 

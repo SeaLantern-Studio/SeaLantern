@@ -244,7 +244,6 @@ pub fn apply_unregister_extra_dir(registry: &mut InstanceRegistrySection, dir: &
 }
 
 /// 以下异步包装保留给现有 feature 层调用与测试；实际文件事务由 SettingsManager 提供。
-
 pub async fn trust_instance(
     settings: &mut SettingsManager,
     id: &str,
