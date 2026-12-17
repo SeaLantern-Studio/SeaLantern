@@ -52,6 +52,7 @@ use tokio::sync::{Mutex, broadcast, watch};
 
 pub use host::{AutomationHost, HostError, ServerHost};
 
+use crate::host::HostCapabilities;
 use crate::port::{AutomationService, DequeueTarget, InstanceService};
 
 use super::{CoreInstanceService, LogEvent, ServerLifecycleEvent};
@@ -303,8 +304,8 @@ pub struct CoreAutomationService<H: AutomationHost = ServerHost> {
     scheduler: Mutex<Option<SchedulerHandle>>,
     /// 这次软件启动的时间：比它早开始、还标着执行中的记录是上次没跑完的。
     process_started: DateTime<Utc>,
-    /// 宿主有桌面（能发系统通知、显示页面提示）。没有时「桌面通知」动作记为跳过。
-    desktop: std::sync::atomic::AtomicBool,
+    /// 宿主有哪些能力（入口说明）：没有桌面时「桌面通知」动作记为跳过。
+    capabilities: HostCapabilities,
     /// 读文件到改内存、写文件到改内存都在这把锁里做：定时重读不会拿旧内容盖掉刚做的修改。
     /// 不要在拿着它的时候再调 `sync_server`、`locate`（会死锁）。
     sync_lock: Mutex<()>,
@@ -331,7 +332,11 @@ fn draft_error(problem: DraftProblem) -> AutomationServiceError {
 }
 
 impl<H: AutomationHost> CoreAutomationService<H> {
-    pub fn new(instance: Arc<CoreInstanceService>, host: H) -> Arc<Self> {
+    pub fn new(
+        instance: Arc<CoreInstanceService>,
+        host: H,
+        capabilities: HostCapabilities,
+    ) -> Arc<Self> {
         Arc::new_cyclic(|me| Self {
             me: me.clone(),
             instance,
@@ -341,7 +346,7 @@ impl<H: AutomationHost> CoreAutomationService<H> {
             changes: broadcast::channel(256).0,
             scheduler: Mutex::new(None),
             process_started: Utc::now(),
-            desktop: std::sync::atomic::AtomicBool::new(false),
+            capabilities,
             sync_lock: Mutex::new(()),
             logs: std::sync::Mutex::new(HashMap::new()),
             backups: std::sync::Mutex::new(HashMap::new()),
@@ -357,14 +362,9 @@ impl<H: AutomationHost> CoreAutomationService<H> {
         locks.entry(server_id.to_owned()).or_default().clone()
     }
 
-    /// 宿主说明自己有没有桌面（桌面端在调度器启动前调用）。
-    pub fn set_desktop(&self, desktop: bool) {
-        self.desktop
-            .store(desktop, std::sync::atomic::Ordering::Relaxed);
-    }
-
+    /// 宿主有没有桌面（[`HostCapabilities::desktop`]）：「桌面通知」动作没有桌面时记为跳过。
     fn has_desktop(&self) -> bool {
-        self.desktop.load(std::sync::atomic::Ordering::Relaxed)
+        self.capabilities.desktop
     }
 
     fn changed(&self, server_id: &str, task_id: &str) {

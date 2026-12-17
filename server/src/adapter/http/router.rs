@@ -193,6 +193,7 @@ pub fn build_router(services: AppServices, assets: FrontendAssets<'static>) -> R
 mod tests {
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
+    use sealantern_application::host::HostCapabilities;
     use tempfile::{TempDir, tempdir};
     use tower::ServiceExt;
 
@@ -208,7 +209,10 @@ mod tests {
             .expect("create settings service"),
         );
         (
-            build_router(AppServices::from_inner(settings), FrontendAssets::empty()),
+            build_router(
+                AppServices::from_inner(settings, HostCapabilities::default()),
+                FrontendAssets::empty(),
+            ),
             directory,
         )
     }
@@ -386,7 +390,7 @@ mod tests {
             .await
             .expect("create settings service"),
         );
-        let services = AppServices::from_inner(settings);
+        let services = AppServices::from_inner(settings, HostCapabilities::default());
         let server_dir = directory.path().join("instances").join(SERVER);
         std::fs::create_dir_all(&server_dir).expect("create server directory");
         let spec = InstanceSpec {

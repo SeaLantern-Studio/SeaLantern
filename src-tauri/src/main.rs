@@ -8,6 +8,7 @@ pub mod adapter;
 pub mod desktop;
 pub mod observability;
 
+use sealantern_application::host::HostCapabilities;
 use sealantern_application::port::SettingsService;
 use sealantern_application::services::AppServices;
 use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
@@ -425,9 +426,11 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let app_handle = app.handle().clone();
 
     let services = tauri::async_runtime::block_on(async {
-        let services = AppServices::build_desktop().await.map_err(|error| {
-            std::io::Error::other(format!("failed to assemble application services: {error}"))
-        })?;
+        let services = AppServices::build(HostCapabilities::DESKTOP)
+            .await
+            .map_err(|error| {
+                std::io::Error::other(format!("failed to assemble application services: {error}"))
+            })?;
         if let Err(error) = services.initialize_network_settings().await {
             // 网络设置同步失败不阻止启动：网络运行时保持默认直连，
             // 系统代理恢复后由轮询与后续设置操作的重试自动跟上。

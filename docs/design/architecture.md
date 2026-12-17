@@ -79,11 +79,11 @@ contract ──────────────────────► n
 
 ### Desktop
 
-`src-tauri/src/main.rs` 创建 Tauri builder，注册 `src-tauri/src/adapter/tauri/commands` 下的命令，在 `setup` 中调用 `AppServices::build()` 并通过 Tauri `State` 管理服务句柄，然后设置窗口、托盘、日志转发和退出清理。退出时先停止事件/日志转发，再调用 `AppServices::shutdown()` 收敛应用后台服务。桌面专用的文件选择、窗口材质、轻量模式和本地事件留在 `src-tauri/src/desktop` 或对应 adapter 中。
+`src-tauri/src/main.rs` 创建 Tauri builder，注册 `src-tauri/src/adapter/tauri/commands` 下的命令，在 `setup` 中调用 `AppServices::build(HostCapabilities::DESKTOP)` 并通过 Tauri `State` 管理服务句柄，然后设置窗口、托盘、日志转发和退出清理。退出时先停止事件/日志转发，再调用 `AppServices::shutdown()` 收敛应用后台服务。桌面专用的文件选择、窗口材质、轻量模式和本地事件留在 `src-tauri/src/desktop` 或对应 adapter 中。
 
 ### Web
 
-`server/src/main.rs` 调用 `AppServices::build()`，将返回的句柄显式传入 `AppState`，再构建 Vite 配置并启动 Axum。服务正常退出或监听服务出错前都会调用 `AppServices::shutdown()`。它只创建一个 `TcpListener`；`server/src/adapter/http/router.rs` 是生产路由入口，将普通业务 RESTful API、插件 v2 RPC 和 SPA 路由组装在同一个 Axum 应用中。
+`server/src/main.rs` 调用 `AppServices::build(HostCapabilities::default())`，将返回的句柄显式传入 `AppState`，再构建 Vite 配置并启动 Axum。服务正常退出或监听服务出错前都会调用 `AppServices::shutdown()`。它只创建一个 `TcpListener`；`server/src/adapter/http/router.rs` 是生产路由入口，将普通业务 RESTful API、插件 v2 RPC 和 SPA 路由组装在同一个 Axum 应用中。
 
 普通业务当前路由族包括实例与服务器生命周期、供给检查、设置、系统资源、自动任务、更新和下载；插件能力调用是单独的 `/api/rpc/plugin/v2/invoke` RPC 路由，并有自己的 Bearer 认证边界。`server/src/rpc/router.rs` 的通用 RPC 注册器是迁移残留，目前仅由自身测试使用，没有第二个监听入口。
 
@@ -102,6 +102,21 @@ contract ──────────────────────► n
 ### 宿主专用能力
 
 窗口、托盘、文件对话框、原生进程能力和 Tauri 事件留在 Desktop；HTTP 监听、SPA/Vite 生命周期和 Web 认证留在 Web。不要为了目录对称而为另一宿主制造没有实际消费者的实现。
+
+### 宿主能力
+
+应用层有时要知道宿主有什么，比如自动任务的「桌面通知」只在有桌面时发。这类信息由入口在 `AppServices::build` 时用 `HostCapabilities`（`application/src/host.rs`）说明，之后不变；服务在构造时拿到，或者从 `AppServices::host_capabilities()` 读。不要按「是 Desktop 还是 Web」判断：
+
+- 能力之间不互斥，每一项各自说明有没有。以后同一个进程既有桌面又开网页访问时，两项都有，不需要改已有的判断。
+- 只放有地方用到的能力，用到时再加一项；`build` 必须传入能力，新入口漏了编译不过。
+
+```mermaid
+flowchart LR
+    TauriMain["src-tauri main<br/>HostCapabilities::DESKTOP"] -->|build| Services["AppServices<br/>host_capabilities()"]
+    ServerMain["server main<br/>HostCapabilities::default()"] -->|build| Services
+    Services -->|构造时传入| Automation["自动任务<br/>desktop → 发桌面通知"]
+    Services -.->|读取| Other["其他需要的服务"]
+```
 
 ## 源码锚点
 

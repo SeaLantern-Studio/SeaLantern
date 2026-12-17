@@ -25,6 +25,7 @@ use tokio::sync::broadcast;
 
 use super::engine::{Accepted, TriggerMode, schedule_trigger};
 use super::{AutomationHost, CoreAutomationService, HostError, TaskKey, due};
+use crate::host::HostCapabilities;
 use crate::port::{AutomationService, DequeueTarget, InstanceService};
 use crate::service::{
     CoreInstanceService, CoreSettingsService, LogEvent, ServerLifecycleEvent, ServerLifecycleKind,
@@ -256,6 +257,15 @@ impl Fixture {
 
     /// 指定服务器的核心类型（`""` 表示认不出，没有内置日志格式）。
     async fn with_core(print_ready: bool, core_type: &str) -> Self {
+        Self::build(print_ready, core_type, HostCapabilities::DESKTOP).await
+    }
+
+    /// 没有桌面的宿主（独立服务端）。
+    async fn without_desktop() -> Self {
+        Self::build(false, "paper", HostCapabilities::default()).await
+    }
+
+    async fn build(print_ready: bool, core_type: &str, capabilities: HostCapabilities) -> Self {
         static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let stamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -276,8 +286,8 @@ impl Fixture {
         InstanceService::create(instance.as_ref(), instance_spec)
             .await
             .unwrap();
-        let service = CoreAutomationService::new(instance, FakeHost::new(print_ready));
-        service.set_desktop(true);
+        let service =
+            CoreAutomationService::new(instance, FakeHost::new(print_ready), capabilities);
         Self { service, dir, _root: TempRoot(root) }
     }
 
@@ -1143,7 +1153,8 @@ async fn unfinished_runs_are_marked_interrupted_on_recovery() {
 
     // 模拟软件退出后重新启动：新的服务读同一份数据
     let instance = fixture.service.instance.clone();
-    let restarted = CoreAutomationService::new(instance, FakeHost::new(false));
+    let restarted =
+        CoreAutomationService::new(instance, FakeHost::new(false), HostCapabilities::DESKTOP);
     restarted.recover().await;
     // 标完中断再读入任务
     assert!(
@@ -2175,8 +2186,7 @@ fn notify(id: &str, title: &str, message: &str) -> AutomationAction {
 /// 没有桌面（独立服务端）时「桌面通知」记为跳过，不发提醒。
 #[tokio::test]
 async fn notify_is_skipped_without_a_desktop() {
-    let fixture = Fixture::new(false).await;
-    fixture.service.set_desktop(false);
+    let fixture = Fixture::without_desktop().await;
     let mut notices = fixture.notices();
     let task = fixture
         .service

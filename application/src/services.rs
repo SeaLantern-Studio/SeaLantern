@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::error::InstanceError;
+use crate::host::HostCapabilities;
 use crate::plugin::{ApplicationPluginReadHost, CorePluginService, PluginServiceError};
 use crate::port::OnlineTunnelService;
 use crate::service::{
@@ -34,6 +35,8 @@ pub struct AppServices {
 /// 中通过 [`AppServices`] 访问，无需引入新的全局访问函数。
 pub struct AppServicesInner {
     background_started: AtomicBool,
+    /// 宿主有哪些能力（入口说明）。
+    host_capabilities: HostCapabilities,
     /// 服务器备份管理服务。
     pub backup: Arc<CoreBackupService>,
     /// 下载任务管理服务。
@@ -84,8 +87,8 @@ impl AppServices {
     /// 从既有设置服务构造句柄（供宿主装配和测试注入）。
     ///
     /// 实例服务依赖设置服务提供目录布局与名单，必须由同一份 `settings`
-    /// 派生；服务器进程服务共享同一实例服务句柄。
-    pub fn from_inner(settings: Arc<CoreSettingsService>) -> Self {
+    /// 派生；服务器进程服务共享同一实例服务句柄。`capabilities` 是宿主有哪些能力。
+    pub fn from_inner(settings: Arc<CoreSettingsService>, capabilities: HostCapabilities) -> Self {
         let instance = Arc::new(CoreInstanceService::new(settings.clone()));
         let server = Arc::new(CoreServerService::new(instance.clone(), settings.clone()));
         let backup =
@@ -93,6 +96,7 @@ impl AppServices {
         Self {
             inner: Arc::new(AppServicesInner {
                 background_started: AtomicBool::new(false),
+                host_capabilities: capabilities,
                 backup: backup.clone(),
                 download: Arc::new(CoreDownloadService::new()),
                 console: Arc::new(CoreConsoleService::new(instance.clone())),
@@ -103,6 +107,7 @@ impl AppServices {
                         settings: settings.clone(),
                         backup,
                     },
+                    capabilities,
                 ),
                 system: Arc::new(CoreSystemService::new(
                     instance.clone(),
@@ -137,19 +142,18 @@ impl AppServices {
     /// 状态显式传给 handler / command，而不是在业务代码中重复构造。
     ///
     /// 设置服务先行就绪（实例目录布局/名单的读取来源），实例服务由此派生。
-    pub async fn build() -> Result<Self, InstanceError> {
-        let services = Self::from_inner(Arc::new(CoreSettingsService::new()));
+    ///
+    /// `capabilities` 是这个宿主有哪些能力（见 [`HostCapabilities`]），每个入口必须说明，
+    /// 之后不变。
+    pub async fn build(capabilities: HostCapabilities) -> Result<Self, InstanceError> {
+        let services = Self::from_inner(Arc::new(CoreSettingsService::new()), capabilities);
         services.start_background_services().await;
         Ok(services)
     }
 
-    /// 桌面宿主用：和 [`Self::build`] 一样，另外说明有桌面（自动任务的「桌面通知」动作
-    /// 才会真的发通知；没有桌面时这一步记为跳过）。要在调度器启动之前说明。
-    pub async fn build_desktop() -> Result<Self, InstanceError> {
-        let services = Self::from_inner(Arc::new(CoreSettingsService::new()));
-        services.inner.automation.set_desktop(true);
-        services.start_background_services().await;
-        Ok(services)
+    /// 宿主有哪些能力（入口在 [`Self::build`] 时说明）。
+    pub fn host_capabilities(&self) -> HostCapabilities {
+        self.inner.host_capabilities
     }
 
     /// 访问服务器备份管理服务（`Arc` 共享句柄，clone 廉价）。
