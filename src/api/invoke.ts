@@ -156,12 +156,12 @@ const axumRouteMap: Record<string, AxumRoute> = {
   list_automation_task_runs: {
     method: "GET",
     path: (a) =>
-      `/instances/${encodeURIComponent(String(a.server_id))}/automation-tasks/${encodeURIComponent(String(a.task_id))}/runs?${query(a, ["before", "limit"])}`,
+      `/instances/${encodeURIComponent(String(a.server_id))}/automation-tasks/${encodeURIComponent(String(a.task_id))}/runs?${query(a, ["before", "before_id", "limit"])}`,
   },
   list_automation_skipped: {
     method: "GET",
     path: (a) =>
-      `/instances/${encodeURIComponent(String(a.server_id))}/automation-tasks/${encodeURIComponent(String(a.task_id))}/skipped?${query(a, ["before", "limit"])}`,
+      `/instances/${encodeURIComponent(String(a.server_id))}/automation-tasks/${encodeURIComponent(String(a.task_id))}/skipped?${query(a, ["before", "before_id", "limit"])}`,
   },
   list_automation_skipped_between: {
     method: "GET",

@@ -26,5 +26,6 @@ pub use task_file::{
     AutomationFileSettings, AutomationTaskEntry, DetectedFormat, FileProblem, TaskDocument,
 };
 pub use validate::{
-    DraftProblem, ONCE_PASSED, check_draft, draft_variables, loops_without_wait, normalize_draft,
+    DraftProblem, ONCE_PASSED, TASK_TOO_LARGE, check_draft, draft_variables, loops_without_wait,
+    normalize_draft,
 };

@@ -13,10 +13,15 @@ use super::event::{compile_pattern, is_player_event, matcher_patterns, matcher_v
 use super::expr::{self, LOOP_MAX_ROUNDS};
 use super::regex_error::regex_problem;
 use super::schedule::{INTERVAL_MAX_MINUTES, Schedule, every_minutes};
+use super::task_file::{self, AutomationTaskEntry};
+use super::task_store::FILE_MAX_BYTES;
 
 /// 「单次任务时间已过」的问题代码：保存时单独报成 [`DraftProblem::OncePassed`]，
 /// 检查文件时不算文件有误（只是不会再执行）。
 pub const ONCE_PASSED: &str = "once_passed";
+
+/// 「写出来的任务文件太大」的问题代码：只在软件里保存时拦；读文件时原文没超过上限就照常用。
+pub const TASK_TOO_LARGE: &str = "task_too_large";
 
 /// 和编辑器输入框的范围一致。
 const NAME_MAX_CHARS: usize = 100;
@@ -206,6 +211,22 @@ pub fn check_draft(draft: &AutomationTaskDraft, now: DateTime<Utc>) -> Vec<Draft
     }
 
     issues.extend(check_actions(&draft.actions, settings));
+
+    // 写出来的任务文件太大的话，重新读时会当成文件有误（见 `task_store`）：保存前就拦下。
+    // 这里还不知道任务 id，按最长的 id 算，估出来不会比真正写出来的小
+    // （名字两头的空格、没生效的选项保存时才去掉，只会让真正写出来的更小）
+    let longest_id = "x".repeat(task_file::ID_MAX_LEN);
+    let size = task_file::write(
+        &AutomationTaskEntry::from_draft(longest_id, draft.clone()),
+        now.into(),
+    )
+    .len();
+    if size as u64 > FILE_MAX_BYTES {
+        issues.push(task_issue(
+            IssueField::Actions,
+            RunMessage::new(TASK_TOO_LARGE).with("max", FILE_MAX_BYTES / 1024),
+        ));
+    }
     issues
 }
 
@@ -1138,6 +1159,20 @@ mod tests {
         let issues = check_draft(&task, Utc::now());
         assert_eq!(issues[0].message.code, "schedule_interval");
         assert_eq!(issues[0].message.params["max"], "1440");
+    }
+
+    #[test]
+    fn tasks_whose_file_would_be_too_large_are_rejected() {
+        let too_large = |task: &AutomationTaskDraft| {
+            check_draft(task, Utc::now())
+                .iter()
+                .any(|issue| issue.message.code == TASK_TOO_LARGE)
+        };
+        let small = draft(daily(), vec![command("say hi")]);
+        assert!(!too_large(&small));
+        // 读文件时超过 1 MiB 就当成文件有误：写出来会超过的不让保存
+        let big = draft(daily(), vec![command(&"x".repeat(FILE_MAX_BYTES as usize + 1))]);
+        assert!(too_large(&big));
     }
 
     #[test]

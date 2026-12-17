@@ -7,7 +7,8 @@
 use chrono::{DateTime, TimeZone, Utc};
 use rusqlite::Row;
 use sealantern_contract::automation::{
-    AutomationRun, LastRun, RunStatus, RunStep, SkipReason, SkippedTrigger, StepStatus, TimeSegment,
+    AutomationRun, LastRun, PageCursor, RunStatus, RunStep, SkipReason, SkippedTrigger, StepStatus,
+    TimeSegment,
 };
 use sealantern_infra::persistence::{Migration, PersistenceError, SqlValue, SqliteDatabase};
 use serde::Serialize;
@@ -17,6 +18,10 @@ use serde::de::DeserializeOwned;
 ///
 /// 错过合成一条执行记录，时间点分段存在 `automation_runs.missed`；调度把检查到的时间点记在
 /// `automation_task_state.checked_until`，软件重新运行时据此算出错过了哪些。
+///
+/// `seen_enabled`、`seen_max_runs` 是软件上次看到的任务定义里的启用状态和总执行次数
+/// （见 [`SeenLimits`]）：软件关着时任务文件被改成启用、改了次数，下次读到时照样重新计数。
+/// `seen_enabled` 为空表示还没记过（`seen_max_runs` 为空表示不限次数）。
 pub(crate) const MIGRATION: Migration = Migration {
     version: 2,
     name: "automation",
@@ -53,7 +58,9 @@ pub(crate) const MIGRATION: Migration = Migration {
          task_id TEXT PRIMARY KEY NOT NULL,\
          run_count INTEGER NOT NULL DEFAULT 0,\
          skipped_unseen INTEGER NOT NULL DEFAULT 0,\
-         checked_until INTEGER\
+         checked_until INTEGER,\
+         seen_enabled INTEGER,\
+         seen_max_runs INTEGER\
      );",
 };
 
@@ -242,24 +249,30 @@ pub async fn get_run(
         .await
 }
 
-/// 某个任务的执行记录，从新到旧；`before` 是上一页最后一条的开始时间。
+/// 分页位置换成查询参数：时间（毫秒）和编号。第一页时间取最大，编号不起作用。
+fn cursor_values(before: Option<&PageCursor>) -> [SqlValue; 2] {
+    match before {
+        Some(cursor) => [millis(cursor.at), text(&cursor.id)],
+        None => [SqlValue::Integer(i64::MAX), text("")],
+    }
+}
+
+/// 某个任务的执行记录，从新到旧（同一毫秒的按编号）；`before` 是上一页最后一条。
 pub async fn task_runs(
     database: &SqliteDatabase,
     task_id: &str,
-    before: Option<DateTime<Utc>>,
+    before: Option<&PageCursor>,
     limit: u32,
 ) -> Result<Vec<AutomationRun>, PersistenceError> {
+    let [at, id] = cursor_values(before);
     database
         .query(
             format!(
                 "SELECT {RUN_COLUMNS} FROM automation_runs \
-                 WHERE task_id = ?1 AND started_at < ?2 ORDER BY started_at DESC LIMIT ?3"
+                 WHERE task_id = ?1 AND (started_at < ?2 OR (started_at = ?2 AND id < ?3)) \
+                 ORDER BY started_at DESC, id DESC LIMIT ?4"
             ),
-            [
-                text(task_id),
-                SqlValue::Integer(before.map_or(i64::MAX, |at| at.timestamp_millis())),
-                SqlValue::Integer(i64::from(limit)),
-            ],
+            [text(task_id), at, id, SqlValue::Integer(i64::from(limit))],
             map_run,
         )
         .await
@@ -433,24 +446,22 @@ pub async fn record_skip(
         .await
 }
 
-/// 某个任务的未执行记录，从新到旧；`before` 是上一页最后一条的时间。
+/// 某个任务的未执行记录，从新到旧（同一毫秒的按编号）；`before` 是上一页最后一条。
 pub async fn task_skips(
     database: &SqliteDatabase,
     task_id: &str,
-    before: Option<DateTime<Utc>>,
+    before: Option<&PageCursor>,
     limit: u32,
 ) -> Result<Vec<SkippedTrigger>, PersistenceError> {
+    let [at, id] = cursor_values(before);
     database
         .query(
             format!(
                 "SELECT {SKIP_COLUMNS} FROM automation_skips \
-                 WHERE task_id = ?1 AND at < ?2 ORDER BY at DESC LIMIT ?3"
+                 WHERE task_id = ?1 AND (at < ?2 OR (at = ?2 AND id < ?3)) \
+                 ORDER BY at DESC, id DESC LIMIT ?4"
             ),
-            [
-                text(task_id),
-                SqlValue::Integer(before.map_or(i64::MAX, |at| at.timestamp_millis())),
-                SqlValue::Integer(i64::from(limit)),
-            ],
+            [text(task_id), at, id, SqlValue::Integer(i64::from(limit))],
             map_skip,
         )
         .await
@@ -516,18 +527,71 @@ pub async fn increment_run_count(
         .await
 }
 
-/// 修改总执行次数或重新启用时清零。
-pub async fn reset_run_count(
+/// 软件上次看到的任务定义里的启用状态和总执行次数（`None` 是不限次数）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SeenLimits {
+    pub enabled: bool,
+    pub max_runs: Option<u32>,
+}
+
+impl SeenLimits {
+    /// 从上次看到的变成 `now` 要不要重新计数：停用改成启用、总执行次数变了都要；
+    /// 启用改成启用、启用改成停用不用。
+    pub fn recount_for(self, now: SeenLimits) -> bool {
+        (now.enabled && !self.enabled) || now.max_runs != self.max_runs
+    }
+}
+
+/// 这个实例里记过的所有任务的 [`SeenLimits`]，按任务 id。没记过的不在里面。
+pub async fn seen_limits(
+    database: &SqliteDatabase,
+) -> Result<std::collections::HashMap<String, SeenLimits>, PersistenceError> {
+    let rows = database
+        .query(
+            "SELECT task_id, seen_enabled, seen_max_runs FROM automation_task_state \
+             WHERE seen_enabled IS NOT NULL",
+            Vec::<SqlValue>::new(),
+            |row| {
+                let max_runs: Option<i64> = row.get(2)?;
+                Ok((
+                    row.get::<_, String>(0)?,
+                    SeenLimits {
+                        enabled: row.get::<_, i64>(1)? != 0,
+                        max_runs: max_runs.map(|max| max.try_into().unwrap_or(u32::MAX)),
+                    },
+                ))
+            },
+        )
+        .await?;
+    Ok(rows.into_iter().collect())
+}
+
+/// 记下这次看到的启用状态和总执行次数；`reset_count` 时同时把已执行次数清零（同一次写入，
+/// 不会只做一半）。
+pub async fn record_seen(
     database: &SqliteDatabase,
     task_id: &str,
+    seen: SeenLimits,
+    reset_count: bool,
 ) -> Result<(), PersistenceError> {
+    let task_id = task_id.to_owned();
     database
-        .execute(
-            "UPDATE automation_task_state SET run_count = 0 WHERE task_id = ?1",
-            [text(task_id)],
-        )
+        .write("record automation task limits", move |transaction| {
+            transaction.execute(
+                "INSERT INTO automation_task_state (task_id, seen_enabled, seen_max_runs) \
+                 VALUES (?1, ?2, ?3) ON CONFLICT (task_id) DO UPDATE SET \
+                 seen_enabled = excluded.seen_enabled, seen_max_runs = excluded.seen_max_runs",
+                rusqlite::params![task_id, i64::from(seen.enabled), seen.max_runs.map(i64::from)],
+            )?;
+            if reset_count {
+                transaction.execute(
+                    "UPDATE automation_task_state SET run_count = 0 WHERE task_id = ?1",
+                    [&task_id],
+                )?;
+            }
+            Ok(())
+        })
         .await
-        .map(|_| ())
 }
 
 /// 调度上次检查到的时间点；没记过时为空。
@@ -736,9 +800,8 @@ mod tests {
         }
         let page = task_runs(&database, "t1", None, 2).await.unwrap();
         assert_eq!(page.iter().map(|run| run.id.as_str()).collect::<Vec<_>>(), ["r4", "r3"]);
-        let next = task_runs(&database, "t1", Some(page[1].started_at), 2)
-            .await
-            .unwrap();
+        let cursor = PageCursor { at: page[1].started_at, id: page[1].id.clone() };
+        let next = task_runs(&database, "t1", Some(&cursor), 2).await.unwrap();
         assert_eq!(next[0].id, "r2");
 
         let last = last_run(&database, "t1").await.unwrap().unwrap();
@@ -760,6 +823,44 @@ mod tests {
                 .len(),
             2
         );
+    }
+
+    /// 同一毫秒有好几条、正好被分页切开：下一页从同一毫秒里没取过的接着取，不漏不重复。
+    #[tokio::test]
+    async fn pages_split_inside_the_same_millisecond_lose_nothing() {
+        let directory = tempfile::tempdir().unwrap();
+        let database = open_instance_database(directory.path()).await.unwrap();
+        for id in ["a", "b", "c", "d"] {
+            save_run(&database, &run(id, "t1", 1000, RunStatus::Succeeded))
+                .await
+                .unwrap();
+            record_skip(&database, &skip(id, "t1", 1000), 10)
+                .await
+                .unwrap();
+        }
+        save_run(&database, &run("old", "t1", 500, RunStatus::Succeeded))
+            .await
+            .unwrap();
+
+        let mut seen = Vec::new();
+        let mut cursor: Option<PageCursor> = None;
+        loop {
+            let page = task_runs(&database, "t1", cursor.as_ref(), 2).await.unwrap();
+            let Some(last) = page.last() else { break };
+            cursor = Some(PageCursor { at: last.started_at, id: last.id.clone() });
+            seen.extend(page.iter().map(|run| run.id.clone()));
+        }
+        assert_eq!(seen, ["d", "c", "b", "a", "old"]);
+
+        let mut seen = Vec::new();
+        let mut cursor: Option<PageCursor> = None;
+        loop {
+            let page = task_skips(&database, "t1", cursor.as_ref(), 3).await.unwrap();
+            let Some(last) = page.last() else { break };
+            cursor = Some(PageCursor { at: last.at, id: last.id.clone() });
+            seen.extend(page.iter().map(|skip| skip.id.clone()));
+        }
+        assert_eq!(seen, ["d", "c", "b", "a"]);
     }
 
     #[tokio::test]
@@ -908,6 +1009,35 @@ mod tests {
             (last.id.as_str(), last.at, last.status),
             ("m1", from_millis(5_000), RunStatus::Missed)
         );
+    }
+
+    #[tokio::test]
+    async fn seen_limits_are_kept_until_the_task_is_deleted() {
+        let directory = tempfile::tempdir().unwrap();
+        let database = open_instance_database(directory.path()).await.unwrap();
+        // 计数先建了这一行、还没记过启用状态的，不算记过
+        increment_run_count(&database, "t1").await.unwrap();
+        assert!(seen_limits(&database).await.unwrap().is_empty());
+
+        let disabled = SeenLimits { enabled: false, max_runs: Some(3) };
+        let enabled = SeenLimits { enabled: true, max_runs: Some(3) };
+        record_seen(&database, "t1", disabled, false).await.unwrap();
+        assert_eq!(seen_limits(&database).await.unwrap()["t1"], disabled);
+        assert_eq!(counters(&database, "t1").await.unwrap().run_count, 1);
+
+        // 停用改成启用、改了次数要重新计数；启用改成启用、改成停用不用
+        assert!(disabled.recount_for(enabled));
+        assert!(enabled.recount_for(SeenLimits { enabled: true, max_runs: None }));
+        assert!(!enabled.recount_for(enabled));
+        assert!(!enabled.recount_for(disabled));
+
+        record_seen(&database, "t1", enabled, true).await.unwrap();
+        assert_eq!(counters(&database, "t1").await.unwrap().run_count, 0);
+        // 文件不见了（可能放回来）：留着；在软件里删除：清掉
+        mark_task_vanished(&database, "t1").await.unwrap();
+        assert_eq!(seen_limits(&database).await.unwrap()["t1"], enabled);
+        mark_task_deleted(&database, "t1").await.unwrap();
+        assert!(seen_limits(&database).await.unwrap().is_empty());
     }
 
     #[tokio::test]

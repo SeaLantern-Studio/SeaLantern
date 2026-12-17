@@ -355,15 +355,23 @@ impl Expr {
 }
 
 /// 表达式解析：括号 → 取负号 → 乘、除、取余 → 加、减。
+///
+/// 解析、计算、释放都是递归的，树有多深就要多少层调用：括号、取负、函数的嵌套层数和
+/// 加减乘除的个数都限制住，超长的输入不会把栈用完（`1+1+…+1` 每多一个加号树就深一层）。
 struct Parser<'a> {
     source: &'a str,
     position: usize,
-    /// 括号、取负的嵌套层数：限制住，超长的输入不会把栈用完。
+    /// 括号、取负、函数的嵌套层数。
     depth: usize,
+    /// 已经读到的加减乘除个数。
+    operators: usize,
 }
 
-/// 表达式里括号、取负最多嵌套几层。
+/// 表达式里括号、取负、函数最多嵌套几层。
 pub const MAX_NESTING: usize = 64;
+
+/// 一个表达式里最多几个加减乘除。
+pub const MAX_OPERATORS: usize = 256;
 
 impl<'a> Parser<'a> {
     /// 出错时返回哪里不对。
@@ -371,7 +379,7 @@ impl<'a> Parser<'a> {
         if source.is_empty() {
             return Err("empty expression".into());
         }
-        let mut parser = Self { source, position: 0, depth: 0 };
+        let mut parser = Self { source, position: 0, depth: 0, operators: 0 };
         let expr = parser.sum()?;
         parser.skip_spaces();
         if parser.position < source.len() {
@@ -413,6 +421,7 @@ impl<'a> Parser<'a> {
             } else {
                 return Ok(left);
             };
+            self.count_operator()?;
             left = Expr::Binary(op, Box::new(left), Box::new(self.product()?));
         }
     }
@@ -429,6 +438,7 @@ impl<'a> Parser<'a> {
             } else {
                 return Ok(left);
             };
+            self.count_operator()?;
             left = Expr::Binary(op, Box::new(left), Box::new(self.unary()?));
         }
     }
@@ -444,11 +454,20 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// 进入一层括号或取负；太深时报错。
+    /// 进入一层括号、取负或函数；太深时报错。
     fn enter(&mut self) -> Result<(), String> {
         self.depth += 1;
         if self.depth > MAX_NESTING {
             return Err(self.error("nested too deeply"));
+        }
+        Ok(())
+    }
+
+    /// 又读到一个加减乘除；太多时报错。
+    fn count_operator(&mut self) -> Result<(), String> {
+        self.operators += 1;
+        if self.operators > MAX_OPERATORS {
+            return Err(self.error("too many operators"));
         }
         Ok(())
     }
@@ -498,7 +517,10 @@ impl<'a> Parser<'a> {
         if !self.eat('(') {
             return Err(self.error("missing `(`"));
         }
-        let inner = self.sum()?;
+        self.enter()?;
+        let inner = self.sum();
+        self.depth -= 1;
+        let inner = inner?;
         if !self.eat(')') {
             return Err(self.error("missing `)`"));
         }
@@ -647,6 +669,15 @@ mod tests {
         assert!(check_syntax(&format!("{{= {}1}}", "(".repeat(100_000))).is_err());
         assert!(check_syntax(&format!("{{= {}1}}", "-".repeat(100_000))).is_err());
         assert!(check_syntax(&format!("{{= {}1{}}}", "(".repeat(10), ")".repeat(10))).is_ok());
+        // 函数套函数也算嵌套
+        let floors = |n: usize| format!("{{= {}1{}}}", "floor(".repeat(n), ")".repeat(n));
+        assert!(check_syntax(&floors(100_000)).is_err());
+        assert!(check_syntax(&floors(10)).is_ok());
+        // 一长串加减乘除：每个运算符让树深一层，个数也有上限
+        assert!(check_syntax(&format!("{{= 1{}}}", "+1".repeat(100_000))).is_err());
+        assert!(check_syntax(&format!("{{= 1{}}}", "*1".repeat(100_000))).is_err());
+        assert!(check_syntax(&format!("{{= 1{}}}", "+1".repeat(MAX_OPERATORS))).is_ok());
+        assert!(check_syntax(&format!("{{= 1{}}}", "+1".repeat(MAX_OPERATORS + 1))).is_err());
     }
 
     #[test]

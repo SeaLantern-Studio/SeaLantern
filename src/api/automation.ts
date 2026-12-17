@@ -411,6 +411,15 @@ export interface TimeSegment {
   count: number;
 }
 
+/**
+ * 分页接着取的位置：上一页最后一条的时间和编号（同一毫秒有好几条时靠编号接着取，
+ * 跨页不漏也不重复）。
+ */
+export interface PageCursor {
+  at: string;
+  id: string;
+}
+
 /** 任务的进度或状态变了，页面据此刷新。 */
 export interface AutomationChanged {
   server_id: string;
@@ -418,21 +427,34 @@ export interface AutomationChanged {
   task_id: string;
 }
 
-/** 订阅后端推送的事件；网页模式还没有推送通道，返回空操作。 */
-function subscribe<T>(event: string, handler: (payload: T) => void): () => void {
-  if (isBrowserEnv()) return () => {};
+/**
+ * 一个订阅：调用它取消订阅。`ready` 在监听真正注册好之后完成（注册失败也完成，不会一直等）：
+ * 要「先监听、再让宿主改成直接推送」的地方等它，不然中间推的会丢。
+ */
+export type Subscription = (() => void) & { ready: Promise<void> };
+
+/** 订阅后端推送的事件；网页模式还没有推送通道，是空操作。 */
+function subscribe<T>(event: string, handler: (payload: T) => void): Subscription {
+  if (isBrowserEnv()) return Object.assign(() => {}, { ready: Promise.resolve() });
   let unlisten: (() => void) | null = null;
   let disposed = false;
-  void (async () => {
-    const { listen } = await import("@tauri-apps/api/event");
-    const stop = await listen<T>(event, (message) => handler(message.payload));
-    if (disposed) stop();
-    else unlisten = stop;
+  const ready = (async () => {
+    try {
+      const { listen } = await import("@tauri-apps/api/event");
+      const stop = await listen<T>(event, (message) => handler(message.payload));
+      if (disposed) stop();
+      else unlisten = stop;
+    } catch (error) {
+      console.error(`Failed to listen to ${event}:`, error);
+    }
   })();
-  return () => {
-    disposed = true;
-    unlisten?.();
-  };
+  return Object.assign(
+    () => {
+      disposed = true;
+      unlisten?.();
+    },
+    { ready },
+  );
 }
 
 /**
@@ -497,17 +519,18 @@ export const automationApi = {
       run_id: runId,
     });
   },
-  /** 某个任务没执行的触发，从新到旧分页；`before` 传上一页最后一条的时间。 */
+  /** 某个任务没执行的触发，从新到旧分页；`before` 传上一页最后一条（第一页为空）。 */
   skippedTriggers(
     serverId: string,
     taskId: string,
-    before: string | null,
+    before: PageCursor | null,
     limit = 30,
   ): Promise<SkippedTriggerPage> {
     return invoke("list_automation_skipped", {
       server_id: serverId,
       task_id: taskId,
-      before,
+      before: before?.at ?? null,
+      before_id: before?.id ?? null,
       limit,
     });
   },
@@ -576,15 +599,15 @@ export const automationApi = {
     return invoke("mark_automation_skipped_seen", { server_id: serverId, task_id: taskId });
   },
   /** 订阅提醒，返回取消订阅的函数：标题、正文由宿主按软件语言拼好，页面直接显示。 */
-  onNotice(handler: (view: AutomationNoticeView) => void): () => void {
+  onNotice(handler: (view: AutomationNoticeView) => void): Subscription {
     return subscribe("automation-notice", handler);
   },
   /** 订阅任务状态变化，返回取消订阅的函数。 */
-  onChanged(handler: (change: AutomationChanged) => void): () => void {
+  onChanged(handler: (change: AutomationChanged) => void): Subscription {
     return subscribe("automation-changed", handler);
   },
   /** 订阅“点开了系统通知”：收到后用 takeOpenTarget 取要打开的记录。 */
-  onOpenRequest(handler: () => void): () => void {
+  onOpenRequest(handler: () => void): Subscription {
     return subscribe("automation-open", handler);
   },
   /**
@@ -620,17 +643,18 @@ export const automationApi = {
       to: to.toISOString(),
     });
   },
-  /** 某个任务的执行记录，从新到旧分页；`before` 传上一页最后一条的开始时间。 */
+  /** 某个任务的执行记录，从新到旧分页；`before` 传上一页最后一条（第一页为空）。 */
   taskRuns(
     serverId: string,
     taskId: string,
-    before: string | null,
+    before: PageCursor | null,
     limit = 30,
   ): Promise<AutomationRunPage> {
     return invoke("list_automation_task_runs", {
       server_id: serverId,
       task_id: taskId,
-      before,
+      before: before?.at ?? null,
+      before_id: before?.id ?? null,
       limit,
     });
   },

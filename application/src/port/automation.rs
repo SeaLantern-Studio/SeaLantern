@@ -6,8 +6,8 @@ use sealantern_contract::AutomationServiceError;
 use sealantern_contract::automation::{
     AutomationChanged, AutomationFileProblem, AutomationLogFormat, AutomationNotice,
     AutomationPlannedRun, AutomationRun, AutomationRunPage, AutomationTask, AutomationTaskDraft,
-    ConditionGroup, ConditionTextParse, DraftInspection, LogPart, PatternTest, RunNowOutcome,
-    SkippedTrigger, SkippedTriggerPage,
+    ConditionGroup, ConditionTextParse, DraftInspection, LogPart, PageCursor, PatternTest,
+    RunNowOutcome, SkippedTrigger, SkippedTriggerPage,
 };
 use tokio::sync::broadcast;
 
@@ -115,12 +115,12 @@ pub trait AutomationService: Send + Sync {
         to: DateTime<Utc>,
     ) -> Result<Vec<AutomationRun>, AutomationServiceError>;
 
-    /// 某个任务的执行记录，从新到旧分页；`before` 是上一页最后一条的开始时间。
+    /// 某个任务的执行记录，从新到旧分页；`before` 是上一页最后一条（开始时间和编号）。
     async fn task_runs(
         &self,
         server_id: &str,
         task_id: &str,
-        before: Option<DateTime<Utc>>,
+        before: Option<PageCursor>,
         limit: u32,
     ) -> Result<AutomationRunPage, AutomationServiceError>;
 
@@ -131,12 +131,12 @@ pub trait AutomationService: Send + Sync {
         run_id: &str,
     ) -> Result<Option<AutomationRun>, AutomationServiceError>;
 
-    /// 某个任务没执行的触发，从新到旧分页。
+    /// 某个任务没执行的触发，从新到旧分页；`before` 是上一页最后一条（时间和编号）。
     async fn skipped_triggers(
         &self,
         server_id: &str,
         task_id: &str,
-        before: Option<DateTime<Utc>>,
+        before: Option<PageCursor>,
         limit: u32,
     ) -> Result<SkippedTriggerPage, AutomationServiceError>;
 

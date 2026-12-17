@@ -1,7 +1,7 @@
 //! 自动任务服务的测试：用假的服务器跑真实的存储和执行流程。
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -300,6 +300,44 @@ impl Fixture {
         let receiver = self.service.subscribe_notices();
         self.service.notices_ready();
         receiver
+    }
+
+    /// 像软件关掉那样：内存里不再有这个任务（下次读文件时当成新读到的）。
+    async fn forget(&self, task_id: &str) {
+        self.service.runtime.lock().await.tasks.remove(&key(task_id));
+    }
+
+    /// 在软件外面改任务文件（还没重新读）。
+    async fn edit_file(&self, task_id: &str, change: impl FnOnce(&mut AutomationTaskEntry)) {
+        let file = task_store::scan(&self.dir)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|file| {
+                file.parsed
+                    .as_ref()
+                    .is_ok_and(|document| document.entry.id == task_id)
+            })
+            .unwrap();
+        let mut entry = file.parsed.as_ref().unwrap().entry.clone();
+        change(&mut entry);
+        task_store::save(&self.dir, Some(&file.path), &entry, file.created())
+            .await
+            .unwrap();
+    }
+
+    /// 重新读这台服务器的任务文件。
+    async fn reload(&self) {
+        self.service.sync_server(SERVER, &self.dir).await.unwrap();
+    }
+
+    async fn run_count(&self, task_id: &str) -> u32 {
+        self.service
+            .get(SERVER, task_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .run_count
     }
 
     /// 取消正在执行的那一次。
@@ -993,6 +1031,296 @@ async fn reaching_max_runs_disables_the_task() {
 }
 
 #[tokio::test]
+async fn re_enabling_the_file_while_the_app_is_closed_recounts() {
+    let fixture = Fixture::new(false).await;
+    let mut limited = draft(vec![command("a1", "say hi", WhenUnmet::Skip)]);
+    limited.settings.max_runs = Some(1);
+    let task = fixture.service.create(limited).await.unwrap();
+    fixture
+        .service
+        .trigger(&key(&task.id), schedule_trigger(), TriggerMode::Auto)
+        .await
+        .unwrap();
+    fixture.settle(&task.id).await;
+    assert!(!task_entries(&fixture.dir).await[0].enabled, "用完次数自动停用");
+
+    // 软件关着时在外面改回启用，再打开软件
+    fixture.forget(&task.id).await;
+    fixture.edit_file(&task.id, |entry| entry.enabled = true).await;
+    fixture.reload().await;
+    assert_eq!(fixture.run_count(&task.id).await, 0, "停用改成启用要重新计数");
+    assert_eq!(
+        fixture
+            .service
+            .trigger(&key(&task.id), schedule_trigger(), TriggerMode::Auto)
+            .await
+            .unwrap(),
+        Accepted::Started
+    );
+    fixture.settle(&task.id).await;
+
+    // 关着时改了总执行次数：也重新计数
+    fixture.forget(&task.id).await;
+    fixture
+        .edit_file(&task.id, |entry| {
+            entry.enabled = true;
+            entry.settings.max_runs = Some(3);
+        })
+        .await;
+    fixture.reload().await;
+    assert_eq!(fixture.run_count(&task.id).await, 0);
+}
+
+/// 用完次数到真正停用之间（这时没拿锁），任务可能已经被改过：清零过、或者磁盘上是外面刚改的
+/// 新规则，就不再按旧的决定停用。
+#[tokio::test]
+async fn disabling_after_max_runs_respects_later_changes() {
+    let fixture = Fixture::new(false).await;
+    let mut limited = draft(vec![command("a1", "say hi", WhenUnmet::Skip)]);
+    limited.settings.max_runs = Some(1);
+    let task = fixture.service.create(limited.clone()).await.unwrap();
+    let task_key = key(&task.id);
+    let counter = fixture.service.run_counter(&task_key);
+
+    // 在软件里把次数改大了（清零）
+    let epoch = counter.epoch();
+    let mut raised = limited;
+    raised.settings.max_runs = Some(5);
+    fixture
+        .service
+        .update(SERVER, &task.id, raised, None)
+        .await
+        .unwrap();
+    fixture.service.auto_disable(&task_key, epoch).await;
+    assert!(task_entries(&fixture.dir).await[0].enabled);
+
+    // 外面改大了次数、还没读到：先读到（清零）再判断，不停用
+    let epoch = counter.epoch();
+    fixture
+        .edit_file(&task.id, |entry| entry.settings.max_runs = Some(9))
+        .await;
+    fixture.service.auto_disable(&task_key, epoch).await;
+    let entries = task_entries(&fixture.dir).await;
+    assert!(entries[0].enabled);
+    assert_eq!(entries[0].settings.max_runs, Some(9));
+
+    // 外面只改了名字：读到以后规则没变、次数还是用完的，照样停用，名字留着
+    let epoch = counter.epoch();
+    fixture
+        .edit_file(&task.id, |entry| entry.name = "外面改的".into())
+        .await;
+    fixture.service.auto_disable(&task_key, epoch).await;
+    let entries = task_entries(&fixture.dir).await;
+    assert!(!entries[0].enabled);
+    assert_eq!(entries[0].name, "外面改的");
+}
+
+/// 开始执行时内存里先加，数据库里的 +1 后到：中间清零过的话，这一次算清零之前的，不加到
+/// 清零之后（不然重启后次数多一次，少跑一次）。
+#[tokio::test]
+async fn a_count_from_before_a_reset_is_not_added_after_it() {
+    let fixture = Fixture::new(false).await;
+    let task = fixture
+        .service
+        .create(draft(vec![command("a1", "say hi", WhenUnmet::Skip)]))
+        .await
+        .unwrap();
+    let counter = fixture.service.run_counter(&key(&task.id));
+    let started_at = counter.epoch();
+
+    let mut limited = draft(vec![command("a1", "say hi", WhenUnmet::Skip)]);
+    limited.settings.max_runs = Some(3);
+    fixture
+        .service
+        .update(SERVER, &task.id, limited, None)
+        .await
+        .unwrap();
+    fixture
+        .service
+        .count_started(&fixture.dir, &task.id, &counter, started_at)
+        .await;
+    assert_eq!(fixture.run_count(&task.id).await, 0);
+
+    // 清零之后开始的照常算
+    fixture
+        .service
+        .count_started(&fixture.dir, &task.id, &counter, counter.epoch())
+        .await;
+    assert_eq!(fixture.run_count(&task.id).await, 1);
+}
+
+/// 在软件里删除后，万一还有没写进数据库的 +1，也不会把删掉的计数重新建出来；
+/// 这个任务的计数器也收掉，不会越删越多。
+#[tokio::test]
+async fn a_late_count_does_not_bring_back_a_deleted_task() {
+    let fixture = Fixture::new(false).await;
+    let task = fixture
+        .service
+        .create(draft(vec![command("a1", "say hi", WhenUnmet::Skip)]))
+        .await
+        .unwrap();
+    fixture
+        .service
+        .trigger(&key(&task.id), schedule_trigger(), TriggerMode::Auto)
+        .await
+        .unwrap();
+    // 触发返回时这一次已经记上了
+    assert_eq!(fixture.run_count(&task.id).await, 1);
+    fixture.settle(&task.id).await;
+
+    let counter = fixture.service.run_counter(&key(&task.id));
+    let started_at = counter.epoch();
+    fixture.service.delete(SERVER, &task.id).await.unwrap();
+    assert!(
+        !fixture
+            .service
+            .run_counters
+            .lock()
+            .unwrap()
+            .contains_key(&key(&task.id))
+    );
+    fixture
+        .service
+        .count_started(&fixture.dir, &task.id, &counter, started_at)
+        .await;
+    let database = sealantern_feature::server::open_instance_database(&fixture.dir)
+        .await
+        .unwrap();
+    assert_eq!(
+        sealantern_feature::server::automation::store::counters(&database, &task.id)
+            .await
+            .unwrap(),
+        sealantern_feature::server::automation::TaskCounters::default()
+    );
+}
+
+#[tokio::test]
+async fn a_task_file_put_back_keeps_its_count_unless_it_was_re_enabled() {
+    let fixture = Fixture::new(false).await;
+    let mut limited = draft(vec![command("a1", "say hi", WhenUnmet::Skip)]);
+    limited.settings.max_runs = Some(5);
+    let task = fixture.service.create(limited).await.unwrap();
+    fixture
+        .service
+        .trigger(&key(&task.id), schedule_trigger(), TriggerMode::Auto)
+        .await
+        .unwrap();
+    fixture.settle(&task.id).await;
+    fixture.reload().await;
+    assert_eq!(fixture.run_count(&task.id).await, 1);
+
+    let path = fixture
+        .service
+        .runtime
+        .lock()
+        .await
+        .tasks
+        .get(&key(&task.id))
+        .unwrap()
+        .file
+        .path
+        .clone();
+    /// 把任务文件移走（读一次，任务不见了），再放回 `text`（再读一次）。
+    async fn move_away_and_back(fixture: &Fixture, task_id: &str, path: &Path, text: String) {
+        std::fs::remove_file(path).unwrap();
+        fixture.reload().await;
+        assert_eq!(fixture.service.get(SERVER, task_id).await.unwrap(), None);
+        std::fs::write(path, text).unwrap();
+        fixture.reload().await;
+    }
+
+    // 启用着移走又放回：同一个任务，次数接着算
+    let text = std::fs::read_to_string(&path).unwrap();
+    move_away_and_back(&fixture, &task.id, &path, text).await;
+    assert_eq!(fixture.run_count(&task.id).await, 1);
+
+    // 停用着移走、放回来的是停用的：也不清零
+    fixture
+        .service
+        .set_enabled(SERVER, &task.id, false)
+        .await
+        .unwrap();
+    let disabled = std::fs::read_to_string(&path).unwrap();
+    move_away_and_back(&fixture, &task.id, &path, disabled.clone()).await;
+    assert_eq!(fixture.run_count(&task.id).await, 1);
+
+    // 停用着移走、放回来时改成了启用：和在软件里重新启用一样清零
+    let enabled = disabled.replace("enabled: false\n", "");
+    assert_ne!(enabled, disabled);
+    move_away_and_back(&fixture, &task.id, &path, enabled).await;
+    assert!(fixture.service.get(SERVER, &task.id).await.unwrap().unwrap().draft.enabled);
+    assert_eq!(fixture.run_count(&task.id).await, 0);
+}
+
+#[tokio::test]
+async fn changing_catch_up_drops_the_missed_times_being_computed() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let fixture = Fixture::new(false).await;
+    let task = fixture
+        .service
+        .create(draft(vec![command("a1", "say hi", WhenUnmet::Skip)]))
+        .await
+        .unwrap();
+    /// 标成后台正在推算错过的时间点，返回下次时间。
+    async fn start_computing(
+        fixture: &Fixture,
+        task_id: &str,
+        flag: &Arc<AtomicBool>,
+    ) -> Option<chrono::DateTime<chrono::Utc>> {
+        let mut runtime = fixture.service.runtime.lock().await;
+        let slot = runtime.tasks.get_mut(&key(task_id)).unwrap();
+        slot.computing = Some(flag.clone());
+        slot.next_due
+    }
+    /// 还在推算吗，下次时间。
+    async fn state(
+        fixture: &Fixture,
+        task_id: &str,
+    ) -> (bool, Option<chrono::DateTime<chrono::Utc>>) {
+        let runtime = fixture.service.runtime.lock().await;
+        let slot = runtime.tasks.get(&key(task_id)).unwrap();
+        (slot.computing.is_some(), slot.next_due)
+    }
+
+    // 只改名：推算照常用
+    let flag = Arc::new(AtomicBool::new(false));
+    let next_due = start_computing(&fixture, &task.id, &flag).await;
+    let mut renamed = draft(vec![command("a1", "say hi", WhenUnmet::Skip)]);
+    renamed.name = "新名字".into();
+    fixture
+        .service
+        .update(SERVER, &task.id, renamed.clone(), None)
+        .await
+        .unwrap();
+    assert!(!flag.load(Ordering::Relaxed));
+    assert_eq!(state(&fixture, &task.id).await, (true, next_due));
+
+    // 打开补跑、改补跑次数：按旧设置算的不用了，下次时间不动，下一秒从原来的地方重算
+    let mut caught_up = renamed;
+    caught_up.settings.catch_up = true;
+    caught_up.settings.catch_up_limit = 3;
+    fixture
+        .service
+        .update(SERVER, &task.id, caught_up.clone(), None)
+        .await
+        .unwrap();
+    assert!(flag.load(Ordering::Relaxed));
+    assert_eq!(state(&fixture, &task.id).await, (false, next_due));
+
+    let flag = Arc::new(AtomicBool::new(false));
+    start_computing(&fixture, &task.id, &flag).await;
+    caught_up.settings.catch_up_limit = 5;
+    fixture
+        .service
+        .update(SERVER, &task.id, caught_up, None)
+        .await
+        .unwrap();
+    assert!(flag.load(Ordering::Relaxed));
+    assert_eq!(state(&fixture, &task.id).await, (false, next_due));
+}
+
+#[tokio::test]
 async fn start_waits_for_the_ready_line() {
     let fixture = Fixture::new(true).await;
     let task = fixture
@@ -1096,6 +1424,183 @@ async fn a_task_being_deleted_accepts_no_triggers() {
         Err(AutomationServiceError::TaskNotFound)
     );
     assert!(fixture.host().commands().is_empty());
+}
+
+#[tokio::test]
+async fn deleting_a_task_changed_outside_keeps_the_file() {
+    let fixture = Fixture::new(false).await;
+    let task = fixture
+        .service
+        .create(draft(vec![command("a1", "say hi", WhenUnmet::Skip)]))
+        .await
+        .unwrap();
+    // 软件外面刚改过文件，还没重新读到
+    let path = fixture
+        .service
+        .runtime
+        .lock()
+        .await
+        .tasks
+        .get(&key(&task.id))
+        .unwrap()
+        .file
+        .path
+        .clone();
+    let text = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, format!("{text}\n# 外面加的一行\n")).unwrap();
+
+    assert_eq!(
+        fixture.service.delete(SERVER, &task.id).await,
+        Err(AutomationServiceError::FileChanged)
+    );
+    assert!(path.exists(), "外面改过的文件不能删");
+    // 已经按文件现在的内容重新读过：再删就删了
+    fixture.service.delete(SERVER, &task.id).await.unwrap();
+    assert!(!path.exists());
+}
+
+/// 删除前重读：确定文件已经没了才照常删；读不出来（没权限）时不知道文件现在是什么，不删。
+#[tokio::test]
+async fn deleting_checks_why_the_file_cannot_be_read() {
+    let fixture = Fixture::new(false).await;
+    async fn create(fixture: &Fixture) -> String {
+        fixture
+            .service
+            .create(draft(vec![command("a1", "say hi", WhenUnmet::Skip)]))
+            .await
+            .unwrap()
+            .id
+    }
+    async fn path_of(fixture: &Fixture, task_id: &str) -> PathBuf {
+        fixture
+            .service
+            .runtime
+            .lock()
+            .await
+            .tasks
+            .get(&key(task_id))
+            .unwrap()
+            .file
+            .path
+            .clone()
+    }
+
+    let gone = create(&fixture).await;
+    std::fs::remove_file(path_of(&fixture, &gone).await).unwrap();
+    fixture.service.delete(SERVER, &gone).await.unwrap();
+    assert_eq!(fixture.service.get(SERVER, &gone).await.unwrap(), None);
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let locked = create(&fixture).await;
+        let path = path_of(&fixture, &locked).await;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let result = fixture.service.delete(SERVER, &locked).await;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(result, Err(AutomationServiceError::StorageFailed));
+        assert!(path.exists(), "读不出来的文件不删");
+        // 不是删到一半：还能照常触发
+        assert!(
+            !fixture
+                .service
+                .runtime
+                .lock()
+                .await
+                .tasks
+                .get(&key(&locked))
+                .unwrap()
+                .deleting
+        );
+    }
+}
+
+/// 手写的文件没超过上限就照常能用；在软件里改写（这里是停用，多写一行）后会超过的不写，
+/// 说清楚是太大了，原来的文件不变。
+#[tokio::test]
+async fn rewriting_a_file_beyond_the_size_limit_keeps_the_original() {
+    let fixture = Fixture::new(false).await;
+    let task = fixture
+        .service
+        .create(draft(vec![command("a1", "say hi", WhenUnmet::Skip)]))
+        .await
+        .unwrap();
+    // 总执行次数 1：后面还要看用完时自动停用写不进去的情况
+    let set_text = |text: String| {
+        move |entry: &mut AutomationTaskEntry| {
+            entry.settings.max_runs = Some(1);
+            if let AutomationAction::Command { text: old, .. } = &mut entry.actions[0] {
+                *old = text;
+            }
+        }
+    };
+    let path = |fixture: &Fixture| {
+        std::fs::read_dir(task_store::tasks_dir(&fixture.dir))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| path.extension().is_some_and(|ext| ext == "yaml"))
+            .unwrap()
+    };
+    // 先量出一个字的长度，再补到离上限只差 5 个字节
+    fixture.edit_file(&task.id, set_text("x".into())).await;
+    let one = std::fs::metadata(path(&fixture)).unwrap().len();
+    let limit = task_store::FILE_MAX_BYTES;
+    let filler = "x".repeat(usize::try_from(limit - 5 - one + 1).unwrap());
+    fixture.edit_file(&task.id, set_text(filler)).await;
+    let before = std::fs::read(path(&fixture)).unwrap();
+    assert_eq!(before.len() as u64, limit - 5);
+    fixture.reload().await;
+    assert!(fixture.service.get(SERVER, &task.id).await.unwrap().is_some(), "没超过上限照常能用");
+
+    assert_eq!(
+        fixture.service.set_enabled(SERVER, &task.id, false).await,
+        Err(AutomationServiceError::TaskTooLarge)
+    );
+    assert_eq!(std::fs::read(path(&fixture)).unwrap(), before);
+    assert!(fixture.service.get(SERVER, &task.id).await.unwrap().unwrap().draft.enabled);
+
+    // 用完次数自动停用也写不进去：内存里和文件一样还是启用，重新读文件不当成改回了启用，
+    // 次数不清零，之后的自动触发照样忽略
+    let task_key = key(&task.id);
+    let accepted = fixture
+        .service
+        .trigger(&task_key, schedule_trigger(), TriggerMode::Auto)
+        .await;
+    assert_eq!(accepted.unwrap(), Accepted::Started);
+    fixture.settle(&task.id).await;
+    assert_eq!(std::fs::read(path(&fixture)).unwrap(), before);
+    fixture.reload().await;
+    assert_eq!(fixture.run_count(&task.id).await, 1);
+    let accepted = fixture
+        .service
+        .trigger(&task_key, schedule_trigger(), TriggerMode::Auto)
+        .await;
+    assert_eq!(accepted.unwrap(), Accepted::Ignored);
+}
+
+#[tokio::test]
+async fn a_full_reload_that_finds_outside_changes_tells_the_page() {
+    let fixture = Fixture::new(false).await;
+    let task = fixture
+        .service
+        .create(draft(vec![command("a1", "say hi", WhenUnmet::Skip)]))
+        .await
+        .unwrap();
+    fixture.service.reload_all().await.unwrap();
+    let mut changes = fixture.service.subscribe_changes();
+
+    // 外面改了文件，先被定时的完整重读读到（不是每两秒的检查）
+    fixture
+        .edit_file(&task.id, |entry| entry.name = "外面改的".into())
+        .await;
+    fixture.service.reload_all().await.unwrap();
+    let change = changes.try_recv().expect("读到变化要通知");
+    assert_eq!((change.server_id.as_str(), change.task_id.as_str()), (SERVER, ""));
+
+    // 之后每两秒的检查看到的已经是新的：不再通知；没变化的完整重读也不通知
+    fixture.service.check_files().await;
+    fixture.service.reload_all().await.unwrap();
+    assert!(changes.try_recv().is_err());
 }
 
 #[tokio::test]

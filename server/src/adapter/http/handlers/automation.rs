@@ -13,8 +13,8 @@ use sealantern_application::port::{AutomationService, DequeueTarget};
 use sealantern_contract::automation::{
     AutomationFileProblem, AutomationLogFormat, AutomationPlannedRun, AutomationRun,
     AutomationRunPage, AutomationSettings, AutomationTask, AutomationTaskDraft, ConditionGroup,
-    ConditionTextParse, DraftInspection, LogPart, PatternTest, RunNowOutcome, SkippedTrigger,
-    SkippedTriggerPage,
+    ConditionTextParse, DraftInspection, LogPart, PageCursor, PatternTest, RunNowOutcome,
+    SkippedTrigger, SkippedTriggerPage,
 };
 
 use super::super::error::HttpError;
@@ -42,12 +42,20 @@ pub struct RangeQuery {
     pub to: DateTime<Utc>,
 }
 
-/// 分页查询。
+/// 分页查询：`before`、`before_id` 是上一页最后一条的时间和编号，第一页都不传。
 #[derive(Debug, Deserialize)]
 pub struct PageQuery {
     #[serde(default)]
     pub before: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub before_id: Option<String>,
     pub limit: u32,
+}
+
+impl PageQuery {
+    fn cursor(&self) -> Option<PageCursor> {
+        PageCursor::from_parts(self.before, self.before_id.clone())
+    }
 }
 
 /// `GET /api/instances/{server_id}/automation-tasks`
@@ -205,7 +213,7 @@ pub async fn automation_run(
     Ok(Json(state.automation().get_run(&server_id, &run_id).await?))
 }
 
-/// `GET /api/instances/{server_id}/automation-tasks/{task_id}/runs?before=&limit=`
+/// `GET /api/instances/{server_id}/automation-tasks/{task_id}/runs?before=&before_id=&limit=`
 pub async fn automation_task_runs(
     State(state): State<AppState>,
     Path((server_id, task_id)): Path<(String, String)>,
@@ -214,12 +222,12 @@ pub async fn automation_task_runs(
     Ok(Json(
         state
             .automation()
-            .task_runs(&server_id, &task_id, page.before, page.limit)
+            .task_runs(&server_id, &task_id, page.cursor(), page.limit)
             .await?,
     ))
 }
 
-/// `GET /api/instances/{server_id}/automation-tasks/{task_id}/skipped?before=&limit=`
+/// `GET /api/instances/{server_id}/automation-tasks/{task_id}/skipped?before=&before_id=&limit=`
 pub async fn automation_skipped(
     State(state): State<AppState>,
     Path((server_id, task_id)): Path<(String, String)>,
@@ -228,7 +236,7 @@ pub async fn automation_skipped(
     Ok(Json(
         state
             .automation()
-            .skipped_triggers(&server_id, &task_id, page.before, page.limit)
+            .skipped_triggers(&server_id, &task_id, page.cursor(), page.limit)
             .await?,
     ))
 }

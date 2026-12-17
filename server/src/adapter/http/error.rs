@@ -64,6 +64,9 @@ impl HttpError {
             AutomationServiceError::FileChanged => (StatusCode::CONFLICT, "file_changed"),
             AutomationServiceError::NotCancellable => (StatusCode::CONFLICT, "not_cancellable"),
             AutomationServiceError::FileInvalid => (StatusCode::CONFLICT, "file_invalid"),
+            AutomationServiceError::TaskTooLarge => {
+                (StatusCode::UNPROCESSABLE_ENTITY, "task_too_large")
+            }
             AutomationServiceError::StorageFailed => {
                 (StatusCode::INTERNAL_SERVER_ERROR, "storage_failed")
             }

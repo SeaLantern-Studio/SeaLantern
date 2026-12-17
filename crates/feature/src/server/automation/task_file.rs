@@ -432,10 +432,13 @@ pub fn lenient_identity(text: &str) -> (Option<String>, Option<String>) {
     (field("id").filter(|id| valid_id(id)), field("name"))
 }
 
+/// 任务 id 最长多少个字符。
+pub const ID_MAX_LEN: usize = 64;
+
 /// id：字母、数字、`-`、`_`，软件新建时用 UUID，手写的可以起好记的名字。
 pub fn valid_id(id: &str) -> bool {
     !id.is_empty()
-        && id.len() <= 64
+        && id.len() <= ID_MAX_LEN
         && id
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')

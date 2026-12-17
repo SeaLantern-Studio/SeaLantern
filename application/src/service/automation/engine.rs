@@ -25,8 +25,8 @@ use tokio::sync::{broadcast, oneshot, watch};
 use crate::service::{LogEvent, ServerLifecycleEvent, ServerLifecycleKind};
 
 use super::{
-    Active, AutomationHost, CoreAutomationService, FAILURE_NOTICE_INTERVAL, TARGET, TaskKey,
-    is_failure, storage_error,
+    Active, AutomationHost, CoreAutomationService, FAILURE_NOTICE_INTERVAL, RunCounter, TARGET,
+    TaskKey, is_failure, seen_of, storage_error,
 };
 
 /// 次数保护的时间窗。
@@ -315,7 +315,8 @@ impl<H: AutomationHost> CoreAutomationService<H> {
         } else {
             self.started_count(key).await?
         };
-        let (decision, dir, run, quota_used_up) = {
+        let counter = self.run_counter(key);
+        let (decision, dir, run, quota_used_up, epoch) = {
             let mut runtime = self.runtime.lock().await;
             let slot = runtime
                 .tasks
@@ -391,7 +392,8 @@ impl<H: AutomationHost> CoreAutomationService<H> {
                 && settings
                     .max_runs
                     .is_some_and(|max| slot.quota_used(started_in_database) >= max);
-            (decision, slot.dir.clone(), run, quota_used_up)
+            // 和清零在同一把锁里读：这次开始、用完次数，是在哪次清零之后（见 `RunCounter`）
+            (decision, slot.dir.clone(), run, quota_used_up, counter.epoch())
         };
 
         let accepted = match decision {
@@ -405,18 +407,26 @@ impl<H: AutomationHost> CoreAutomationService<H> {
             }
             Decision::Start(cancel) => {
                 if let Some(run) = run {
-                    self.spawn_run(key.clone(), run, cancel);
+                    // 自动触发要计数：在这次执行里、开始执行步骤之前加（见 `StartCount`），
+                    // 加完再返回（返回后页面刷新看到的就是新的次数）
+                    let (done, counted) = oneshot::channel();
+                    let count = (!manual).then(|| StartCount {
+                        dir: dir.clone(),
+                        counter: counter.clone(),
+                        epoch,
+                        done: Some(done),
+                    });
+                    self.spawn_run(key.clone(), run, cancel, count);
+                    // 没有要计数的、执行没派出去时，发送端已经丢了，这里直接过去
+                    let _ = counted.await;
                 }
                 Accepted::Started
             }
             Decision::Queue => Accepted::Queued,
         };
 
-        if !manual && accepted == Accepted::Started {
-            self.count_started(&dir, task_id).await;
-        }
         if quota_used_up {
-            self.auto_disable(key).await;
+            self.auto_disable(key, epoch).await;
         }
         self.changed(server_id, task_id);
         Ok(accepted)
@@ -442,8 +452,19 @@ impl<H: AutomationHost> CoreAutomationService<H> {
             .run_count)
     }
 
-    /// 一次自动触发的执行开始了：数据库里的次数加 1（内存里已经在锁里加过）。
-    async fn count_started(&self, dir: &std::path::Path, task_id: &str) {
+    /// 一次自动触发的执行开始了：数据库里的次数加 1（内存里已经在锁里加过）。`epoch` 是开始时
+    /// 记下的清零代号：之后清零过的话，这次算清零之前的，不再加（见 [`RunCounter`]）。
+    pub(super) async fn count_started(
+        &self,
+        dir: &std::path::Path,
+        task_id: &str,
+        counter: &RunCounter,
+        epoch: u64,
+    ) {
+        let _serial = counter.serial.lock().await;
+        if counter.epoch() != epoch {
+            return;
+        }
         let result = match self.database(dir).await {
             Ok(database) => store::increment_run_count(&database, task_id)
                 .await
@@ -456,22 +477,73 @@ impl<H: AutomationHost> CoreAutomationService<H> {
         }
     }
 
-    /// 总执行次数用完后自动停用。这一次照常执行，排队的也不移出。
-    async fn auto_disable(&self, key: &TaskKey) {
+    /// 总执行次数用完后自动停用。这一次照常执行，排队的也不移出。`epoch` 是用完次数时的清零代号
+    /// （见 [`RunCounter`]）。
+    pub(super) async fn auto_disable(&self, key: &TaskKey, epoch: u64) {
         let _sync = self.sync_lock.lock().await;
-        let result = self
-            .rewrite_task(key, None, |entry| entry.enabled = false)
-            .await;
-        let mut runtime = self.runtime.lock().await;
-        if let Some(slot) = runtime.tasks.get_mut(key) {
-            // 文件写不进去也在内存里停用，不超过总执行次数
-            slot.entry.enabled = false;
-            slot.next_due = None;
-            match result {
-                Ok((_, _, file)) => slot.file = file,
-                Err(error) => {
-                    tracing::warn!(target: TARGET, task_id = key.task_id, error = %error, "failed to disable task after max runs");
+        let counter = self.run_counter(key);
+        // 内存里知道的文件版本和磁盘上的对不上（外面改过、还没读到）时，先读一遍再判断，只读一次
+        let mut reloaded = false;
+        let result = loop {
+            // 用完次数之后、拿到 `sync_lock` 之前，可能保存过、重新读过文件：改了次数、改成不限、
+            // 重新启用都会清零（代号变了），停用了就不用再停。这些情况都不再停用
+            let (revision, dir) = {
+                let runtime = self.runtime.lock().await;
+                match runtime.tasks.get(key) {
+                    Some(slot)
+                        if counter.epoch() == epoch
+                            && slot.entry.enabled
+                            && slot.entry.settings.max_runs.is_some() =>
+                    {
+                        (slot.file.revision.clone(), slot.dir.clone())
+                    }
+                    _ => return,
                 }
+            };
+            // 按内存里知道的版本改：磁盘上是外面刚改的新规则时，不拿旧的决定去改它
+            match self
+                .rewrite_task(key, Some(revision.as_str()), |entry| entry.enabled = false)
+                .await
+            {
+                Err(AutomationServiceError::FileChanged) if !reloaded => {
+                    reloaded = true;
+                    if let Err(error) = self.sync_server_locked(&key.server_id, &dir).await {
+                        tracing::warn!(target: TARGET, task_id = key.task_id, error = %error, "failed to reload the task before disabling it after max runs");
+                        return;
+                    }
+                }
+                other => break other,
+            }
+        };
+        let stopped = {
+            let mut runtime = self.runtime.lock().await;
+            match (runtime.tasks.get_mut(key), result) {
+                (Some(slot), Ok((_, entry, file))) => {
+                    slot.file = file;
+                    slot.entry.enabled = false;
+                    slot.next_due = None;
+                    Some((slot.dir.clone(), seen_of(&entry)))
+                }
+                // 文件写不进去（太大、改坏了、没权限）：内存里也不改成停用，和文件保持一致——
+                // 不然下次读文件会当成在外面改回了启用，清零后接着执行。次数已经用完，之后的
+                // 自动触发照样被忽略，不会超过总执行次数
+                (_, Err(error)) => {
+                    tracing::warn!(target: TARGET, task_id = key.task_id, error = %error, "failed to disable task after max runs; it stays enabled with no runs left");
+                    None
+                }
+                (None, Ok(_)) => None,
+            }
+        };
+        // 马上记下「已停用」：软件关着时任务文件被改回启用，下次读到时照样重新计数
+        if let Some((dir, seen)) = stopped {
+            let recorded = match self.database(&dir).await {
+                Ok(database) => store::record_seen(&database, &key.task_id, seen, false)
+                    .await
+                    .map_err(storage_error),
+                Err(error) => Err(error),
+            };
+            if let Err(error) = recorded {
+                tracing::warn!(target: TARGET, task_id = key.task_id, error = %error, "failed to record that the task was disabled");
             }
         }
     }
@@ -531,21 +603,35 @@ impl<H: AutomationHost> CoreAutomationService<H> {
         Ok(())
     }
 
-    fn spawn_run(&self, key: TaskKey, run: AutomationRun, cancel: watch::Receiver<bool>) {
+    fn spawn_run(
+        &self,
+        key: TaskKey,
+        run: AutomationRun,
+        cancel: watch::Receiver<bool>,
+        count: Option<StartCount>,
+    ) {
         let Some(service) = self.me.upgrade() else {
             return;
         };
-        tokio::spawn(async move { service.execute(key, run, cancel).await });
+        tokio::spawn(async move { service.execute(key, run, cancel, count).await });
     }
 
-    /// 执行一次，结束后接着开始队列里的下一次。
+    /// 执行一次，结束后接着开始队列里的下一次。`count` 是要计数的自动触发（见 [`StartCount`]）。
     async fn execute(
         self: Arc<Self>,
         key: TaskKey,
         mut run: AutomationRun,
         cancel: watch::Receiver<bool>,
+        count: Option<StartCount>,
     ) {
         let (task_id, server_id) = (key.task_id.as_str(), key.server_id.as_str());
+        if let Some(count) = count {
+            self.count_started(&count.dir, task_id, &count.counter, count.epoch)
+                .await;
+            if let Some(done) = count.done {
+                let _ = done.send(());
+            }
+        }
         // 开始时取一份动作和设置：执行中改了任务，这一次照旧按开始时的跑完，下一次才用新的
         let Some((dir, actions, settings)) = ({
             let runtime = self.runtime.lock().await;
@@ -633,6 +719,7 @@ impl<H: AutomationHost> CoreAutomationService<H> {
         }
 
         // 接着开始排队的下一次
+        let counter = self.run_counter(&key);
         let next = {
             let mut runtime = self.runtime.lock().await;
             runtime.tasks.get_mut(&key).and_then(|slot| {
@@ -653,15 +740,18 @@ impl<H: AutomationHost> CoreAutomationService<H> {
                 }
                 let (cancel, receiver) = watch::channel(false);
                 slot.active = Some(Active { progress, run: next.clone(), cancel });
-                Some((next, receiver, counted, slot.dir.clone()))
+                Some((next, receiver, counted, slot.dir.clone(), counter.epoch()))
             })
         };
         self.changed(server_id, task_id);
-        if let Some((next, receiver, counted, dir)) = next {
-            if counted {
-                self.count_started(&dir, task_id).await;
-            }
-            self.spawn_run(key.clone(), next, receiver);
+        if let Some((next, receiver, counted, dir, epoch)) = next {
+            let count = counted.then(|| StartCount {
+                dir,
+                counter: counter.clone(),
+                epoch,
+                done: None,
+            });
+            self.spawn_run(key.clone(), next, receiver, count);
         }
     }
 
@@ -694,6 +784,19 @@ impl<H: AutomationHost> CoreAutomationService<H> {
             system,
         });
     }
+}
+
+/// 一次自动触发的执行要加的次数：数据库里的 +1 在这次执行里、开始执行步骤之前加。
+///
+/// 这时任务还算正在执行（不能在软件里删除），+1 不会落在删除之后把计数重新建出来；
+/// 放在派出去的执行里做，触发的一方中途被取消也不会少加、不会让执行卡住不开始。
+pub(super) struct StartCount {
+    pub(super) dir: std::path::PathBuf,
+    pub(super) counter: Arc<RunCounter>,
+    /// 开始时的清零代号（见 [`RunCounter`]）。
+    pub(super) epoch: u64,
+    /// 加完了告诉触发的一方（它在等着再返回）。
+    pub(super) done: Option<oneshot::Sender<()>>,
 }
 
 /// 一次执行的上下文。

@@ -84,14 +84,13 @@ export function useAutomationNotices() {
   }
 
   onMounted(() => {
-    stops.push(
-      automationApi.onNotice(showNotice),
-      automationApi.onOpenRequest(() => void openPending()),
-    );
-    // 先监听再取：取走之后宿主直接发，中间发的也收得到
-    void showHeld();
+    const notices = automationApi.onNotice(showNotice);
+    const openRequests = automationApi.onOpenRequest(() => void openPending());
+    stops.push(notices, openRequests);
+    // 监听注册好了再取：取走之后宿主就直接推送，监听还没好时推的会丢
+    void notices.ready.then(showHeld);
     // 点通知时窗口可能是重新创建的：页面起来后看看有没有要打开的
-    void openPending();
+    void openRequests.ready.then(openPending);
   });
   onUnmounted(() => stops.forEach((stop) => stop()));
 }

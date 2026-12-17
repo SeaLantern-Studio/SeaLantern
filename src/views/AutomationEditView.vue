@@ -400,25 +400,22 @@ const inspection = ref<DraftInspection>({
 let inspectToken = 0;
 let inspectTimer: ReturnType<typeof setTimeout> | undefined;
 
-/** 检查结果是不是和现在的内容对得上：查询失败时作废，不拿旧的结果拦着保存。 */
-let inspectionStale = false;
-
-async function inspect() {
+/** 查 `draft`（默认是现在填的内容）；查不到时返回空。 */
+async function inspect(
+  draft: AutomationTaskDraft = buildDraft(),
+): Promise<DraftInspection | null> {
   // 表单还没读好（新建页的默认设置、编辑页的任务）时不查，读好后再查
-  if (loading.value) return;
+  if (loading.value) return null;
   const token = ++inspectToken;
   let result: DraftInspection;
   try {
-    result = await automationApi.inspectDraft(buildDraft());
+    result = await automationApi.inspectDraft(draft);
   } catch {
     // 查不到时不拦着，保存时后端还会再检查一次
-    if (token === inspectToken) inspectionStale = true;
-    return;
+    return null;
   }
-  if (token === inspectToken) {
-    inspection.value = result;
-    inspectionStale = false;
-  }
+  if (token === inspectToken) inspection.value = result;
+  return result;
 }
 
 watch(
@@ -542,9 +539,13 @@ const settingErrors = computed(() => {
   return errors;
 });
 
-function hasProblems(): boolean {
-  if (scheduleFormError.value !== null) return true;
-  return !inspectionStale && inspection.value.issues.length > 0;
+/**
+ * 要保存的内容有没有问题。`formError` 是点保存那一刻定时表单的问题（前端表单还拼不成表达式的，
+ * 如时间没填）；`checked` 是对要保存的内容查的结果，查不到（为空）时不拦着，后端保存时还会检查。
+ */
+function hasProblems(formError: string | null, checked: DraftInspection | null): boolean {
+  if (formError !== null) return true;
+  return (checked?.issues.length ?? 0) > 0;
 }
 
 // ---------------------------------------------------------------- 保存与离开
@@ -565,12 +566,19 @@ async function save() {
   if (saving.value) return;
   saving.value = true;
   markSubmitted();
+  // 点保存这一刻就定下存什么、存到哪：检查要等后端回来，这期间可以离开编辑页（地址变了，
+  // 不能再按地址判断是新建还是修改），表单也可能还在改。检查和保存用同一份内容
+  const draft = buildDraft();
+  const formError = scheduleFormError.value;
+  const target = isNew.value ? null : taskId.value;
+  const server = serverId.value;
+  const revision = loadedRevision.value;
   clearTimeout(inspectTimer);
-  await inspect();
-  if (hasProblems()) {
+  const checked = await inspect(draft);
+  if (hasProblems(formError, checked)) {
     saving.value = false;
     if (leftWhileSaving) {
-      toast.error(i18n.t("automation.save_left_invalid", { name: form.name.trim() }));
+      toast.error(i18n.t("automation.save_left_invalid", { name: draft.name }));
       return;
     }
     const first = [...stepProblems.value.keys()][0];
@@ -580,11 +588,11 @@ async function save() {
     toast.error(i18n.t("automation.save_invalid"));
     return;
   }
-  const draft = buildDraft();
   try {
-    const task = isNew.value
-      ? await automationApi.create(draft)
-      : await automationApi.update(serverId.value, taskId.value!, draft, loadedRevision.value);
+    const task =
+      target === null
+        ? await automationApi.create(draft)
+        : await automationApi.update(server, target, draft, revision);
     // 正在执行的那一次按旧配置跑完；同时停用的话排队的移出。保存时说清楚
     const key = !task.running
       ? "automation.save_success"

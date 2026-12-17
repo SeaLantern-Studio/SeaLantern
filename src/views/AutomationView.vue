@@ -90,7 +90,13 @@ const planned = ref<AutomationPlannedRun[]>([]);
 const loading = ref(false);
 const loaded = ref(false);
 const now = ref(Date.now());
-// 正在处理的任务：几张卡片可以同时在处理，各记各的（只记一个的话，先完成的会把后点的那张的状态清掉）
+/**
+ * 卡片的键：服务器加任务 ID。复制过的实例里任务 ID 相同，只按 ID 记的话，切到另一台服务器后
+ * 上一台还没回来的操作会把状态、失败提示记到这台同 ID 的卡片上。
+ */
+const cardKey = (task: { server_id: string; id: string }) => `${task.server_id}/${task.id}`;
+// 正在处理的任务（按 cardKey）：几张卡片可以同时在处理，各记各的（只记一个的话，先完成的会把
+// 后点的那张的状态清掉）
 const busyIds = reactive(new Set<string>());
 const togglingIds = reactive(new Set<string>());
 const cancellingIds = reactive(new Set<string>());
@@ -111,7 +117,7 @@ watch(deleteTarget, () => (deleteError.value = ""));
  * 下次在卡片上操作或列表刷新后清掉。
  */
 /**
- * 卡片上的失败提示，每张卡片各自记（按任务 ID）。只有再操作这张卡片时才清掉，任务没了时
+ * 卡片上的失败提示，每张卡片各自记（按 cardKey）。只有再操作这张卡片时才清掉，任务没了时
  * 跟着去掉；数据更新、操作别的卡片都不碰它。
  */
 const cardErrors = ref(new Map<string, { action: CardAction; message: string }>());
@@ -339,8 +345,8 @@ async function loadTasks(silent = false, reorder = !silent) {
     tasks.value = mergeUpdates(tasks.value, list, (task) => task.id);
     fileProblems.value = mergeUpdates(fileProblems.value, problems, (problem) => problem.file);
     // 任务没了，它卡片上的失败提示也去掉
-    for (const id of cardErrors.value.keys()) {
-      if (!list.some((task) => task.id === id)) cardErrors.value.delete(id);
+    for (const key of cardErrors.value.keys()) {
+      if (!list.some((task) => cardKey(task) === key)) cardErrors.value.delete(key);
     }
     now.value = Date.now();
     if (reorder) resort();
@@ -456,15 +462,18 @@ function replaceTask(task: AutomationTask) {
 }
 
 function cardFailed(task: AutomationTask, action: CardAction, error: unknown) {
-  cardErrors.value.set(task.id, {
+  // 回来时已经切到别的服务器：那台的卡片不在了，不记
+  if (task.server_id !== serverId.value) return;
+  cardErrors.value.set(cardKey(task), {
     action,
     message: i18n.t(`automation.${action}_failed`, { error: serviceErrorText(error) }),
   });
 }
 
 async function toggleEnabled(task: AutomationTask, enabled: boolean) {
-  togglingIds.add(task.id);
-  cardErrors.value.delete(task.id);
+  const key = cardKey(task);
+  togglingIds.add(key);
+  cardErrors.value.delete(key);
   const queued = task.running?.queued ?? 0;
   try {
     replaceTask(await automationApi.setEnabled(task.server_id, task.id, enabled));
@@ -479,13 +488,14 @@ async function toggleEnabled(task: AutomationTask, enabled: boolean) {
   } catch (error) {
     cardFailed(task, "toggle", error);
   } finally {
-    togglingIds.delete(task.id);
+    togglingIds.delete(key);
   }
 }
 
 async function runNow(task: AutomationTask) {
-  busyIds.add(task.id);
-  cardErrors.value.delete(task.id);
+  const key = cardKey(task);
+  busyIds.add(key);
+  cardErrors.value.delete(key);
   try {
     const result = await automationApi.run(task.server_id, task.id);
     toast.success(
@@ -497,22 +507,23 @@ async function runNow(task: AutomationTask) {
   } catch (error) {
     cardFailed(task, "run", error);
   } finally {
-    busyIds.delete(task.id);
+    busyIds.delete(key);
   }
 }
 
 async function cancelRun(task: AutomationTask) {
   const running = task.running;
   if (!running) return;
-  cancellingIds.add(task.id);
-  cardErrors.value.delete(task.id);
+  const key = cardKey(task);
+  cancellingIds.add(key);
+  cardErrors.value.delete(key);
   try {
     await automationApi.cancel(task.server_id, task.id, running.run_id);
     await loadTasks(true);
   } catch (error) {
     cardFailed(task, "cancel", error);
   } finally {
-    cancellingIds.delete(task.id);
+    cancellingIds.delete(key);
   }
 }
 
@@ -826,11 +837,11 @@ onDeactivated(() => {
           :key="task.id"
           :task="task"
           :now="now"
-          :busy="busyIds.has(task.id)"
-          :toggling="togglingIds.has(task.id)"
-          :cancelling="cancellingIds.has(task.id)"
+          :busy="busyIds.has(cardKey(task))"
+          :toggling="togglingIds.has(cardKey(task))"
+          :cancelling="cancellingIds.has(cardKey(task))"
           :highlighted="highlightId === task.id"
-          :error="cardErrors.get(task.id) ?? null"
+          :error="cardErrors.get(cardKey(task)) ?? null"
           @toggle="(v: boolean) => toggleEnabled(task, v)"
           @run="runNow(task)"
           @cancel="cancelRun(task)"

@@ -55,6 +55,8 @@ pub enum AutomationServiceError {
     NotCancellable,
     /// 任务文件有误（列表里是「文件有误」卡片），改好之前不能编辑。
     FileInvalid,
+    /// 写出来的任务文件会超过大小上限（重新读时会当成文件有误）：没有写，原来的文件不变。
+    TaskTooLarge,
 }
 
 impl std::fmt::Display for AutomationServiceError {
@@ -70,6 +72,7 @@ impl std::fmt::Display for AutomationServiceError {
             Self::FileChanged => "automation task file was changed outside the app",
             Self::NotCancellable => "the last step cannot be stopped midway",
             Self::FileInvalid => "the automation task file has errors",
+            Self::TaskTooLarge => "the automation task file would exceed the size limit",
         };
         formatter.write_str(message)
     }

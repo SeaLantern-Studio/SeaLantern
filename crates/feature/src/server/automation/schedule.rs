@@ -286,7 +286,11 @@ fn crontab_weekdays(field: &str) -> Result<String, InvalidSchedule> {
     let mut out = Vec::new();
     for part in field.split(',') {
         let (range, step) = match part.split_once('/') {
-            Some((range, step)) => (range, Some(step.parse::<usize>().map_err(|_| bad())?)),
+            // 步长 0 没有意义（cron 库对其他字段也报错），不悄悄当成 1
+            Some((range, step)) => match step.parse::<usize>() {
+                Ok(step) if step > 0 => (range, Some(step)),
+                _ => return Err(bad()),
+            },
             None => (part, None),
         };
         // 不含数字的（MON、MON-FRI、*）原样交给 cron 库
@@ -295,16 +299,16 @@ fn crontab_weekdays(field: &str) -> Result<String, InvalidSchedule> {
             out.push(part.to_owned());
             continue;
         }
-        let (from, to) = match range.split_once('-') {
-            Some((from, to)) => (from, to),
-            None if step.is_some() => (range, "6"),
-            None => (range, range),
+        let (from_text, to_text, ranged) = match range.split_once('-') {
+            Some((from, to)) => (from, to, true),
+            None if step.is_some() => (range, "6", false),
+            None => (range, range, false),
         };
-        let (Some(from), Some(to)) = (day(from)?, day(to)?) else {
+        let (Some(from), Some(to)) = (day(from_text)?, day(to_text)?) else {
             return Err(bad());
         };
-        // 0-7、5-7 这类：7 是周日，放到最后
-        let to = if to == 0 && range.ends_with('7') {
+        // 0-7、5-7 这类范围：末尾的 7 是周日，放到最后（0-7 是整周）。单写 7、7-7 只是周日
+        let to = if ranged && to_text == "7" && from_text != "7" {
             7
         } else {
             to
@@ -315,14 +319,16 @@ fn crontab_weekdays(field: &str) -> Result<String, InvalidSchedule> {
             // 跨过周日（5-1 = 周五、六、日、一）
             (from..7).chain(0..=to).collect()
         };
-        let step = step.unwrap_or(1).max(1);
+        let step = step.unwrap_or(1);
         out.extend(
             days.into_iter()
                 .step_by(step)
                 .map(|day| NAMES[day % 7].to_owned()),
         );
     }
-    out.dedup();
+    // 去掉重复的（0-7 展开后周日出现两次），保留先后顺序
+    let mut seen = std::collections::HashSet::new();
+    out.retain(|day| seen.insert(day.clone()));
     Ok(out.join(","))
 }
 
@@ -478,11 +484,29 @@ mod tests {
         assert_eq!(next("0 9 * * 6"), at(&zone, "2026-12-12 09:00:00"));
         assert_eq!(next("0 9 * * MON"), at(&zone, "2026-12-07 09:00:00"));
         assert_eq!(next("0 9 * * 5-1"), at(&zone, "2026-12-06 09:00:00"));
+        // 从周一看：单写 7 只是周日，不是每天
+        let monday = at(&zone, "2026-12-07 08:00:00");
+        let next_from_monday = |expression: &str| {
+            Schedule::parse(expression)
+                .unwrap()
+                .next_after_in(&zone, monday)
+                .unwrap()
+        };
+        assert_eq!(next_from_monday("0 9 * * 7"), at(&zone, "2026-12-13 09:00:00"));
+        assert_eq!(next_from_monday("0 9 * * 0"), at(&zone, "2026-12-13 09:00:00"));
+        assert_eq!(next_from_monday("0 9 * * 7-7"), at(&zone, "2026-12-13 09:00:00"));
+        assert_eq!(next_from_monday("0 9 * * 0-7"), at(&zone, "2026-12-07 09:00:00"));
+        assert_eq!(crontab_weekdays("7").unwrap(), "SUN");
+        assert_eq!(crontab_weekdays("7-7").unwrap(), "SUN");
+        assert_eq!(crontab_weekdays("0-7").unwrap(), "SUN,MON,TUE,WED,THU,FRI,SAT");
+        assert_eq!(crontab_weekdays("7-1").unwrap(), "SUN,MON");
         assert_eq!(crontab_weekdays("1-5").unwrap(), "MON,TUE,WED,THU,FRI");
         assert_eq!(crontab_weekdays("5-7").unwrap(), "FRI,SAT,SUN");
         assert_eq!(crontab_weekdays("*/2").unwrap(), "*/2");
         assert_eq!(crontab_weekdays("1-5/2").unwrap(), "MON,WED,FRI");
         assert!(crontab_weekdays("8").is_err());
+        assert!(crontab_weekdays("1-5/0").is_err());
+        assert!(crontab_weekdays("0/0").is_err());
     }
 
     #[test]

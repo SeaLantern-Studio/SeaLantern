@@ -21,7 +21,7 @@ mod tests;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
@@ -32,8 +32,8 @@ use sealantern_contract::automation::{
     AutomationAction, AutomationChanged, AutomationEventKind, AutomationFileProblem,
     AutomationLogFormat, AutomationNotice, AutomationPlannedRun, AutomationRun, AutomationRunPage,
     AutomationTask, AutomationTaskDraft, AutomationTrigger, ConditionGroup, ConditionTextParse,
-    DraftInspection, LogPart, PatternTest, RunError, RunMessage, RunNowOutcome, RunStatus,
-    RunTrigger, RunningState, SkippedTrigger, SkippedTriggerPage, WhenRunning,
+    DraftInspection, LogPart, PageCursor, PatternTest, RunError, RunMessage, RunNowOutcome,
+    RunStatus, RunTrigger, RunningState, SkippedTrigger, SkippedTriggerPage, WhenRunning,
 };
 use sealantern_core::instance::InstanceId;
 use sealantern_feature::config::instance::DocumentStore;
@@ -42,8 +42,8 @@ use sealantern_feature::server::automation::task_file::renumber_ids;
 use sealantern_feature::server::automation::task_store::{self, Fingerprint, TaskFile};
 use sealantern_feature::server::automation::{
     AutomationTaskEntry, CompiledMatcher, DraftProblem, FileProblem, INTERVAL_MAX_MINUTES,
-    MissedTimes, ONCE_PASSED, ParsedLine, Schedule, check_draft, condition_text, draft_variables,
-    local_time_zone, loops_without_wait, normalize_draft, store,
+    MissedTimes, ONCE_PASSED, ParsedLine, Schedule, TASK_TOO_LARGE, check_draft, condition_text,
+    draft_variables, local_time_zone, loops_without_wait, normalize_draft, store,
 };
 use sealantern_feature::server::{
     InstanceDatabase, instance_database_exists, open_instance_database,
@@ -123,6 +123,17 @@ struct Slot {
     started: Option<u32>,
 }
 
+/// 任务定义里和总执行次数有关的部分（见 [`store::SeenLimits`]）。
+fn seen_of(entry: &AutomationTaskEntry) -> store::SeenLimits {
+    store::SeenLimits { enabled: entry.enabled, max_runs: entry.settings.max_runs }
+}
+
+/// 补跑开关或补跑次数变了（见 [`Slot::catch_up_changed`]）。
+fn catch_up_changed(old: &AutomationTaskEntry, new: &AutomationTaskEntry) -> bool {
+    old.settings.catch_up != new.settings.catch_up
+        || old.settings.catch_up_limit != new.settings.catch_up_limit
+}
+
 /// 任务移出内存（删除、文件没了、服务器不在了）时，还在后台推算的错过时间点也停下。
 impl Drop for Slot {
     fn drop(&mut self) {
@@ -194,6 +205,13 @@ impl Slot {
         self.checked_dirty = true;
         self.stop_computing();
         self.schedule_version += 1;
+    }
+
+    /// 补跑设置（开关、次数）变了：正在后台推算的错过时间点是按旧设置算的，不用了。
+    /// 下次时间和检查到的时间点都不动，下一秒按新设置从原来的地方重新算；
+    /// 已经开始的执行不受影响。
+    fn catch_up_changed(&mut self) {
+        self.stop_computing();
     }
 
     /// 让正在后台推算的错过时间点停下（结果也不会再用）。
@@ -314,11 +332,49 @@ pub struct CoreAutomationService<H: AutomationHost = ServerHost> {
     /// 每台服务器一把备份锁：两个任务同时备份同一台（尤其是「先停服务器、备份完再启动」）时
     /// 一个做完另一个再做，不然一个刚启动回来，另一个的备份就因为服务器在运行而失败。
     backups: std::sync::Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    /// 每个任务的已执行次数怎么加、怎么清零（见 [`RunCounter`]）。按任务记，不随内存里的任务
+    /// 移出、放回而变（文件移走又放回来时，之前开始的那次还要按原来的代号加）。
+    run_counters: std::sync::Mutex<HashMap<TaskKey, Arc<RunCounter>>>,
+}
+
+/// 一个任务已执行次数的先后顺序。
+///
+/// 开始执行时先在内存里加（在 `runtime` 锁里），数据库里的放开锁之后才加；清零是先清数据库
+/// 再清内存。两件事中间可能插进对方：清零之前开始的那一次，数据库里的 +1 迟到、落在清零之后，
+/// 重启后就少跑一次。所以：
+/// - 加数据库里的次数、清零（从清数据库到内存也清零）都拿着 `serial`，同一个任务的按先后来；
+/// - 清零时 `epoch` 加一（和内存清零在同一次 `runtime` 锁里），开始执行时在锁里记下当时的值，
+///   加数据库时已经不是这个值，说明这次算清零之前的，不再加。用完次数自动停用同样要对上它。
+///
+/// 锁的顺序：`sync_lock` → `serial` → `runtime`。只锁这一个任务，别的任务、别的服务器不等。
+#[derive(Default)]
+struct RunCounter {
+    serial: Arc<Mutex<()>>,
+    epoch: AtomicU64,
+}
+
+impl RunCounter {
+    fn epoch(&self) -> u64 {
+        self.epoch.load(Ordering::SeqCst)
+    }
+
+    /// 清零了（和内存里清零在同一次 `runtime` 锁里调）。
+    fn recounted(&self) {
+        self.epoch.fetch_add(1, Ordering::SeqCst);
+    }
 }
 
 fn storage_error(error: impl std::fmt::Display) -> AutomationServiceError {
     tracing::error!(target: TARGET, error = %error, "automation storage failed");
     AutomationServiceError::StorageFailed
+}
+
+/// 写任务文件失败：写出来会太大时说清楚（没有写，原来的文件不变），其余的算读写失败。
+fn save_error(error: task_store::TaskStoreError) -> AutomationServiceError {
+    match error {
+        task_store::TaskStoreError::TooLarge(_) => AutomationServiceError::TaskTooLarge,
+        other => storage_error(other),
+    }
 }
 
 fn draft_error(problem: DraftProblem) -> AutomationServiceError {
@@ -350,7 +406,17 @@ impl<H: AutomationHost> CoreAutomationService<H> {
             sync_lock: Mutex::new(()),
             logs: std::sync::Mutex::new(HashMap::new()),
             backups: std::sync::Mutex::new(HashMap::new()),
+            run_counters: std::sync::Mutex::new(HashMap::new()),
         })
+    }
+
+    /// 这个任务的 [`RunCounter`]。
+    fn run_counter(&self, key: &TaskKey) -> Arc<RunCounter> {
+        let mut counters = self
+            .run_counters
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        counters.entry(key.clone()).or_default().clone()
     }
 
     /// 这台服务器的备份锁（见 `backups`）。
@@ -437,10 +503,52 @@ impl<H: AutomationHost> CoreAutomationService<H> {
         let entries: Vec<AutomationTaskEntry> =
             loaded.good.iter().map(|(entry, _)| entry.clone()).collect();
         let checked = self.saved_checkpoints(server_id, dir, &entries).await;
+        // 软件上次看到的启用状态和总执行次数（见 `store::SeenLimits`）
+        let seen = self.seen_limits(dir).await;
+        // 要重新计数的（停用改成启用、改了总执行次数）：在内存里的和内存里的比；不在的（软件刚
+        // 打开、文件刚放回来）和数据库里记的比，只是文件移走又放回来、启停没变的不清零。
+        // 拿着这些任务的计数顺序锁，先清数据库，下面改内存时再清零（见 `RunCounter`）。
+        // 拿着 `sync_lock`，这期间别的地方不会改内存里的任务定义
+        let recount: HashSet<String> = {
+            let runtime = self.runtime.lock().await;
+            entries
+                .iter()
+                .filter(|entry| {
+                    let now = seen_of(entry);
+                    match runtime.tasks.get(&TaskKey::new(server_id, entry.id.clone())) {
+                        Some(slot) => seen_of(&slot.entry).recount_for(now),
+                        None => seen.get(&entry.id).is_some_and(|was| was.recount_for(now)),
+                    }
+                })
+                .map(|entry| entry.id.clone())
+                .collect()
+        };
+        let mut serials = Vec::new();
+        for task_id in &recount {
+            let counter = self.run_counter(&TaskKey::new(server_id, task_id.clone()));
+            serials.push(counter.serial.clone().lock_owned().await);
+        }
+        // 没有数据库时还没有计数，不用清
+        if !recount.is_empty() && instance_database_exists(dir) {
+            match self.database(dir).await {
+                Ok(database) => {
+                    for entry in entries.iter().filter(|entry| recount.contains(&entry.id)) {
+                        if let Err(error) =
+                            store::record_seen(&database, &entry.id, seen_of(entry), true).await
+                        {
+                            tracing::warn!(target: TARGET, task_id = entry.id, error = %error, "failed to reset the run count");
+                        }
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!(target: TARGET, server_id, error = %error, "failed to reset run counts");
+                }
+            }
+        }
         let mut vanished = Vec::new();
         let mut appeared = Vec::new();
-        let mut recounted = Vec::new();
         let mut broken = Vec::new();
+        let files_changed;
         {
             let mut runtime = self.runtime.lock().await;
             let runtime = &mut *runtime;
@@ -483,11 +591,13 @@ impl<H: AutomationHost> CoreAutomationService<H> {
                         if slot.entry.enabled && !entry.enabled {
                             slot.drop_queue();
                         }
-                        if slot.entry.settings.max_runs != entry.settings.max_runs
-                            || (entry.enabled && !slot.entry.enabled)
-                        {
+                        // 数据库里已经清零了（见上面的 `recount`）
+                        if recount.contains(&key.task_id) {
+                            self.run_counter(&key).recounted();
                             slot.started = Some(0);
-                            recounted.push(key.task_id.clone());
+                        }
+                        if catch_up_changed(&slot.entry, &entry) {
+                            slot.catch_up_changed();
                         }
                         slot.file = file;
                         slot.entry = entry;
@@ -500,10 +610,13 @@ impl<H: AutomationHost> CoreAutomationService<H> {
                     None => {
                         let checked_until = checked.get(&key.task_id).copied();
                         appeared.push(key.task_id.clone());
-                        runtime.tasks.insert(
-                            key,
-                            Slot::new(dir.to_path_buf(), file, entry, now, checked_until),
-                        );
+                        let mut slot =
+                            Slot::new(dir.to_path_buf(), file, entry, now, checked_until);
+                        if recount.contains(&key.task_id) {
+                            self.run_counter(&key).recounted();
+                            slot.started = Some(0);
+                        }
+                        runtime.tasks.insert(key, slot);
                     }
                 }
             }
@@ -525,10 +638,13 @@ impl<H: AutomationHost> CoreAutomationService<H> {
             runtime
                 .problems
                 .insert(server_id.to_owned(), loaded.problems);
-            runtime
+            let previous = runtime
                 .fingerprints
-                .insert(server_id.to_owned(), fingerprint);
+                .insert(server_id.to_owned(), fingerprint.clone());
+            files_changed = previous.as_ref() != Some(&fingerprint);
         }
+        // 内存里也清零了，加次数的可以接着来
+        drop(serials);
         if (!vanished.is_empty() || !appeared.is_empty()) && instance_database_exists(dir) {
             self.update_deleted_marks(dir, &vanished, &appeared).await;
         }
@@ -542,15 +658,29 @@ impl<H: AutomationHost> CoreAutomationService<H> {
                 }
             }
         }
-        if !recounted.is_empty()
+        // 其余和上次记的不一样的（第一次记、停用了）记下这次看到的启用状态和总执行次数
+        let to_record: Vec<&AutomationTaskEntry> = entries
+            .iter()
+            .filter(|entry| !recount.contains(&entry.id))
+            .filter(|entry| seen.get(&entry.id) != Some(&seen_of(entry)))
+            .collect();
+        if !to_record.is_empty()
             && instance_database_exists(dir)
             && let Ok(database) = self.database(dir).await
         {
-            for task_id in &recounted {
-                if let Err(error) = store::reset_run_count(&database, task_id).await {
-                    tracing::warn!(target: TARGET, task_id, error = %error, "failed to reset the run count");
+            for entry in to_record {
+                if let Err(error) =
+                    store::record_seen(&database, &entry.id, seen_of(entry), false).await
+                {
+                    tracing::warn!(target: TARGET, task_id = entry.id, error = %error, "failed to record the run limits");
                 }
             }
+        }
+        // 文件夹和上次读时不一样（软件外面改过）：这台服务器的列表整个刷新（任务 id 为空）。
+        // 不管是谁读到的——每两秒的检查、定时的完整重读，还是打开任务时顺便读的——都要通知，
+        // 不然被别的读法先读到了，界面就一直是旧的
+        if files_changed {
+            self.changed(server_id, "");
         }
         Ok(())
     }
@@ -599,14 +729,27 @@ impl<H: AutomationHost> CoreAutomationService<H> {
             if same {
                 continue;
             }
-            match self.sync_server(&server_id, &dir).await {
-                // 任务 id 为空：这台服务器的列表整个刷新
-                Ok(()) => self.changed(&server_id, ""),
-                Err(error) => {
-                    tracing::warn!(target: TARGET, server_id, error = %error, "failed to reload changed task files");
-                }
+            // 读到变化时由 `sync_server` 通知
+            if let Err(error) = self.sync_server(&server_id, &dir).await {
+                tracing::warn!(target: TARGET, server_id, error = %error, "failed to reload changed task files");
             }
         }
+    }
+
+    /// 数据库里记的各任务上次看到的启用状态和总执行次数；没有数据库、读不出来时为空
+    /// （读不出来时这次不清零，只记下现在的）。
+    async fn seen_limits(&self, dir: &Path) -> HashMap<String, store::SeenLimits> {
+        if !instance_database_exists(dir) {
+            return HashMap::new();
+        }
+        let found = match self.database(dir).await {
+            Ok(database) => store::seen_limits(&database).await.map_err(storage_error),
+            Err(error) => Err(error),
+        };
+        found.unwrap_or_else(|error| {
+            tracing::warn!(target: TARGET, dir = %dir.display(), error = %error, "failed to read the run limits");
+            HashMap::new()
+        })
     }
 
     /// 还没读进内存的定时任务上次检查到的时间点。
@@ -804,7 +947,7 @@ impl<H: AutomationHost> CoreAutomationService<H> {
         change(&mut entry);
         let (path, revision) = task_store::save(&dir, Some(&path), &entry, created)
             .await
-            .map_err(storage_error)?;
+            .map_err(save_error)?;
         Ok((old, entry, SlotFile { path, revision, created }))
     }
 
@@ -1379,12 +1522,13 @@ fn load_files(server_id: &str, files: Vec<TaskFile>, now: DateTime<Utc>) -> Load
             ));
             continue;
         }
-        // 和软件里保存时同样的检查；单次任务时间已过不算文件有误（只是不会再执行）
+        // 和软件里保存时同样的检查；单次任务时间已过不算文件有误（只是不会再执行），
+        // 「保存后的文件会太大」也不算（原文没超过上限，读得出来就能用）
         let mut draft = document.entry.to_draft(server_id);
         let _ = normalize_draft(&mut draft, now);
         let issue = check_draft(&draft, now)
             .into_iter()
-            .find(|issue| issue.message.code != ONCE_PASSED);
+            .find(|issue| ![ONCE_PASSED, TASK_TOO_LARGE].contains(&issue.message.code.as_str()));
         if let Some(issue) = issue {
             let step = issue
                 .action_id
@@ -1566,7 +1710,7 @@ impl<H: AutomationHost> AutomationService for CoreAutomationService<H> {
             let _sync = self.sync_lock.lock().await;
             let (path, revision) = task_store::save(&dir, None, &entry, created)
                 .await
-                .map_err(storage_error)?;
+                .map_err(save_error)?;
             let file = SlotFile { path, revision, created };
             self.runtime
                 .lock()
@@ -1595,12 +1739,27 @@ impl<H: AutomationHost> AutomationService for CoreAutomationService<H> {
         let mut written = AutomationTaskEntry::from_draft(task_id.to_owned(), draft);
         renumber_ids(&mut written.actions);
 
-        let (recount, renamed, entry) = {
+        let (recorded, renamed, entry) = {
             let _sync = self.sync_lock.lock().await;
             // 和文件里原来那条比，不和内存里的比：内存可能还没读到外面的修改
             let (old, entry, file) = self
                 .rewrite_task(&key, revision, |entry| *entry = written)
                 .await?;
+            // 修改了总执行次数，或在编辑页重新启用，都重新计数：拿着这个任务的计数顺序锁，
+            // 先清数据库，再在内存里清零（见 `RunCounter`）
+            let recount = seen_of(&old).recount_for(seen_of(&entry));
+            let counter = self.run_counter(&key);
+            let _serial = if recount {
+                Some(counter.serial.clone().lock_owned().await)
+            } else {
+                None
+            };
+            let recorded = match self.database(&dir).await {
+                Ok(database) => store::record_seen(&database, task_id, seen_of(&entry), recount)
+                    .await
+                    .map_err(storage_error),
+                Err(error) => Err(error),
+            };
             let mut runtime = self.runtime.lock().await;
             let slot = runtime
                 .tasks
@@ -1608,6 +1767,9 @@ impl<H: AutomationHost> AutomationService for CoreAutomationService<H> {
                 .ok_or(AutomationServiceError::TaskNotFound)?;
             slot.file = file;
             let timing_changed = old.trigger != entry.trigger || old.enabled != entry.enabled;
+            if catch_up_changed(&old, &entry) {
+                slot.catch_up_changed();
+            }
             slot.entry = entry.clone();
             if !entry.enabled {
                 slot.drop_queue();
@@ -1615,20 +1777,14 @@ impl<H: AutomationHost> AutomationService for CoreAutomationService<H> {
             if timing_changed {
                 slot.reschedule(now);
             }
-            // 修改了总执行次数，或在编辑页重新启用，都重新计数
-            let recount =
-                old.settings.max_runs != entry.settings.max_runs || (entry.enabled && !old.enabled);
             if recount {
+                counter.recounted();
                 slot.started = Some(0);
             }
-            (recount, old.name != entry.name, entry)
+            (recorded, old.name != entry.name, entry)
         };
+        recorded?;
         let database = self.database(&dir).await?;
-        if recount {
-            store::reset_run_count(&database, task_id)
-                .await
-                .map_err(storage_error)?;
-        }
         if renamed {
             store::rename_task(&database, task_id, &entry.name)
                 .await
@@ -1643,7 +1799,7 @@ impl<H: AutomationHost> AutomationService for CoreAutomationService<H> {
         let dir = self.locate(&key).await?;
         {
             let _sync = self.sync_lock.lock().await;
-            let path = {
+            let (path, revision) = {
                 let mut runtime = self.runtime.lock().await;
                 let slot = runtime
                     .tasks
@@ -1655,8 +1811,35 @@ impl<H: AutomationHost> AutomationService for CoreAutomationService<H> {
                 // 删文件时不拿着内存的锁，这期间触发的执行会在删除之后才结束，
                 // 保存记录时又把“已删除”标记改回去；所以检查的同时标上，不再接受触发
                 slot.deleting = true;
-                slot.file.path.clone()
+                (slot.file.path.clone(), slot.file.revision.clone())
             };
+            // 软件外面刚改过这个文件、还没重新读到（换成了别的任务、改坏了、改了内容）：
+            // 不删，按文件现在的样子重新读一遍，让用户看到再决定。确定文件已经没了才照常删；
+            // 读不出来（没权限等）时不知道文件现在是什么，不删
+            let changed_outside = match task_store::read_file(path.clone()).await {
+                Ok(on_disk) => on_disk.revision != revision,
+                Err(task_store::TaskStoreError::Io { source, .. })
+                    if source.kind() == std::io::ErrorKind::NotFound =>
+                {
+                    false
+                }
+                Err(error) => {
+                    if let Some(slot) = self.runtime.lock().await.tasks.get_mut(&key) {
+                        slot.deleting = false;
+                    }
+                    return Err(storage_error(error));
+                }
+            };
+            if changed_outside {
+                if let Some(slot) = self.runtime.lock().await.tasks.get_mut(&key) {
+                    slot.deleting = false;
+                }
+                if let Err(error) = self.sync_server_locked(server_id, &dir).await {
+                    tracing::warn!(target: TARGET, server_id, error = %error, "failed to reload changed task files");
+                }
+                self.changed(server_id, "");
+                return Err(AutomationServiceError::FileChanged);
+            }
             let removed = task_store::remove(&path).await;
             let mut runtime = self.runtime.lock().await;
             if let Err(error) = removed {
@@ -1666,6 +1849,16 @@ impl<H: AutomationHost> AutomationService for CoreAutomationService<H> {
                 return Err(storage_error(error));
             }
             runtime.tasks.remove(&key);
+            drop(runtime);
+            // 计数器也不要了：作废代号，万一还有没写进数据库的 +1 也不再加（不会把删掉的计数
+            // 重新建出来）；同一个 id 以后再出现时是新的计数器
+            let counter = self.run_counter(&key);
+            let _serial = counter.serial.lock().await;
+            counter.recounted();
+            self.run_counters
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .remove(&key);
         }
         // 任务已经删了：记录标不上「已删除」只记日志，不当成删除失败
         if instance_database_exists(&dir) {
@@ -1692,7 +1885,7 @@ impl<H: AutomationHost> AutomationService for CoreAutomationService<H> {
         let now = Utc::now();
         let key = TaskKey::new(server_id, task_id);
         let dir = self.locate(&key).await?;
-        let was_enabled = {
+        let recorded = {
             let _sync = self.sync_lock.lock().await;
             {
                 let runtime = self.runtime.lock().await;
@@ -1709,9 +1902,24 @@ impl<H: AutomationHost> AutomationService for CoreAutomationService<H> {
                     return Err(AutomationServiceError::OncePassed);
                 }
             }
-            let (old, _, file) = self
+            let (old, entry, file) = self
                 .rewrite_task(&key, None, |entry| entry.enabled = enabled)
                 .await?;
+            // 重新启用时拿着这个任务的计数顺序锁，先清数据库，再在内存里清零、启用
+            // （见 `RunCounter`）
+            let recount = seen_of(&old).recount_for(seen_of(&entry));
+            let counter = self.run_counter(&key);
+            let _serial = if recount {
+                Some(counter.serial.clone().lock_owned().await)
+            } else {
+                None
+            };
+            let recorded = match self.database(&dir).await {
+                Ok(database) => store::record_seen(&database, task_id, seen_of(&entry), recount)
+                    .await
+                    .map_err(storage_error),
+                Err(error) => Err(error),
+            };
             let mut runtime = self.runtime.lock().await;
             if let Some(slot) = runtime.tasks.get_mut(&key) {
                 slot.file = file;
@@ -1719,19 +1927,15 @@ impl<H: AutomationHost> AutomationService for CoreAutomationService<H> {
                 if !enabled {
                     slot.drop_queue();
                 }
-                if enabled && !old.enabled {
+                if recount {
+                    counter.recounted();
                     slot.started = Some(0);
                 }
                 slot.reschedule(now);
             }
-            old.enabled
+            recorded
         };
-        if enabled && !was_enabled {
-            let database = self.database(&dir).await?;
-            store::reset_run_count(&database, task_id)
-                .await
-                .map_err(storage_error)?;
-        }
+        recorded?;
         self.changed(server_id, task_id);
         self.task_view(&key).await
     }
@@ -1876,7 +2080,7 @@ impl<H: AutomationHost> AutomationService for CoreAutomationService<H> {
         &self,
         server_id: &str,
         task_id: &str,
-        before: Option<DateTime<Utc>>,
+        before: Option<PageCursor>,
         limit: u32,
     ) -> Result<AutomationRunPage, AutomationServiceError> {
         let dir = self.server_dir(server_id).await?;
@@ -1885,7 +2089,7 @@ impl<H: AutomationHost> AutomationService for CoreAutomationService<H> {
         }
         let database = self.database(&dir).await?;
         let limit = limit.clamp(1, 200);
-        let mut runs = store::task_runs(&database, task_id, before, limit + 1)
+        let mut runs = store::task_runs(&database, task_id, before.as_ref(), limit + 1)
             .await
             .map_err(storage_error)?;
         let has_more = runs.len() > limit as usize;
@@ -1941,7 +2145,7 @@ impl<H: AutomationHost> AutomationService for CoreAutomationService<H> {
         &self,
         server_id: &str,
         task_id: &str,
-        before: Option<DateTime<Utc>>,
+        before: Option<PageCursor>,
         limit: u32,
     ) -> Result<SkippedTriggerPage, AutomationServiceError> {
         let dir = self.server_dir(server_id).await?;
@@ -1950,7 +2154,7 @@ impl<H: AutomationHost> AutomationService for CoreAutomationService<H> {
         }
         let database = self.database(&dir).await?;
         let limit = limit.clamp(1, 200);
-        let mut items = store::task_skips(&database, task_id, before, limit + 1)
+        let mut items = store::task_skips(&database, task_id, before.as_ref(), limit + 1)
             .await
             .map_err(storage_error)?;
         let has_more = items.len() > limit as usize;

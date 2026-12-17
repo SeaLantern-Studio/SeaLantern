@@ -19,8 +19,9 @@ use sealantern_feature::server::automation::{MissedTimes, Schedule};
 /// 更晚的按错过处理，要不要补跑由补跑设置决定。
 pub(super) const MISSED_AFTER: chrono::Duration = chrono::Duration::minutes(1);
 
-/// 错过的时间点最多逐个推多少个。再多（比如每秒执行的任务停了好几天）就不再逐个推，
+/// 错过的时间点最多逐个推多少个。超过（比如每秒执行的任务停了好几天）就不再逐个推，
 /// 只记「从几点到几点，错过超过这么多次」：再推下去只是让这一个任务的结果晚出来很久。
+/// 正好这么多次的照常逐个记。
 pub(super) const MISSED_MAX: u32 = 100_000;
 
 /// 每推多少个时间点看一次要不要停下（任务在推算期间被改了）。
@@ -91,10 +92,9 @@ fn collect_with(
             {
                 result.missed.push(oldest);
             }
-            if result.missed.count() >= u64::from(max) {
+            if result.missed.count() > u64::from(max) {
                 // 错过太多：不再逐个推，跳到最近的地方找补跑和照常触发的
-                let first_missed = result.missed.first().unwrap_or(at);
-                return skip_ahead(&next_after, result, first_missed, at, now, keep, abort);
+                return skip_ahead(&next_after, result, recent, at, now, keep, abort);
             }
         }
         cursor = next_after(at);
@@ -104,17 +104,22 @@ fn collect_with(
 }
 
 /// 错过的超过上限以后：中间那一大段不再逐个推，只从离现在不远的地方往后推，
-/// 找出补跑（错过的里面最近的几个）和照常触发的。`reached` 是已经推到的时间点。
+/// 找出补跑（错过的里面最近的几个）和照常触发的。`reached` 是已经推到的时间点，
+/// `recent` 是推到那里时留着当补跑的几个（都不晚于 `reached`）：后面错过的不够补跑的
+/// 个数时，补跑还要从它们里面出。
 fn skip_ahead(
     next_after: &impl Fn(DateTime<Utc>) -> Option<DateTime<Utc>>,
     mut result: DueTimes,
-    first_missed: DateTime<Utc>,
+    recent: VecDeque<DateTime<Utc>>,
     reached: DateTime<Utc>,
     now: DateTime<Utc>,
     keep: usize,
     abort: &AtomicBool,
 ) -> Option<DueTimes> {
     let missed_before = now - MISSED_AFTER;
+    let first_missed = result.missed.first().unwrap_or(reached);
+    // 逐个记下的最后一个：后面找到的错过的都拿去补跑时，这一段就到它为止
+    let last_listed = result.missed.last();
     // 按已经推过的那段算平均间隔，从「错过线」往前退够补跑的个数再多留一些，不够再往前退
     let count = i64::try_from(result.missed.count())
         .unwrap_or(i64::MAX)
@@ -127,7 +132,13 @@ fn skip_ahead(
             return None;
         }
         let start = (missed_before - back).max(reached);
-        let mut points = Vec::new();
+        // 从推到的地方接着找时，留着的补跑候选也算进来（它们都不晚于 `reached`，
+        // 接着找的从 `reached` 之后开始，不会重复）
+        let mut points: Vec<DateTime<Utc>> = if start == reached {
+            recent.iter().copied().collect()
+        } else {
+            Vec::new()
+        };
         let mut cursor = next_after(start);
         while let Some(at) = cursor.filter(|at| *at <= now) {
             points.push(at);
@@ -146,7 +157,11 @@ fn skip_ahead(
     };
     let (missed, on_time): (Vec<_>, Vec<_>) = tail.into_iter().partition(|at| *at <= missed_before);
     let split = missed.len().saturating_sub(keep);
-    let last_missed = missed[..split].last().copied().unwrap_or(reached);
+    let last_missed = missed[..split]
+        .last()
+        .copied()
+        .or(last_listed)
+        .unwrap_or(first_missed);
     result.catch_up = missed[split..].to_vec();
     result.on_time = on_time;
     result.missed = MissedTimes::default();
@@ -227,6 +242,34 @@ mod tests {
         assert_eq!(due.catch_up, vec![at(998), at(999)]);
         assert_eq!(due.on_time, vec![at(1000)]);
         assert_eq!(due.until, now);
+    }
+
+    #[test]
+    fn exactly_the_limit_is_still_listed_one_by_one() {
+        // 上限 100 个、补跑 2 次：错过 102 个（0～101），逐个记 100 个，最近 2 个补跑
+        let now = at(102);
+        let due = collect_with(every_minute, at(0), now, 2, 100, &go()).unwrap();
+        assert!(due.missed_over.is_none());
+        assert_eq!(due.missed.count(), 100);
+        assert_eq!(due.missed.last(), Some(at(99)));
+        assert_eq!(due.catch_up, vec![at(100), at(101)]);
+        assert_eq!(due.on_time, vec![at(102)]);
+    }
+
+    #[test]
+    fn catch_up_is_kept_just_over_the_limit() {
+        // 错过 103 个（0～102）：刚超过上限，后面已经没有错过的了，补跑还是最近 2 个
+        let due = collect_with(every_minute, at(0), at(103), 2, 100, &go()).unwrap();
+        let range = due.missed_over.unwrap();
+        assert_eq!((range.first, range.last), (at(0), at(100)));
+        assert_eq!(due.catch_up, vec![at(101), at(102)]);
+        assert_eq!(due.on_time, vec![at(103)]);
+        // 错过 104 个（0～103）：后面只找到 1 个错过的，补跑一个来自留着的候选
+        let due = collect_with(every_minute, at(0), at(104), 2, 100, &go()).unwrap();
+        let range = due.missed_over.unwrap();
+        assert_eq!((range.first, range.last), (at(0), at(101)));
+        assert_eq!(due.catch_up, vec![at(102), at(103)]);
+        assert_eq!(due.on_time, vec![at(104)]);
     }
 
     #[test]

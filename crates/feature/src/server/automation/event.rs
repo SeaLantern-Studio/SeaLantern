@@ -330,18 +330,24 @@ pub fn is_bungee_core(core_type: &str) -> bool {
 /// 启动完成那一行（见 [`READY_ANYWHERE`]），认出时给出变量（`seconds`：启动用了几秒，
 /// 代理端那一行没有用时，为空）。「等待启动完成」和「启动完成」事件共用这一个判断。
 ///
-/// 这一行套得上日志格式的前缀时按正文开头判断（Bukkit 系只认服务器自己的行，插件转打的不算）；
+/// 这一行套得上日志格式的前缀时按正文开头判断（Bukkit 系只认服务器自己的行，插件转打的不算；
+/// BungeeCord 一类填了手动前缀时，正文以开始监听端口开头就算）；
 /// 套不上（核心认错、改过 log4j 前缀）或者没有日志格式时在整行里找：启动完成之前玩家进不来，
 /// 聊天伪造不了，事件那边每次启动也只认第一次。
 pub fn ready_line(line: &str, format: Option<&LogFormat>, bungee: bool) -> Option<EventVariables> {
     let parsed = ParsedLine::new(line, format);
+    let seconds = |value: &str| EventVariables::from([("seconds".to_owned(), value.to_owned())]);
     if parsed.prefix.is_some() {
+        let listening = bungee
+            && BUNGEE_READY
+                .find(&parsed.body)
+                .is_some_and(|found| found.start() == 0);
         return parsed
             .event
             .filter(|event| event.kind == AutomationEventKind::ServerReady)
-            .map(|event| event.variables);
+            .map(|event| event.variables)
+            .or_else(|| listening.then(|| seconds("")));
     }
-    let seconds = |value: &str| EventVariables::from([("seconds".to_owned(), value.to_owned())]);
     if let Some(captures) = READY_ANYWHERE.captures(&parsed.body) {
         let value = captures
             .get(1)
@@ -1008,6 +1014,20 @@ mod tests {
             Some(String::new())
         );
         assert_eq!(seconds("12:00:00 [INFO] Listening on /0.0.0.0:25577", None, false), None);
+        // 填了手动前缀的 BungeeCord：按正文开头认，插件打出来的同样一句不算
+        let manual = LogFormat::manual(r"^\d{2}:\d{2}:\d{2} \[\w+\] ").unwrap();
+        assert_eq!(
+            seconds("12:00:00 [INFO] Listening on /0.0.0.0:25577", Some(&manual), true),
+            Some(String::new())
+        );
+        assert_eq!(
+            seconds("12:00:00 [INFO] Listening on /0.0.0.0:25577", Some(&manual), false),
+            None
+        );
+        assert_eq!(
+            seconds("12:00:00 [INFO] [Plugin] Listening on /0.0.0.0:8100", Some(&manual), true),
+            None
+        );
         assert!(is_bungee_core("BungeeCord") && is_bungee_core("travertine"));
         assert!(is_bungee_core("Lightfall") && !is_bungee_core("velocity"));
         assert!(is_bungee(&["bungee".into()]) && !is_bungee(&["velocity".into()]));

@@ -56,12 +56,36 @@ const emit = defineEmits<{
 
 const runs = ref<AutomationRun[]>([]);
 const hasMore = ref(false);
+/** 正在整个重新加载或加载更多（刷新第一页不算，它不挡着别的）。 */
 const loading = ref(false);
 /** 正在看详情的那条记录（一次执行或一次未执行）。 */
 const selected = ref<RunRecord | null>(null);
 const selectedHead = computed(() => (selected.value ? recordHead(selected.value) : null));
-/** 防止切换任务后，上一个任务的请求结果覆盖进来。 */
-let token = 0;
+
+/**
+ * 一个列表（执行记录或未执行）的请求编号。三种请求各记各的，回来时对一下：
+ * - 整个重新加载（打开、切换任务、操作后）：之前发的都作废；
+ * - 加载更多：只作废之前的加载更多，结果接在后面；
+ * - 刷新第一页（收到推送）：只作废之前的刷新，结果并到前面。
+ * 加载中的状态只由整个重新加载和加载更多自己结束，推送来的刷新不会让它一直转。
+ */
+interface PageRequests {
+  reset: number;
+  more: number;
+  refresh: number;
+  /** 整个重新加载还没回来：这时收到推送就再整个重新加载一次，不另外刷新。 */
+  resetting: boolean;
+}
+const newRequests = (): PageRequests => ({ reset: 0, more: 0, refresh: 0, resetting: false });
+
+/** 作废还没回来的所有请求（重新打开抽屉时：上一次打开时发的不能接进这次的列表）。 */
+function dropPending(requests: PageRequests) {
+  requests.reset++;
+  requests.more++;
+  requests.refresh++;
+  requests.resetting = false;
+}
+const runRequests = newRequests();
 
 /** 加载或操作失败的原因，显示在抽屉顶部。 */
 const failure = ref("");
@@ -70,21 +94,46 @@ function failed(key: "runs_load_failed" | "runs_action_failed", error: unknown) 
   failure.value = i18n.t(`automation.${key}`, { error: serviceErrorText(error) });
 }
 
+/** 接在已加载的后面（同一条只留一份）。 */
+function appendNew<T extends { id: string }>(loaded: T[], page: T[]): T[] {
+  const known = new Set(loaded.map((item) => item.id));
+  return [...loaded, ...page.filter((item) => !known.has(item.id))];
+}
+
+/** 并到已加载的前面：没变的沿用原来的对象，变了的只换这一条，更早的留着。 */
+function mergeFirstPage<T extends { id: string }>(loaded: T[], page: T[]): T[] {
+  const fresh = new Set(page.map((item) => item.id));
+  return [
+    ...mergeUpdates(loaded, page, (item) => item.id),
+    ...loaded.filter((item) => !fresh.has(item.id)),
+  ];
+}
+
+/** 整个重新加载（`reset`）或加载更多。 */
 async function load(reset: boolean) {
   const task = props.task;
   if (!task) return;
-  const current = ++token;
+  const requests = runRequests;
+  const base = reset ? ++requests.reset : requests.reset;
+  // 整个重新加载也作废还没回来的加载更多
+  const current = ++requests.more;
+  if (reset) requests.resetting = true;
+  const valid = () => base === requests.reset && current === requests.more;
   loading.value = true;
   try {
-    const before = reset ? null : (runs.value.at(-1)?.started_at ?? null);
+    const last = runs.value.at(-1);
+    const before = reset || !last ? null : { at: last.started_at, id: last.id };
     const page = await automationApi.taskRuns(task.server_id, task.id, before);
-    if (current !== token) return;
-    runs.value = reset ? page.runs : [...runs.value, ...page.runs];
+    if (!valid()) return;
+    runs.value = reset ? page.runs : appendNew(runs.value, page.runs);
     hasMore.value = page.has_more;
   } catch (error) {
-    if (current === token) failed("runs_load_failed", error);
+    if (valid()) failed("runs_load_failed", error);
   } finally {
-    if (current === token) loading.value = false;
+    if (valid()) {
+      loading.value = false;
+      if (reset) requests.resetting = false;
+    }
   }
 }
 
@@ -98,7 +147,13 @@ async function loadActive() {
   const current = ++activeToken;
   try {
     const list = task.running ? await automationApi.activeRuns(task.server_id, task.id) : [];
-    if (current === activeToken) active.value = list;
+    if (current !== activeToken) return;
+    active.value = list;
+    // 已加载的记录里也有正在执行的这一次（取记录那一刻的进度）：换成最新的
+    const latest = new Map(list.map((run) => [run.id, run]));
+    if (runs.value.some((run) => latest.has(run.id))) {
+      runs.value = runs.value.map((run) => latest.get(run.id) ?? run);
+    }
   } catch (error) {
     if (current === activeToken) failed("runs_load_failed", error);
   }
@@ -116,24 +171,33 @@ const skippedHasMore = ref(false);
 const skippedLoading = ref(false);
 /** 这次打开后有没有加载过“未执行”，切过去才加载。 */
 let skippedLoaded = false;
-let skippedToken = 0;
+const skipRequests = newRequests();
 
+/** “未执行”整个重新加载（`reset`）或加载更多，规则同 {@link load}。 */
 async function loadSkipped(reset: boolean) {
   const task = props.task;
   if (!task) return;
-  const current = ++skippedToken;
+  const requests = skipRequests;
+  const base = reset ? ++requests.reset : requests.reset;
+  const current = ++requests.more;
+  if (reset) requests.resetting = true;
+  const valid = () => base === requests.reset && current === requests.more;
   skippedLoading.value = true;
   try {
-    const before = reset ? null : (skipped.value.at(-1)?.at ?? null);
+    const last = skipped.value.at(-1);
+    const before = reset || !last ? null : { at: last.at, id: last.id };
     const page = await automationApi.skippedTriggers(task.server_id, task.id, before);
-    if (current !== skippedToken) return;
-    skipped.value = reset ? page.items : [...skipped.value, ...page.items];
+    if (!valid()) return;
+    skipped.value = reset ? page.items : appendNew(skipped.value, page.items);
     skippedHasMore.value = page.has_more;
     skippedLoaded = true;
   } catch (error) {
-    if (current === skippedToken) failed("runs_load_failed", error);
+    if (valid()) failed("runs_load_failed", error);
   } finally {
-    if (current === skippedToken) skippedLoading.value = false;
+    if (valid()) {
+      skippedLoading.value = false;
+      if (reset) requests.resetting = false;
+    }
   }
 }
 
@@ -166,6 +230,10 @@ watch(tab, (value) => {
 watch(open, async (value) => {
   if (!value) return;
   failure.value = "";
+  dropPending(runRequests);
+  dropPending(skipRequests);
+  loading.value = false;
+  skippedLoading.value = false;
   runs.value = [];
   active.value = [];
   skipped.value = [];
@@ -195,34 +263,34 @@ watch(open, async (value) => {
 async function refreshFirstPage() {
   const task = props.task;
   if (!task) return;
-  const current = ++token;
+  const requests = runRequests;
+  // 整个重新加载还没回来：它拿到的可能是推送之前的，再整个重新加载一次
+  if (requests.resetting) return load(true);
+  const base = requests.reset;
+  const current = ++requests.refresh;
+  const valid = () => base === requests.reset && current === requests.refresh;
   try {
     const page = await automationApi.taskRuns(task.server_id, task.id, null);
-    if (current !== token) return;
-    // 按差异更新：没变的记录沿用原来的对象（展开的详情、滚动位置都不动），变了的只换这一条，
-    // 新的加在前面，已经加载的更早的记录留着
-    const fresh = new Set(page.runs.map((run) => run.id));
-    const older = runs.value.filter((run) => !fresh.has(run.id));
-    runs.value = [...mergeUpdates(runs.value, page.runs, (run) => run.id), ...older];
+    // 按差异更新：展开的详情、滚动位置都不动，「加载更多」加载过的更早的记录留着
+    if (valid()) runs.value = mergeFirstPage(runs.value, page.runs);
   } catch (error) {
-    if (current === token) failed("runs_load_failed", error);
+    if (valid()) failed("runs_load_failed", error);
   }
 }
 
 async function refreshSkippedFirstPage() {
   const task = props.task;
   if (!task || !skippedLoaded) return;
-  const current = ++skippedToken;
+  const requests = skipRequests;
+  if (requests.resetting) return loadSkipped(true);
+  const base = requests.reset;
+  const current = ++requests.refresh;
+  const valid = () => base === requests.reset && current === requests.refresh;
   try {
     const page = await automationApi.skippedTriggers(task.server_id, task.id, null);
-    if (current !== skippedToken) return;
-    const fresh = new Set(page.items.map((item) => item.id));
-    skipped.value = [
-      ...mergeUpdates(skipped.value, page.items, (item) => item.id),
-      ...skipped.value.filter((item) => !fresh.has(item.id)),
-    ];
+    if (valid()) skipped.value = mergeFirstPage(skipped.value, page.items);
   } catch (error) {
-    if (current === skippedToken) failed("runs_load_failed", error);
+    if (valid()) failed("runs_load_failed", error);
   }
 }
 
@@ -272,9 +340,10 @@ async function refreshSelected() {
   const current = selected.value;
   const task = props.task;
   if (!current || !task || isSkip(current) || isPlanned(current)) return;
+  // 正在执行的先看「正在执行」：记录列表里的那份是取记录那一刻的进度
   const latest =
-    runs.value.find((run) => run.id === current.id) ??
     active.value.find((run) => run.id === current.id) ??
+    runs.value.find((run) => run.id === current.id) ??
     (await automationApi.getRun(task.server_id, current.id).catch(() => null));
   if (latest && selected.value?.id === current.id) selected.value = latest;
 }

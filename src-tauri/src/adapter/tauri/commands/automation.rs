@@ -7,8 +7,8 @@ use sealantern_contract::AutomationServiceError;
 use sealantern_contract::automation::{
     AutomationFileProblem, AutomationLogFormat, AutomationPlannedRun, AutomationRun,
     AutomationRunPage, AutomationSettings, AutomationTask, AutomationTaskDraft, ConditionGroup,
-    ConditionTextParse, DraftInspection, LogPart, PatternTest, RunNowOutcome, SkippedTrigger,
-    SkippedTriggerPage,
+    ConditionTextParse, DraftInspection, LogPart, PageCursor, PatternTest, RunNowOutcome,
+    SkippedTrigger, SkippedTriggerPage,
 };
 use tauri::State;
 
@@ -166,18 +166,19 @@ pub async fn list_automation_runs(
     services.automation().runs(&server_id, from, to).await
 }
 
-/// 某个任务的执行记录，从新到旧分页。
+/// 某个任务的执行记录，从新到旧分页；`before`、`before_id` 是上一页最后一条的开始时间和编号。
 #[tauri::command(rename_all = "snake_case")]
 pub async fn list_automation_task_runs(
     services: State<'_, AppServices>,
     server_id: String,
     task_id: String,
     before: Option<DateTime<Utc>>,
+    before_id: Option<String>,
     limit: u32,
 ) -> Result<AutomationRunPage> {
     services
         .automation()
-        .task_runs(&server_id, &task_id, before, limit)
+        .task_runs(&server_id, &task_id, PageCursor::from_parts(before, before_id), limit)
         .await
 }
 
@@ -191,18 +192,19 @@ pub async fn get_automation_run(
     services.automation().get_run(&server_id, &run_id).await
 }
 
-/// 某个任务没执行的触发，从新到旧分页。
+/// 某个任务没执行的触发，从新到旧分页；`before`、`before_id` 是上一页最后一条的时间和编号。
 #[tauri::command(rename_all = "snake_case")]
 pub async fn list_automation_skipped(
     services: State<'_, AppServices>,
     server_id: String,
     task_id: String,
     before: Option<DateTime<Utc>>,
+    before_id: Option<String>,
     limit: u32,
 ) -> Result<SkippedTriggerPage> {
     services
         .automation()
-        .skipped_triggers(&server_id, &task_id, before, limit)
+        .skipped_triggers(&server_id, &task_id, PageCursor::from_parts(before, before_id), limit)
         .await
 }
 

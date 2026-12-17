@@ -770,6 +770,22 @@ pub struct SkippedTrigger {
     pub trigger: RunTrigger,
 }
 
+/// 分页接着取的位置：上一页最后一条的时间和编号。同一毫秒有好几条时按编号接着取，
+/// 跨页不漏也不重复。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PageCursor {
+    pub at: DateTime<Utc>,
+    pub id: String,
+}
+
+impl PageCursor {
+    /// 由分开传的时间和编号拼成（Tauri 参数、HTTP 查询串）。没有时间是第一页；
+    /// 有时间没有编号时只取比这个时间早的。
+    pub fn from_parts(at: Option<DateTime<Utc>>, id: Option<String>) -> Option<Self> {
+        at.map(|at| Self { at, id: id.unwrap_or_default() })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AutomationRunPage {
     pub runs: Vec<AutomationRun>,

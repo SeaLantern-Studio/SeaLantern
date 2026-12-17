@@ -24,8 +24,8 @@ const SETTINGS_FILE: &str = "settings.yaml";
 const EXTENSION: &str = "yaml";
 /// 文件名里任务名部分最多多少个字符。
 const NAME_MAX_CHARS: usize = 60;
-/// 单个文件最大字节数，超过的当作文件有误（不读进内存）。
-const FILE_MAX_BYTES: u64 = 1024 * 1024;
+/// 单个文件最大字节数，超过的当作文件有误（不读进内存）；写出来会超过的不写。
+pub const FILE_MAX_BYTES: u64 = 1024 * 1024;
 
 pub fn tasks_dir(instance_dir: &Path) -> PathBuf {
     instance_dir.join(AUTOMATION_DIR).join(TASKS_DIR)
@@ -47,6 +47,9 @@ pub enum TaskStoreError {
     },
     #[error("{0}")]
     Write(#[from] sealantern_infra::fs::FsError),
+    /// 写出来的文件会超过 [`FILE_MAX_BYTES`]：重新读时会当成文件有误，所以不写。
+    #[error("{0}: task file would exceed the 1 MiB size limit")]
+    TooLarge(PathBuf),
 }
 
 fn io_error(path: &Path) -> impl FnOnce(std::io::Error) -> TaskStoreError + '_ {
@@ -288,6 +291,10 @@ pub async fn save(
         _ => free_path(&dir, &entry.name, existing).await,
     };
     let text = task_file::write(entry, created);
+    // 太大的文件重新读时会当成文件有误：不写，原来的文件保持能用（编辑页的检查会先拦下）
+    if text.len() as u64 > FILE_MAX_BYTES {
+        return Err(TaskStoreError::TooLarge(path));
+    }
     sealantern_infra::fs::write_atomic(&path, text.as_bytes()).await?;
     if let Some(old) = existing.filter(|old| *old != path) {
         match tokio::fs::remove_file(old).await {
@@ -450,6 +457,39 @@ mod tests {
         assert!(file_matches_name(Path::new("/x/每日备份-3.yaml"), "每日备份"));
         assert!(!file_matches_name(Path::new("/x/每日备份-1.yaml"), "每日备份"));
         assert!(!file_matches_name(Path::new("/x/晚间.yaml"), "每日备份"));
+    }
+
+    /// 写出来会超过大小上限的不写，原来的文件不动（不然重新读时成了文件有误，原来的任务也没了）。
+    #[tokio::test]
+    async fn too_large_tasks_are_not_written() {
+        use sealantern_contract::automation::{
+            AutomationAction, AutomationSettings, AutomationTrigger, WhenUnmet,
+        };
+        let instance = tempfile::tempdir().unwrap();
+        let entry = |text: String| AutomationTaskEntry {
+            id: "t1".into(),
+            name: "任务".into(),
+            icon: None,
+            icon_color: None,
+            enabled: true,
+            trigger: AutomationTrigger::Schedule { cron_expression: "0 0 4 * * *".into() },
+            actions: vec![AutomationAction::Command {
+                id: "a1".into(),
+                text,
+                when_unmet: WhenUnmet::Skip,
+            }],
+            settings: AutomationSettings::default(),
+        };
+        let created = Local::now().fixed_offset();
+        let (path, _) = save(instance.path(), None, &entry("say hi".into()), created)
+            .await
+            .unwrap();
+        let before = std::fs::read(&path).unwrap();
+
+        let big = entry("x".repeat(FILE_MAX_BYTES as usize + 1));
+        let result = save(instance.path(), Some(&path), &big, created).await;
+        assert!(matches!(result, Err(TaskStoreError::TooLarge(_))));
+        assert_eq!(std::fs::read(&path).unwrap(), before);
     }
 
     /// 编码不对、太大的文件也认出是哪个任务；一个文件读不了不影响别的文件。
