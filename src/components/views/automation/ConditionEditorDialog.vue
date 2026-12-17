@@ -108,7 +108,13 @@ watch(
       const formatted = await automationApi.formatCondition(draft.value);
       if (token === openToken) text.value = formatted;
     } catch (error) {
-      if (token === openToken) serviceFailed(error);
+      if (token === openToken) {
+        // 转不成文字（比如网页端断网）：退回可视化方式，不然只剩一个空的表达式框，
+        // 切回可视化、应用都要后端解析，什么都做不了。可视化编辑和应用都不用后端。
+        // 只是这一次退回，记住的方式不改
+        mode.value = "visual";
+        serviceFailed(error);
+      }
     } finally {
       if (token === openToken) busy.value = false;
     }

@@ -2020,6 +2020,8 @@
     "load_failed_reason": "No se pudieron cargar las automatizaciones: {{error}}",
     "load_task_failed": "No se pudo abrir la tarea: {{error}}",
     "save_failed_reason": "No se pudo guardar: {{error}}",
+    "save_left_failed": "La tarea «{{name}}» no se guardó: {{error}}",
+    "save_left_invalid": "La tarea «{{name}}» no se guardó: hay campos que corregir",
     "service_error_task_not_found": "La tarea ya no existe; puede que se haya eliminado",
     "service_error_server_not_found": "El servidor ya no existe",
     "service_error_invalid_input": "La tarea tiene ajustes no válidos",

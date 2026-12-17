@@ -2012,6 +2012,8 @@
       "load_failed_reason": "Failed to load automations: {{error}}",
       "load_task_failed": "Couldn't open the task: {{error}}",
       "save_failed_reason": "Failed to save: {{error}}",
+      "save_left_failed": "Task \"{{name}}\" wasn't saved: {{error}}",
+      "save_left_invalid": "Task \"{{name}}\" wasn't saved: some fields need fixing",
       "service_error_task_not_found": "The task no longer exists; it may have been deleted",
       "service_error_server_not_found": "The server no longer exists",
       "service_error_invalid_input": "The task has invalid settings",

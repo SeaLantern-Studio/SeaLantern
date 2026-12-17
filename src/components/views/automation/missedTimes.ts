@@ -9,6 +9,7 @@ export {
   missedCount,
   missedOver,
   missedSegments,
+  segmentTimes,
   segmentsByDay,
   toSegments,
 } from "./missedDays";

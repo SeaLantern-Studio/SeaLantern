@@ -554,6 +554,12 @@ function clone<T>(value: T): T {
   return structuredClone(toRaw(value));
 }
 
+/**
+ * 保存途中已经离开了编辑页：保存照样进行，结束后不再跳回列表（不把用户从别的页面拉回来），
+ * 结果用提示说（带任务名，因为用户已经不在这一页）。
+ */
+let leftWhileSaving = false;
+
 async function save() {
   // 检查要等后端回来：等的期间再点保存不能再发一次（否则新建出两个任务）
   if (saving.value) return;
@@ -563,6 +569,10 @@ async function save() {
   await inspect();
   if (hasProblems()) {
     saving.value = false;
+    if (leftWhileSaving) {
+      toast.error(i18n.t("automation.save_left_invalid", { name: form.name.trim() }));
+      return;
+    }
     const first = [...stepProblems.value.keys()][0];
     if (first) selectedId.value = first;
     // 执行规则默认收起，有问题时展开，不然看不到是哪一项
@@ -583,9 +593,14 @@ async function save() {
         : "automation.save_success_running_disabled";
     toast.success(i18n.t(key, { name: task.name }));
     saved.value = true;
-    router.push({ name: "automation", query: { highlight: task.id } });
+    if (!leftWhileSaving) router.push({ name: "automation", query: { highlight: task.id } });
   } catch (error) {
-    if (isFileChangedError(error)) {
+    if (leftWhileSaving) {
+      const reason = isFileChangedError(error)
+        ? i18n.t("automation.service_error_file_changed")
+        : serviceErrorText(error);
+      toast.error(i18n.t("automation.save_left_failed", { name: draft.name, error: reason }));
+    } else if (isFileChangedError(error)) {
       // 软件外面改过任务文件：不覆盖，回列表重新打开
       toast.error(i18n.t("automation.save_file_changed"));
     } else {
@@ -604,8 +619,12 @@ const leaveConfirm = ref<((ok: boolean) => void) | null>(null);
 
 onBeforeRouteLeave(() => {
   if (saved.value) return true;
-  // 正在保存时不离开：保存完成后会自己回列表，中途离开的话之后又会被拉回来
-  if (saving.value) return false;
+  // 正在保存时可以离开（不弹「放弃修改？」：修改没有放弃，正在保存）；结果见 `save`。
+  // 不拦着：网页端请求没有超时，网络卡住时保存可能一直不结束
+  if (saving.value) {
+    leftWhileSaving = true;
+    return true;
+  }
   if (!dirty.value) return true;
   return new Promise<boolean>((resolve) => {
     leaveConfirm.value = resolve;
@@ -629,12 +648,12 @@ watch(
 <template>
   <div class="auto-edit">
     <div class="auto-edit-toolbar" :class="{ 'is-scrolled': scrolled }">
-      <cmz-button variant="ghost" size="sm" :disabled="saving" @click="leave">
+      <cmz-button variant="ghost" size="sm" @click="leave">
         <ArrowLeft :size="16" />
         {{ i18n.t("automation.back") }}
       </cmz-button>
       <div class="auto-toolbar-spacer"></div>
-      <cmz-button variant="outline" :disabled="saving" @click="leave">
+      <cmz-button variant="outline" @click="leave">
         {{ i18n.t("automation.cancel") }}
       </cmz-button>
       <cmz-button :loading="saving" @click="save">{{ i18n.t("automation.save") }}</cmz-button>

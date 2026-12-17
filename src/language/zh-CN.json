@@ -2018,6 +2018,8 @@
       "load_failed_reason": "加载自动任务失败：{{error}}",
       "load_task_failed": "打开任务失败：{{error}}",
       "save_failed_reason": "保存失败：{{error}}",
+      "save_left_failed": "任务「{{name}}」保存失败：{{error}}",
+      "save_left_invalid": "任务「{{name}}」没有保存：有内容需要修改",
       "service_error_task_not_found": "任务不存在，可能已被删除",
       "service_error_server_not_found": "服务器不存在",
       "service_error_invalid_input": "任务内容有误",

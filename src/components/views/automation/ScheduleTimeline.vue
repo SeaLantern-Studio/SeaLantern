@@ -15,6 +15,7 @@ import type {
   AutomationRun,
   AutomationTask,
   SkippedTrigger,
+  TimeSegment,
 } from "@api/automation";
 import {
   RUN_STATUS_ICONS as STATUS_ICONS,
@@ -28,7 +29,7 @@ import {
   type PlannedRun,
   type RunRecord,
 } from "./runText";
-import { missedByDay, segmentsByDay, toSegments } from "./missedTimes";
+import { missedByDay, segmentTimes, segmentsByDay, toSegments } from "./missedTimes";
 
 const props = defineProps<{
   tasks: AutomationTask[];
@@ -136,12 +137,10 @@ const entries = computed<Entry[]>(() => {
     if (!task) continue;
     // 后端按时间段给；取到之后时间又往前走了，已经过去的不再算计划中
     const from = new Date(Math.max(props.from.getTime(), props.now + 1));
-    for (const day of segmentsByDay(item.times, from, props.to)) {
-      // 按日期，不按第一个时间：时间往前走、第一个点过去后，选中和打开的详情不会失效
-      const key = `${task.id}@planned@${dayKey(day.first)}`;
+    const entry = (key: string, first: Date, last: Date, count: number, times: TimeSegment[]) =>
       list.push({
         key,
-        at: day.first,
+        at: first,
         taskId: task.id,
         taskName: item.task_name,
         deleted: false,
@@ -154,13 +153,32 @@ const entries = computed<Entry[]>(() => {
           id: key,
           task_id: task.id,
           task_name: item.task_name,
-          at: day.first.toISOString(),
-          times: day.segments,
+          at: first.toISOString(),
+          times,
           actions: task.actions,
         },
-        until: day.count > 1 ? day.last : null,
-        count: day.count,
+        until: count > 1 ? last : null,
+        count,
       });
+    for (const day of segmentsByDay(item.times, from, props.to)) {
+      if (day.count > MERGE_THRESHOLD) {
+        // 一天里次数多：整天一行（和已经执行的一样的规则）。按日期，不按第一个时间：
+        // 时间往前走、第一个点过去后，选中和打开的详情不会失效
+        entry(
+          `${task.id}@planned@${dayKey(day.first)}`,
+          day.first,
+          day.last,
+          day.count,
+          day.segments,
+        );
+        continue;
+      }
+      // 次数不多：每个时间各占一行，不把一天里分散的几次连成「从几点到几点」
+      for (const at of segmentTimes(day.segments)) {
+        entry(`${task.id}@planned@${at.getTime()}`, at, at, 1, [
+          { start: at.toISOString(), step_seconds: 0, count: 1 },
+        ]);
+      }
     }
   }
   return list;

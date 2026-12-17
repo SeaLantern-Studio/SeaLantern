@@ -107,6 +107,17 @@ export function missedByDay(run: AutomationRun, from: Date, to: Date): MissedDay
   }));
 }
 
+/** 分段里的每一个时间点（只用于个数不多的：日程里一天不超过几次的计划各占一行）。 */
+export function segmentTimes(segments: TimeSegment[]): Date[] {
+  return segments.flatMap((segment) => {
+    const start = new Date(segment.start).getTime();
+    return Array.from(
+      { length: segment.count },
+      (_, index) => new Date(start + index * segment.step_seconds * 1000),
+    );
+  });
+}
+
 /**
  * 一串从早到晚的时间点合成等间隔的分段（和后端存错过的时间点用同一种分法），
  * 日程里合并的计划中用它写成时间段。

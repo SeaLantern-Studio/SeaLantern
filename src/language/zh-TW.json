@@ -2020,6 +2020,8 @@
     "load_failed_reason": "載入自動任務失敗：{{error}}",
     "load_task_failed": "開啟任務失敗：{{error}}",
     "save_failed_reason": "儲存失敗：{{error}}",
+    "save_left_failed": "任務「{{name}}」儲存失敗：{{error}}",
+    "save_left_invalid": "任務「{{name}}」沒有儲存：有內容需要修改",
     "service_error_task_not_found": "任務不存在，可能已被刪除",
     "service_error_server_not_found": "伺服器不存在",
     "service_error_invalid_input": "任務內容有誤",

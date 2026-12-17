@@ -2020,6 +2020,8 @@
     "load_failed_reason": "自動タスクを読み込めませんでした：{{error}}",
     "load_task_failed": "タスクを開けませんでした：{{error}}",
     "save_failed_reason": "保存に失敗しました：{{error}}",
+    "save_left_failed": "タスク「{{name}}」を保存できませんでした：{{error}}",
+    "save_left_invalid": "タスク「{{name}}」は保存されていません：修正が必要な項目があります",
     "service_error_task_not_found": "タスクが見つかりません。削除された可能性があります",
     "service_error_server_not_found": "サーバーが見つかりません",
     "service_error_invalid_input": "タスクの内容に誤りがあります",

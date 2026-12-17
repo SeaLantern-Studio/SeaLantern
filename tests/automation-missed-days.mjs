@@ -4,6 +4,7 @@ import test from "node:test";
 import {
   missedByDay,
   missedCount,
+  segmentTimes,
   segmentsByDay,
   toSegments,
 } from "../src/components/views/automation/missedDays.ts";
@@ -109,4 +110,15 @@ test("records with too many missed times only give each day's span", () => {
     ],
   );
   assert.equal(days[2].last.getTime(), local(3, 8, 0).getTime());
+});
+
+test("segment times expand a few points", () => {
+  const times = segmentTimes([
+    { start: local(1, 9, 0).toISOString(), step_seconds: 0, count: 1 },
+    { start: local(1, 21, 0).toISOString(), step_seconds: 3600, count: 2 },
+  ]);
+  assert.deepEqual(
+    times.map((time) => time.getHours()),
+    [9, 21, 22],
+  );
 });

@@ -2020,6 +2020,8 @@
     "load_failed_reason": "Impossible de charger les automatisations : {{error}}",
     "load_task_failed": "Impossible d'ouvrir la tâche : {{error}}",
     "save_failed_reason": "Échec de l'enregistrement : {{error}}",
+    "save_left_failed": "La tâche « {{name}} » n'a pas été enregistrée : {{error}}",
+    "save_left_invalid": "La tâche « {{name}} » n'a pas été enregistrée : certains champs sont à corriger",
     "service_error_task_not_found": "La tâche n'existe plus ; elle a peut-être été supprimée",
     "service_error_server_not_found": "Le serveur n'existe plus",
     "service_error_invalid_input": "La tâche contient des réglages invalides",

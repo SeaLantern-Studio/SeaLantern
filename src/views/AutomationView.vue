@@ -29,6 +29,7 @@ import AutomationTaskCard, {
 } from "@components/views/automation/AutomationTaskCard.vue";
 import AutomationFilterMenu from "@components/views/automation/AutomationFilterMenu.vue";
 import FileProblemCard from "@components/views/automation/FileProblemCard.vue";
+import { mergeUpdates } from "@components/views/automation/mergeUpdates";
 import DateRangeMenu from "@components/views/automation/DateRangeMenu.vue";
 import ScheduleTimeline from "@components/views/automation/ScheduleTimeline.vue";
 import RunDetailDrawer from "@components/views/automation/RunDetailDrawer.vue";
@@ -109,7 +110,11 @@ watch(deleteTarget, () => (deleteError.value = ""));
  * 卡片上的开关、立即执行、取消失败了：那个控件标红，原因在悬停提示里（不弹 toast）。
  * 下次在卡片上操作或列表刷新后清掉。
  */
-const cardError = ref<{ taskId: string; action: CardAction; message: string } | null>(null);
+/**
+ * 卡片上的失败提示，每张卡片各自记（按任务 ID）。只有再操作这张卡片时才清掉，任务没了时
+ * 跟着去掉；数据更新、操作别的卡片都不碰它。
+ */
+const cardErrors = ref(new Map<string, { action: CardAction; message: string }>());
 const deleting = ref(false);
 const highlightId = ref<string | null>(null);
 
@@ -330,12 +335,13 @@ async function loadTasks(silent = false, reorder = !silent) {
       automationApi.fileProblems(serverId.value),
     ]);
     if (seq !== tasksSeq) return;
-    tasks.value = list;
-    fileProblems.value = problems;
-    // 卡片上的失败提示留到下次操作这张卡片（后台推送带来的刷新不清掉，不然一闪就没了）；
-    // 完整重新加载或任务没了才清
-    const failedTask = cardError.value?.taskId;
-    if (!silent || !list.some((task) => task.id === failedTask)) cardError.value = null;
+    // 按差异更新：内容没变的卡片沿用原来的对象，界面上完全不动
+    tasks.value = mergeUpdates(tasks.value, list, (task) => task.id);
+    fileProblems.value = mergeUpdates(fileProblems.value, problems, (problem) => problem.file);
+    // 任务没了，它卡片上的失败提示也去掉
+    for (const id of cardErrors.value.keys()) {
+      if (!list.some((task) => task.id === id)) cardErrors.value.delete(id);
+    }
     now.value = Date.now();
     if (reorder) resort();
   } catch (error) {
@@ -367,9 +373,10 @@ async function loadRuns() {
     return;
   }
   if (seq !== runsSeq) return;
-  runs.value = runList;
-  skipped.value = skippedList;
-  if (plannedAt === plannedSeq) planned.value = plannedList;
+  runs.value = mergeUpdates(runs.value, runList, (run) => run.id);
+  skipped.value = mergeUpdates(skipped.value, skippedList, (skip) => skip.id);
+  if (plannedAt === plannedSeq)
+    planned.value = mergeUpdates(planned.value, plannedList, (item) => item.task_id);
   // 正在看的那次执行还在跑：详情跟着换成最新的
   const open = detailRecord.value;
   if (detailOpen.value && open && !isSkip(open) && !isPlanned(open)) {
@@ -412,7 +419,8 @@ if (isBrowserEnv()) {
     const { from, to } = bounds.value;
     try {
       const result = await automationApi.plannedBetween(serverId.value, from, to);
-      if (seq === plannedSeq) planned.value = result;
+      if (seq === plannedSeq)
+        planned.value = mergeUpdates(planned.value, result, (item) => item.task_id);
     } catch (error) {
       console.warn("[automation] failed to load planned runs", error);
     }
@@ -426,7 +434,7 @@ watch(serverId, () => {
   historyOpen.value = false;
   // 删除确认、卡片上的失败提示都是上一台服务器的任务的
   deleteTarget.value = null;
-  cardError.value = null;
+  cardErrors.value.clear();
   // 上一台服务器的任务和记录不能留着：新的还没回来或加载失败时，会被当成这台的来操作
   tasks.value = [];
   fileProblems.value = [];
@@ -448,16 +456,15 @@ function replaceTask(task: AutomationTask) {
 }
 
 function cardFailed(task: AutomationTask, action: CardAction, error: unknown) {
-  cardError.value = {
-    taskId: task.id,
+  cardErrors.value.set(task.id, {
     action,
     message: i18n.t(`automation.${action}_failed`, { error: serviceErrorText(error) }),
-  };
+  });
 }
 
 async function toggleEnabled(task: AutomationTask, enabled: boolean) {
   togglingIds.add(task.id);
-  cardError.value = null;
+  cardErrors.value.delete(task.id);
   const queued = task.running?.queued ?? 0;
   try {
     replaceTask(await automationApi.setEnabled(task.server_id, task.id, enabled));
@@ -478,7 +485,7 @@ async function toggleEnabled(task: AutomationTask, enabled: boolean) {
 
 async function runNow(task: AutomationTask) {
   busyIds.add(task.id);
-  cardError.value = null;
+  cardErrors.value.delete(task.id);
   try {
     const result = await automationApi.run(task.server_id, task.id);
     toast.success(
@@ -498,7 +505,7 @@ async function cancelRun(task: AutomationTask) {
   const running = task.running;
   if (!running) return;
   cancellingIds.add(task.id);
-  cardError.value = null;
+  cardErrors.value.delete(task.id);
   try {
     await automationApi.cancel(task.server_id, task.id, running.run_id);
     await loadTasks(true);
@@ -823,7 +830,7 @@ onDeactivated(() => {
           :toggling="togglingIds.has(task.id)"
           :cancelling="cancellingIds.has(task.id)"
           :highlighted="highlightId === task.id"
-          :error="cardError?.taskId === task.id ? cardError : null"
+          :error="cardErrors.get(task.id) ?? null"
           @toggle="(v: boolean) => toggleEnabled(task, v)"
           @run="runNow(task)"
           @cancel="cancelRun(task)"

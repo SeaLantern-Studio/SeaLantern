@@ -2020,6 +2020,8 @@
     "load_failed_reason": "Không tải được tác vụ tự động: {{error}}",
     "load_task_failed": "Không mở được tác vụ: {{error}}",
     "save_failed_reason": "Lưu thất bại: {{error}}",
+    "save_left_failed": "Không lưu được tác vụ \"{{name}}\": {{error}}",
+    "save_left_invalid": "Tác vụ \"{{name}}\" chưa được lưu: có mục cần sửa",
     "service_error_task_not_found": "Tác vụ không còn tồn tại, có thể đã bị xóa",
     "service_error_server_not_found": "Máy chủ không còn tồn tại",
     "service_error_invalid_input": "Nội dung tác vụ không hợp lệ",

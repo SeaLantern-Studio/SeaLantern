@@ -2020,6 +2020,8 @@
     "load_failed_reason": "자동 작업을 불러오지 못했습니다: {{error}}",
     "load_task_failed": "작업을 열지 못했습니다: {{error}}",
     "save_failed_reason": "저장 실패: {{error}}",
+    "save_left_failed": "작업 \"{{name}}\" 저장 실패: {{error}}",
+    "save_left_invalid": "작업 \"{{name}}\"이(가) 저장되지 않았습니다: 고쳐야 할 항목이 있습니다",
     "service_error_task_not_found": "작업이 없습니다. 삭제되었을 수 있습니다",
     "service_error_server_not_found": "서버가 없습니다",
     "service_error_invalid_input": "작업 내용에 오류가 있습니다",

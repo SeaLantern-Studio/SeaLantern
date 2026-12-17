@@ -34,6 +34,7 @@ import {
   isPlanned,
   isSkip,
 } from "./runText";
+import { mergeUpdates } from "./mergeUpdates";
 import { missedCount, missedOver, missedRangeText } from "./missedTimes";
 
 const props = defineProps<{
@@ -198,9 +199,11 @@ async function refreshFirstPage() {
   try {
     const page = await automationApi.taskRuns(task.server_id, task.id, null);
     if (current !== token) return;
-    const fresh = new Map(page.runs.map((run) => [run.id, run]));
+    // 按差异更新：没变的记录沿用原来的对象（展开的详情、滚动位置都不动），变了的只换这一条，
+    // 新的加在前面，已经加载的更早的记录留着
+    const fresh = new Set(page.runs.map((run) => run.id));
     const older = runs.value.filter((run) => !fresh.has(run.id));
-    runs.value = [...page.runs, ...older];
+    runs.value = [...mergeUpdates(runs.value, page.runs, (run) => run.id), ...older];
   } catch (error) {
     if (current === token) failed("runs_load_failed", error);
   }
@@ -214,7 +217,10 @@ async function refreshSkippedFirstPage() {
     const page = await automationApi.skippedTriggers(task.server_id, task.id, null);
     if (current !== skippedToken) return;
     const fresh = new Set(page.items.map((item) => item.id));
-    skipped.value = [...page.items, ...skipped.value.filter((item) => !fresh.has(item.id))];
+    skipped.value = [
+      ...mergeUpdates(skipped.value, page.items, (item) => item.id),
+      ...skipped.value.filter((item) => !fresh.has(item.id)),
+    ];
   } catch (error) {
     if (current === skippedToken) failed("runs_load_failed", error);
   }

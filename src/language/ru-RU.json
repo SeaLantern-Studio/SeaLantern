@@ -2020,6 +2020,8 @@
     "load_failed_reason": "Не удалось загрузить автозадачи: {{error}}",
     "load_task_failed": "Не удалось открыть задачу: {{error}}",
     "save_failed_reason": "Не удалось сохранить: {{error}}",
+    "save_left_failed": "Задача «{{name}}» не сохранена: {{error}}",
+    "save_left_invalid": "Задача «{{name}}» не сохранена: нужно исправить некоторые поля",
     "service_error_task_not_found": "Задача не найдена; возможно, она удалена",
     "service_error_server_not_found": "Сервер не найден",
     "service_error_invalid_input": "В задаче есть ошибки",
