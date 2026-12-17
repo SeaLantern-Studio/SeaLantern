@@ -64,6 +64,9 @@ struct FakeHost {
     print_ready: bool,
     /// 停止时服务器一直不退出。
     stop_hangs: std::sync::atomic::AtomicBool,
+    /// 备份做到一半停住，等 `backup_release` 放行。
+    backup_waits: std::sync::atomic::AtomicBool,
+    backup_release: tokio::sync::Notify,
     /// 软件语言。
     language: std::sync::Mutex<String>,
 }
@@ -93,6 +96,8 @@ impl FakeHost {
             lifecycle: broadcast::channel(16).0,
             print_ready,
             stop_hangs: std::sync::atomic::AtomicBool::new(false),
+            backup_waits: std::sync::atomic::AtomicBool::new(false),
+            backup_release: tokio::sync::Notify::new(),
             language: std::sync::Mutex::new("zh-CN".into()),
         }
     }
@@ -205,6 +210,9 @@ impl AutomationHost for FakeHost {
     ) -> Result<String, HostError> {
         if self.is_running(server_id).await? {
             return Err(HostError { detail: "server is running".into() });
+        }
+        if self.backup_waits.load(std::sync::atomic::Ordering::Relaxed) {
+            self.backup_release.notified().await;
         }
         self.calls.lock().unwrap().push("backup");
         Ok("backup-1.zip".into())
@@ -1312,6 +1320,102 @@ async fn recordings_copy_console_output_into_the_run() {
         );
         assert!(!recording.iter().any(|line| line.contains("不记录")), "{recording:?}");
     }
+}
+
+/// 等这个任务正在执行的那一次的「能不能取消」变成 `cancellable`。
+async fn wait_cancellable(fixture: &Fixture, task_id: &str, cancellable: bool) -> String {
+    for _ in 0..500 {
+        let tasks = fixture.service.list(SERVER).await.unwrap();
+        if let Some(running) = tasks
+            .iter()
+            .find(|task| task.id == task_id)
+            .and_then(|task| task.running.as_ref())
+            .filter(|running| running.cancellable == cancellable)
+        {
+            return running.run_id.clone();
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("cancellable never became {cancellable}");
+}
+
+#[tokio::test]
+async fn cancel_is_refused_while_the_last_step_cannot_be_stopped() {
+    let fixture = Fixture::new(false).await;
+    fixture
+        .host()
+        .backup_waits
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    let task = fixture
+        .service
+        .create(draft(vec![
+            AutomationAction::SetVariable {
+                id: "v".into(),
+                name: "x".into(),
+                value: "1".into(),
+            },
+            backup(BackupWhenRunning::Fail),
+        ]))
+        .await
+        .unwrap();
+    fixture.service.run_now(SERVER, &task.id).await.unwrap();
+    // 最后一步的备份做到一半：取消没有作用，不接受
+    let run_id = wait_cancellable(&fixture, &task.id, false).await;
+    assert_eq!(
+        fixture.service.cancel(SERVER, &task.id, &run_id).await,
+        Err(AutomationServiceError::NotCancellable)
+    );
+    fixture.host().backup_release.notify_one();
+    fixture.settle(&task.id).await;
+    assert_eq!(fixture.only_run(&task.id).await.status, RunStatus::Succeeded);
+}
+
+#[tokio::test]
+async fn cancel_during_an_unstoppable_step_stops_before_the_next_one() {
+    let fixture = Fixture::new(false).await;
+    fixture.host().set_running(false);
+    fixture
+        .host()
+        .backup_waits
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    let task = fixture
+        .service
+        .create(draft(vec![
+            repeat("loop", "2", None, vec![backup(BackupWhenRunning::Fail)], vec![]),
+            say("after", "后"),
+        ]))
+        .await
+        .unwrap();
+    fixture.service.run_now(SERVER, &task.id).await.unwrap();
+    // 后面还有步骤（下一轮、循环后的一步）：备份中照样能取消，做完这一步就停
+    let mut run_id = String::new();
+    for _ in 0..500 {
+        let tasks = fixture.service.list(SERVER).await.unwrap();
+        if let Some(running) = tasks
+            .iter()
+            .find(|item| item.id == task.id)
+            .and_then(|item| item.running.as_ref())
+            .filter(|running| matches!(running.action, AutomationAction::Backup { .. }))
+        {
+            run_id = running.run_id.clone();
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    // 等它走进备份里停住
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(wait_cancellable(&fixture, &task.id, true).await, run_id);
+    fixture
+        .service
+        .cancel(SERVER, &task.id, &run_id)
+        .await
+        .unwrap();
+    fixture.host().backup_release.notify_one();
+    fixture.settle(&task.id).await;
+    let run = fixture.only_run(&task.id).await;
+    assert_eq!(run.status, RunStatus::Cancelled);
+    assert_eq!(fixture.host().calls(), vec!["backup"]);
+    assert!(fixture.host().commands().is_empty());
 }
 
 #[tokio::test]

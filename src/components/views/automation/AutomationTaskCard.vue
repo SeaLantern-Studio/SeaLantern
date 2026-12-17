@@ -141,13 +141,16 @@ const runLabel = computed(() =>
             <Loader :size="12" class="auto-spin" />
             {{ runningText(task.running) }}
             <SLTooltip
-              :content="errorOf('cancel')"
+              :content="
+                errorOf('cancel') ||
+                (task.running.cancellable ? '' : i18n.t('automation.cancel_unavailable'))
+              "
               :class="{ 'auto-action-error': errorOf('cancel') }"
             >
               <button
                 type="button"
                 class="auto-chip-action"
-                :disabled="cancelling"
+                :disabled="cancelling || !task.running.cancellable"
                 @click="emit('cancel')"
               >
                 {{ i18n.t("automation.cancel_run") }}

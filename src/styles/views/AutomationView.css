@@ -904,6 +904,8 @@ button.auto-chip.is-clickable:hover {
 .auto-chip-action:disabled {
   opacity: 0.5;
   cursor: default;
+  /* 不能点时说明在外面的悬停提示里：禁用的按钮收不到鼠标，让悬停落到外层 */
+  pointer-events: none;
 }
 
 /* 卡片上操作失败的控件标红，原因在它的悬停提示里 */
@@ -1296,6 +1298,11 @@ button.auto-chip.is-clickable:hover {
 .auto-runs-row-action {
   flex-shrink: 0;
   color: var(--sl-text-tertiary);
+}
+
+/* 不能取消时说明在悬停提示里：禁用的按钮收不到鼠标，让悬停落到外层的提示上 */
+.auto-runs-row-action:disabled {
+  pointer-events: none;
 }
 
 .auto-runs-step {

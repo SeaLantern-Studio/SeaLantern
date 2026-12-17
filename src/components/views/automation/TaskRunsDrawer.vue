@@ -293,6 +293,12 @@ async function act(key: string, action: () => Promise<void>) {
   }
 }
 
+/** 正在执行的这一次现在不能取消（最后一步正处在不能中途停的阶段，后端给的）。 */
+function cancelBlocked(run: AutomationRun): boolean {
+  const running = props.task?.running;
+  return run.status === "running" && running?.run_id === run.id && !running.cancellable;
+}
+
 function cancelRunning(run: AutomationRun) {
   const task = props.task;
   if (!task) return;
@@ -493,9 +499,11 @@ function missedMany(run: AutomationRun): number | null {
                 <cmz-tooltip
                   :content="
                     i18n.t(
-                      run.status === 'running'
-                        ? 'automation.queue_cancel'
-                        : 'automation.queue_remove',
+                      run.status !== 'running'
+                        ? 'automation.queue_remove'
+                        : cancelBlocked(run)
+                          ? 'automation.cancel_unavailable'
+                          : 'automation.queue_cancel',
                     )
                   "
                   placement="left"
@@ -506,7 +514,7 @@ function missedMany(run: AutomationRun): number | null {
                     icon-only
                     class="auto-runs-row-action auto-danger-btn"
                     :loading="busy === run.id"
-                    :disabled="busy !== null && busy !== run.id"
+                    :disabled="(busy !== null && busy !== run.id) || cancelBlocked(run)"
                     :aria-label="
                       i18n.t(
                         run.status === 'running'

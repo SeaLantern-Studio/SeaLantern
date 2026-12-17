@@ -51,6 +51,8 @@ pub enum AutomationServiceError {
     StorageFailed,
     /// 任务文件在打开之后被软件外面改过（或改坏、删掉），不覆盖。
     FileChanged,
+    /// 正在执行的最后一步不能中途停止，取消已经没有作用。
+    NotCancellable,
 }
 
 impl std::fmt::Display for AutomationServiceError {
@@ -64,6 +66,7 @@ impl std::fmt::Display for AutomationServiceError {
             Self::OncePassed => "one-time schedule is in the past",
             Self::StorageFailed => "automation storage failed",
             Self::FileChanged => "automation task file was changed outside the app",
+            Self::NotCancellable => "the last step cannot be stopped midway",
         };
         formatter.write_str(message)
     }

@@ -499,6 +499,9 @@ pub struct RunningState {
     pub round: Option<LoopRound>,
     /// 排在这一次后面等着执行的次数。
     pub queued: u32,
+    /// 现在能不能取消：正在执行的这一步处在不能中途停的阶段（重启、备份），而且它之后
+    /// 不会再有步骤执行时为否（这时取消已经没有作用，后端也会拒绝）。
+    pub cancellable: bool,
 }
 
 /// 循环的第几轮（从 1 起）和总轮数。

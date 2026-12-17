@@ -262,6 +262,8 @@ export interface AutomationTask extends AutomationTaskDraft {
     round: { current: number; total: number } | null;
     /** 排在这一次后面等着执行的次数。 */
     queued: number;
+    /** 现在能不能取消：最后一步正处在不能中途停的阶段（重启、备份）时为否，后端也会拒绝。 */
+    cancellable: boolean;
   } | null;
 }
 

@@ -226,6 +226,7 @@ const SERVICE_ERRORS: [code: string, display: string][] = [
   ["once_passed", "one-time schedule is in the past"],
   ["storage_failed", "automation storage failed"],
   ["file_changed", "automation task file was changed outside the app"],
+  ["not_cancellable", "the last step cannot be stopped midway"],
 ];
 
 /**

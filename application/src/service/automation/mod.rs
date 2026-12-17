@@ -1617,6 +1617,11 @@ impl<H: AutomationHost> AutomationService for CoreAutomationService<H> {
             .and_then(|slot| slot.active.as_ref())
             .filter(|active| active.run.id == run_id)
         {
+            // 最后一步正处在不能中途停的阶段：取消没有作用，不接受（不然会记成「已取消」，
+            // 其实这一步照样做完了）
+            if !active.progress.cancellable {
+                return Err(AutomationServiceError::NotCancellable);
+            }
             let _ = active.cancel.send(true);
         }
         Ok(())

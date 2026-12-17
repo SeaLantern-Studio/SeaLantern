@@ -153,6 +153,7 @@ fn initial_progress(actions: &[AutomationAction], run_id: &str) -> Option<Runnin
         action: action.snapshot(),
         round: None,
         queued: 0,
+        cancellable: true,
     })
 }
 
@@ -577,11 +578,13 @@ impl<H: AutomationHost> CoreAutomationService<H> {
             scopes: Scopes::new(run.trigger.variables.clone()),
             rounds: Vec::new(),
             last_saved: None,
+            tails: vec![true],
+            last_step: false,
         };
         context.save(&mut run).await;
         let mut flow = context.run_list(&mut run, &actions, 1).await;
-        // 取消时最后一步正好是不能中途停下的（备份、重启等），它做完后整次执行照样算取消，
-        // 不能因为后面没有步骤了就记成成功
+        // 接受了取消、而正在执行的那一步刚好做完就到了结尾：照样算取消，不因为后面没有步骤了
+        // 就记成成功（最后一步处在不能中途停的阶段时，取消请求会被拒绝，到不了这里）
         if context.cancelled()
             && matches!(
                 flow,
@@ -716,6 +719,11 @@ struct Execution<'a, H: AutomationHost> {
     rounds: Vec<LoopRound>,
     /// 上次把这次执行写进数据库、通知界面的时间；没写过为空。
     last_saved: Option<std::time::Instant>,
+    /// 各层步骤列表（由外到内）执行完之后还会不会有步骤执行：为真表示这一层是最后的了
+    /// （最外层、或者所在的分支和外层都已经在最后）。决定最后一步能不能取消用。
+    tails: Vec<bool>,
+    /// 正在执行的这一步之后不会再有步骤执行。
+    last_step: bool,
 }
 
 /// 连续的快步骤（循环里设置变量等）最多多久写一次：每一步都整条重写的话，
@@ -768,6 +776,23 @@ impl<H: AutomationHost> Execution<'_, H> {
             active.progress.step = step;
             active.progress.action = action.snapshot();
             active.progress.round = self.rounds.last().copied();
+            active.progress.cancellable = true;
+        }
+    }
+
+    /// 进入（`true`）或离开不能中途停的阶段：是最后一步时，这期间不能取消（见 [`RunningState::cancellable`]）。
+    async fn uninterruptible(&self, on: bool) {
+        let cancellable = !(on && self.last_step);
+        let mut runtime = self.service.runtime.lock().await;
+        if let Some(active) = runtime
+            .tasks
+            .get_mut(self.key)
+            .and_then(|slot| slot.active.as_mut())
+            && active.progress.cancellable != cancellable
+        {
+            active.progress.cancellable = cancellable;
+            drop(runtime);
+            self.service.changed(self.server_id, self.task_id);
         }
     }
 
@@ -809,6 +834,8 @@ impl<H: AutomationHost> Execution<'_, H> {
                 }
                 // 这一步的编号；分支紧跟在它后面编号，下一步要跳过它的分支
                 let current = number;
+                self.last_step =
+                    self.tails.last().copied().unwrap_or(false) && index + 1 == actions.len();
                 number += AutomationAction::count(std::slice::from_ref(action));
                 self.set_progress(current, action).await;
                 run.steps.push(RunStep {
@@ -942,7 +969,9 @@ impl<H: AutomationHost> Execution<'_, H> {
                     return flow;
                 }
                 if let Some((list, first, layer)) = branch {
-                    let flow = self.run_branch(run, list, first, layer).await;
+                    // 分支走完回到这一层：这一步是最后一步，分支里的最后一步才是真的最后
+                    let tail = self.last_step;
+                    let flow = self.run_branch(run, list, first, layer, tail).await;
                     if !matches!(flow, Flow::Next) {
                         return flow;
                     }
@@ -959,9 +988,12 @@ impl<H: AutomationHost> Execution<'_, H> {
         actions: &[AutomationAction],
         first: u32,
         layer: EventVariables,
+        tail: bool,
     ) -> Flow {
         self.scopes.push(layer);
+        self.tails.push(tail);
         let flow = self.run_list(run, actions, first).await;
+        self.tails.pop();
         self.scopes.pop();
         flow
     }
@@ -993,12 +1025,17 @@ impl<H: AutomationHost> Execution<'_, H> {
         let mut checks = Vec::new();
         let mut end = LoopEnd::Finished;
         let mut stopped = None;
+        // 循环之后还有没有步骤：循环是最后一步，且最后一轮之后不会走「跑满仍未满足」分支时，
+        // 最后一轮循环体里的最后一步才是真的最后
+        let loop_last = self.last_step;
+        let unmet_may_run = exit.is_some() && !on_exit_unmet.is_empty();
         for round in 1..=times {
             self.rounds.push(LoopRound { current: round, total: times });
             self.scopes
                 .push(EventVariables::from([(variable.clone(), round.to_string())]));
+            let tail = loop_last && round == times && !unmet_may_run;
             let outcome = self
-                .loop_round(run, exit.as_ref(), body, body_first, round)
+                .loop_round(run, exit.as_ref(), body, body_first, round, tail)
                 .await;
             self.scopes.pop();
             self.rounds.pop();
@@ -1056,7 +1093,7 @@ impl<H: AutomationHost> Execution<'_, H> {
         if matches!(end, LoopEnd::ExitUnmet) {
             let first = body_first + AutomationAction::count(body);
             return self
-                .run_branch(run, on_exit_unmet, first, EventVariables::new())
+                .run_branch(run, on_exit_unmet, first, EventVariables::new(), loop_last)
                 .await;
         }
         Flow::Next
@@ -1070,6 +1107,7 @@ impl<H: AutomationHost> Execution<'_, H> {
         body: &[AutomationAction],
         body_first: u32,
         round: u32,
+        tail: bool,
     ) -> RoundOutcome {
         let mut checks = None;
         if let Some(exit) = exit.filter(|exit| exit.check == ExitCheck::BeforeRound) {
@@ -1084,7 +1122,7 @@ impl<H: AutomationHost> Execution<'_, H> {
         }
         // 每一轮的变量各自一层：这一轮里新建的，下一轮就没了
         match self
-            .run_branch(run, body, body_first, EventVariables::new())
+            .run_branch(run, body, body_first, EventVariables::new(), tail)
             .await
         {
             // “下一轮”只是跳过这一轮剩下的步骤，下面「每轮结束后」的退出条件照样要判断
@@ -1243,7 +1281,15 @@ impl<H: AutomationHost> Execution<'_, H> {
                 // 先订阅再重启，理由同上
                 let logs = host.subscribe_logs();
                 self.note("automation.note_restart", &[]).await;
-                if let Err(error) = host.restart(server).await {
+                // 重启本身停不下来；之后等启动完成时可以取消。先标上再看有没有取消，理由同备份
+                self.uninterruptible(true).await;
+                if self.cancelled() {
+                    self.uninterruptible(false).await;
+                    return StepResult::Cancelled;
+                }
+                let restarted = host.restart(server).await;
+                self.uninterruptible(false).await;
+                if let Err(error) = restarted {
                     return StepResult::Failed(
                         RunMessage::new("restart_failed").with("detail", error.detail),
                     );
@@ -1287,8 +1333,11 @@ impl<H: AutomationHost> Execution<'_, H> {
                     },
                     Err(result) => return result,
                 };
-                // 备份一旦开始就不能中途取消（备份服务没有取消）；开始之前还能取消
+                // 备份一旦开始就不能中途取消（备份服务没有取消），连同之后把服务器启动回来；
+                // 开始之前还能取消。先标上再看有没有取消：标上之后的取消请求会被拒绝，不会漏
+                self.uninterruptible(true).await;
                 if self.cancelled() {
+                    self.uninterruptible(false).await;
                     return StepResult::Cancelled;
                 }
                 let contents_text = backup_contents(&self.language, contents);
@@ -1302,6 +1351,7 @@ impl<H: AutomationHost> Execution<'_, H> {
                 } else {
                     None
                 };
+                self.uninterruptible(false).await;
                 match (backup, resumed) {
                     (Err(error), _) => StepResult::Failed(
                         RunMessage::new("backup_failed").with("detail", error.detail),
