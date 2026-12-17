@@ -395,6 +395,7 @@ const inspection = ref<DraftInspection>({
   is_once: false,
   interval_max_minutes: 0,
   variables: { trigger: [], steps: {}, listens: {} },
+  loops_without_wait: [],
 });
 let inspectToken = 0;
 let inspectTimer: ReturnType<typeof setTimeout> | undefined;
@@ -781,6 +782,7 @@ watch(
                 :number="numbers.get(selected.action.id) ?? 0"
                 :variables="stepVariables"
                 :listen-variables="inspection.variables.listens[selected.action.id] ?? []"
+                :loop-without-wait="inspection.loops_without_wait.includes(selected.action.id)"
                 :errors="selectedErrors"
                 @remove="removeSelected"
                 @move="moveSelected"

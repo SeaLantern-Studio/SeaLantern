@@ -637,6 +637,8 @@ pub struct DraftInspection {
     pub interval_max_minutes: u32,
     /// 每一处能用哪些变量。
     pub variables: DraftVariables,
+    /// 循环体里没有会停下来等的步骤的循环（所有轮次会一口气跑完），编辑页提示用。
+    pub loops_without_wait: Vec<String>,
 }
 
 /// 编辑页上各处能用的变量（插入变量的按钮用），规则和执行时一致。

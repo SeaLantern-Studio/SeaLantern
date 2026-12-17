@@ -208,6 +208,51 @@ pub fn check_draft(draft: &AutomationTaskDraft, now: DateTime<Utc>) -> Vec<Draft
     issues
 }
 
+/// 循环体里没有会停下来等的步骤的循环（见 [`waits`]），编辑页提示「没有等待」用。
+pub fn loops_without_wait(actions: &[AutomationAction]) -> Vec<String> {
+    fn walk(actions: &[AutomationAction], out: &mut Vec<String>) {
+        for action in actions {
+            if let AutomationAction::Loop { id, body, .. } = action
+                && !any_waits(body)
+            {
+                out.push(id.clone());
+            }
+            for branch in action.branches().into_iter().flatten() {
+                walk(branch, out);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(actions, &mut out);
+    out
+}
+
+/// 一组步骤（连同分支里的）有没有会停下来等的。
+fn any_waits(actions: &[AutomationAction]) -> bool {
+    actions.iter().any(|action| {
+        waits(action)
+            || action
+                .branches()
+                .is_some_and(|branches| branches.iter().any(|branch| any_waits(branch)))
+    })
+}
+
+/// 正常情况下会花时间的步骤：等待、监听、等启动完成的启动 / 重启、停止服务器（要等它停下来）、
+/// 重启（先停再启，停的那一半要等）、备份。服务器已经处在目标状态时这些也可能马上结束，
+/// 但编辑时不知道执行时的状态，按正常情况算。发命令、桌面通知、设置变量、判断、记录、
+/// 不等启动完成的启动都是一下就完的。
+fn waits(action: &AutomationAction) -> bool {
+    match action {
+        AutomationAction::Wait { .. }
+        | AutomationAction::Listen { .. }
+        | AutomationAction::Stop { .. }
+        | AutomationAction::Restart { .. }
+        | AutomationAction::Backup { .. } => true,
+        AutomationAction::Start { wait_ready, .. } => *wait_ready,
+        _ => false,
+    }
+}
+
 /// 编辑页上各处能用的变量（插入变量的按钮用），规则和执行时一致。
 pub fn draft_variables(draft: &AutomationTaskDraft) -> DraftVariables {
     let trigger = match &draft.trigger {
@@ -730,6 +775,40 @@ mod tests {
                 right: "3".into(),
             })],
         }
+    }
+
+    #[test]
+    fn loops_whose_rounds_never_wait_are_listed() {
+        let start = |wait_ready| AutomationAction::Start {
+            id: "st".into(),
+            wait_ready,
+            timeout_seconds: 60,
+            when_unmet: WhenUnmet::Skip,
+        };
+        let stop = AutomationAction::Stop {
+            id: "sp".into(),
+            force_after_seconds: None,
+            when_unmet: WhenUnmet::Skip,
+        };
+        let actions = vec![
+            // 只有发命令：一口气跑完
+            repeat("3", "a", vec![command("say")]),
+            // 不等启动完成的启动不算等待
+            repeat("3", "b", vec![start(false)]),
+            // 等启动完成、停止服务器都算
+            repeat("3", "c", vec![start(true)]),
+            repeat("3", "d", vec![stop]),
+            // 外层的等待在里层循环里：外层算有等待；里层自己只有命令，照样提示
+            repeat(
+                "3",
+                "e",
+                vec![
+                    repeat("2", "f", vec![command("say")]),
+                    AutomationAction::Wait { id: "w".into(), seconds: 1 },
+                ],
+            ),
+        ];
+        assert_eq!(loops_without_wait(&actions), vec!["loop-a", "loop-b", "loop-f"]);
     }
 
     fn repeat(times: &str, variable: &str, body: Vec<AutomationAction>) -> AutomationAction {

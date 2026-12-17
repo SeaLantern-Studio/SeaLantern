@@ -314,6 +314,8 @@ export interface DraftInspection {
   interval_max_minutes: number;
   /** 每一处能用哪些变量。 */
   variables: DraftVariables;
+  /** 循环体里没有会停下来等的步骤的循环（所有轮次会一口气跑完），后端按步骤会不会花时间算。 */
+  loops_without_wait: string[];
 }
 
 /** 编辑页上各处能用的变量，规则和执行时一致（后端算）。 */

@@ -3,7 +3,7 @@
 import { computed, nextTick, ref, toRaw } from "vue";
 import { ArrowDown, ArrowUp, Pencil, Trash2 } from "lucide-vue-next";
 import { i18n } from "@language";
-import type { AutomationAction, BackupContent, ConditionGroup } from "@api/automation";
+import type { BackupContent, ConditionGroup } from "@api/automation";
 import EventMatcherFields from "./EventMatcherFields.vue";
 import ConditionEditorDialog from "./ConditionEditorDialog.vue";
 import NumberField from "./NumberField.vue";
@@ -13,7 +13,6 @@ import SLPopover from "@components/common/SLPopover.vue";
 import {
   branchesOf,
   emptyConditionGroup,
-  flatten,
   stashedExits,
   type ActionLocation,
   type StepErrors,
@@ -29,6 +28,8 @@ const props = defineProps<{
   /** 监听步骤等到的事件带出的变量（后端算的）。 */
   listenVariables: string[];
   errors: StepErrors;
+  /** 这是循环、而且循环体里没有会停下来等的步骤（后端算的）。 */
+  loopWithoutWait: boolean;
 }>();
 
 const emit = defineEmits<{ remove: []; move: [delta: -1 | 1] }>();
@@ -150,24 +151,6 @@ function applyCondition(group: ConditionGroup) {
   if (current.kind === "if") current.condition = group;
   else if (current.kind === "loop" && current.exit) current.exit.condition = group;
 }
-
-/** 会停下来等的步骤：等待、监听，和等启动完成的启动 / 重启。循环里一个都没有时所有轮次会一口气跑完。 */
-function waits(inner: AutomationAction): boolean {
-  switch (inner.kind) {
-    case "wait":
-    case "listen":
-      return true;
-    case "start":
-    case "restart":
-      return inner.wait_ready;
-    default:
-      return false;
-  }
-}
-
-const loopWithoutWait = computed(
-  () => action.value.kind === "loop" && !flatten(action.value.body).some(waits),
-);
 </script>
 
 <template>
@@ -512,7 +495,7 @@ const loopWithoutWait = computed(
             <cmz-input v-model="action.times" class="auto-mono" :invalid="!!errors.times" />
             <p v-if="errors.times" class="auto-error">{{ errors.times }}</p>
             <p class="auto-hint">{{ i18n.t("automation.loop_times_hint") }}</p>
-            <p v-if="loopWithoutWait" class="auto-hint">
+            <p v-if="props.loopWithoutWait" class="auto-hint">
               {{ i18n.t("automation.loop_no_wait_hint") }}
             </p>
           </div>

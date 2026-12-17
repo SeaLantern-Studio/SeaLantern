@@ -43,7 +43,7 @@ use sealantern_feature::server::automation::task_store::{self, Fingerprint, Task
 use sealantern_feature::server::automation::{
     AutomationTaskEntry, CompiledMatcher, DraftProblem, FileProblem, INTERVAL_MAX_MINUTES,
     MissedTimes, ONCE_PASSED, ParsedLine, Schedule, check_draft, condition_text, draft_variables,
-    local_time_zone, normalize_draft, store,
+    local_time_zone, loops_without_wait, normalize_draft, store,
 };
 use sealantern_feature::server::{
     InstanceDatabase, instance_database_exists, open_instance_database,
@@ -2099,6 +2099,7 @@ impl<H: AutomationHost> AutomationService for CoreAutomationService<H> {
             is_once: schedule.as_ref().is_some_and(Schedule::is_once),
             interval_max_minutes: INTERVAL_MAX_MINUTES,
             variables: draft_variables(draft),
+            loops_without_wait: loops_without_wait(&draft.actions),
         }
     }
 
