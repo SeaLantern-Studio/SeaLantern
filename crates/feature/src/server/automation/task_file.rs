@@ -249,7 +249,8 @@ pub struct AutomationFileSettings {
 /// 识别出的日志格式和依据。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DetectedFormat {
-    /// `bukkit`、`vanilla`、`forge`、`fabric`，或 `none`（代理端等没有内置格式）。
+    /// `bukkit`、`vanilla`、`forge`、`fabric`，`bungee`（BungeeCord 一类代理端），
+    /// 或 `none`（其他没有内置格式的，如 Velocity、基岩版）。
     pub family: String,
     /// 识别的服务端文件（相对实例目录）、大小、修改时间（Unix 秒）。
     pub file: String,

@@ -276,7 +276,7 @@ fn check_actions(actions: &[AutomationAction], settings: &AutomationSettings) ->
     };
     let mut issues = Vec::new();
     collect_issues(actions, &Place::default(), &limits, &mut issues);
-    // 步骤 id 重复：问题、提前监听都按 id 对应到步骤，重复会指错地方
+    // 步骤 id 重复：问题按 id 对应到步骤，重复会指错地方
     let mut seen = std::collections::HashSet::new();
     let mut duplicates = Vec::new();
     collect_duplicate_ids(actions, &mut seen, &mut duplicates);

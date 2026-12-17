@@ -304,8 +304,6 @@ export interface DraftInspection {
   issues: DraftIssue[];
   /** 定时触发的下次执行时间（预览用）；不是定时、写法有误或单次时间已过时为空。 */
   next_run_at: string | null;
-  /** 会在命令发出前就开始监听的监听步骤。 */
-  early_listens: string[];
   /** 定时按哪个时区算（后端本机的）；取不到时为空。 */
   time_zone: string | null;
   /** 是不是单次执行的定时（总执行次数固定为 1）。 */
@@ -548,7 +546,7 @@ export const automationApi = {
   parseCondition(text: string): Promise<ConditionTextParse> {
     return invoke("parse_automation_condition", { text });
   },
-  /** 编辑页查询任务内容：所有问题（保存时后端用同一份规则把关）、下次执行时间预览、提前监听的步骤。 */
+  /** 编辑页查询任务内容：所有问题（保存时后端用同一份规则把关）、下次执行时间预览等。 */
   inspectDraft(draft: AutomationTaskDraft): Promise<DraftInspection> {
     return invoke("inspect_automation_draft", { draft });
   },

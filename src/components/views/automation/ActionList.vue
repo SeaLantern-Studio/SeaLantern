@@ -4,7 +4,7 @@
  * 每条分支以一个胶囊标签开头。
  */
 import { computed, ref } from "vue";
-import { Info, Plus } from "lucide-vue-next";
+import { Plus } from "lucide-vue-next";
 import { i18n } from "@language";
 import type { AutomationAction, AutomationActionKind } from "@api/automation";
 import SLPopover from "@components/common/SLPopover.vue";
@@ -22,8 +22,6 @@ const props = defineProps<{
   numbers: Map<string, number>;
   /** 这一层在不在循环体里：“跳出循环”“下一轮”只在循环里出现。 */
   inLoop: boolean;
-  /** 会提前开始监听的监听步骤（后端算的）。 */
-  earlyListens: Set<string>;
 }>();
 
 const emit = defineEmits<{ select: [id: string] }>();
@@ -161,13 +159,6 @@ function branches(action: AutomationAction): Branch[] {
           <span class="auto-step-kind">{{ actionKindLabel(action.kind) }}</span>
           <span class="auto-step-desc">{{ describeAction(action) }}</span>
         </template>
-        <cmz-tooltip
-          v-if="earlyListens.has(action.id)"
-          :content="i18n.t('automation.listen_early_hint')"
-          class="auto-step-info"
-        >
-          <Info :size="14" />
-        </cmz-tooltip>
       </button>
 
       <div v-if="branches(action).length > 0" class="auto-branches">
@@ -186,7 +177,6 @@ function branches(action: AutomationAction): Branch[] {
             :invalid-ids="invalidIds"
             :numbers="numbers"
             :in-loop="branch.inLoop"
-            :early-listens="earlyListens"
             @select="(id: string) => emit('select', id)"
           />
         </div>

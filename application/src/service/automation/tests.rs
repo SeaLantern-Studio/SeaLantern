@@ -211,6 +211,10 @@ impl AutomationHost for FakeHost {
     }
 
     async fn console_note(&self, _server_id: &str, line: String) {
+        // 和真的一样：说明行也进控制台日志（来源是软件）
+        let mut event = log_event(&line);
+        event.line.source = "sealantern".into();
+        let _ = self.logs.send(event);
         self.notes.lock().unwrap().push(line);
     }
 
@@ -1289,13 +1293,25 @@ async fn recordings_copy_console_output_into_the_run() {
     assert_eq!(run.steps[0].message.as_ref().unwrap().code, "record_not_active");
     // 已经在记录时再「开始记录」不做任何事，不会多出一段
     assert_eq!(run.steps[2].message.as_ref().unwrap().code, "record_already_active");
-    assert_eq!(
-        run.recordings,
-        vec![
-            vec!["[12:00:00 INFO]: There are 0 of a max of 20 players online:".to_owned()],
-            vec!["[12:00:01 INFO]: TPS: 20.0".to_owned()],
-        ]
-    );
+    // 和控制台一样全记：服务器的输出和软件的说明行（发送命令的那一行）都在
+    assert_eq!(run.recordings.len(), 2, "{:?}", run.recordings);
+    for (recording, command, reply) in [
+        (
+            &run.recordings[0],
+            "list",
+            "[12:00:00 INFO]: There are 0 of a max of 20 players online:",
+        ),
+        (&run.recordings[1], "tps", "[12:00:01 INFO]: TPS: 20.0"),
+    ] {
+        assert!(recording.iter().any(|line| line == reply), "{recording:?}");
+        assert!(
+            recording
+                .iter()
+                .any(|line| line != reply && line.contains(command)),
+            "{recording:?}"
+        );
+        assert!(!recording.iter().any(|line| line.contains("不记录")), "{recording:?}");
+    }
 }
 
 #[tokio::test]
@@ -1332,10 +1348,10 @@ async fn backup_follows_the_running_option() {
     assert_eq!(fixture.host().calls(), vec!["backup", "stop", "backup", "start"]);
 }
 
-/// 「停止服务器」后面紧跟着等「服务器已停止」：停止的状态变化在这一步结束前就发出了，
-/// 要提前开始监听才等得到（和发送命令后面的监听一样）。
+/// 「停止服务器」后面紧跟着等「服务器已停止」：监听只算上一步结束之后的事，但「服务器停止」
+/// 是状态，开始监听时已经停了就直接算满足。
 #[tokio::test]
-async fn a_listen_right_after_stop_catches_the_stop() {
+async fn a_listen_for_a_state_the_server_is_already_in_passes_at_once() {
     let stopped = AutomationAction::Listen {
         id: "l".into(),
         matcher: matcher(AutomationEventKind::ServerStopped),
@@ -1348,9 +1364,72 @@ async fn a_listen_right_after_stop_catches_the_stop() {
         force_after_seconds: None,
         when_unmet: WhenUnmet::Fail,
     };
+    // 监听只算上一步结束之后的事；「服务器停止」是状态，停止那一步做完时已经停了，直接通过
     let (_fixture, run) = run_once(vec![stop, stopped]).await;
     assert_eq!(run.status, RunStatus::Succeeded);
-    assert_eq!(run.steps[1].message.as_ref().unwrap().code, "listen_matched");
+    assert_eq!(run.steps[1].message.as_ref().unwrap().code, "listen_already");
+}
+
+#[tokio::test]
+async fn a_listen_for_server_ready_passes_when_this_start_was_already_ready() {
+    let fixture = Fixture::new(false).await;
+    fixture.host().set_running(true);
+    let _stop = fixture.dispatch().await;
+    fixture
+        .host()
+        .print("[12:00:00 INFO]: Done (2.5s)! For help, type \"help\"");
+    for _ in 0..200 {
+        if fixture.service.ready_state(SERVER).is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let ready = AutomationAction::Listen {
+        id: "l".into(),
+        matcher: matcher(AutomationEventKind::ServerReady),
+        timeout_seconds: 2,
+        on_match: vec![say("ok", "{seconds}")],
+        on_timeout: vec![],
+    };
+    let task = fixture.service.create(draft(vec![ready])).await.unwrap();
+    fixture.service.run_now(SERVER, &task.id).await.unwrap();
+    fixture.settle(&task.id).await;
+    let run = fixture.only_run(&task.id).await;
+    assert_eq!(run.steps[0].message.as_ref().unwrap().code, "listen_already");
+    assert_eq!(fixture.host().commands(), vec!["say 2.5"]);
+}
+
+/// 认得出格式（Paper）时：服务器改过 log4j 前缀、套不上格式的行也认得出启动完成；
+/// 同一次启动只触发一次。
+#[tokio::test]
+async fn server_ready_fires_once_per_start_even_with_a_changed_prefix() {
+    let fixture = Fixture::new(false).await;
+    fixture.host().set_running(true);
+    let task = fixture
+        .service
+        .create(on_event(
+            matcher(AutomationEventKind::ServerReady),
+            vec![command("a1", "say ready {seconds}", WhenUnmet::Fail)],
+        ))
+        .await
+        .unwrap();
+    let _stop = fixture.dispatch().await;
+    fixture
+        .host()
+        .print("2026-12-16 12:00:00 | Done (4.0s)! For help, type \"help\"");
+    for _ in 0..200 {
+        if !fixture.host().commands().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    fixture.settle(&task.id).await;
+    fixture
+        .host()
+        .print("2026-12-16 12:00:05 | Done (4.0s)! For help, type \"help\"");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    fixture.settle(&task.id).await;
+    assert_eq!(fixture.host().commands(), vec!["say ready 4.0"]);
 }
 
 #[tokio::test]
@@ -2311,8 +2390,8 @@ async fn exit_unmet_branch_runs_only_when_all_rounds_pass() {
 }
 
 #[tokio::test]
-async fn before_round_exit_met_in_the_last_round_is_not_unmet() {
-    // “最多重试 3 次，都不成功才提醒”：第 3 次成功了不该提醒
+async fn before_round_exit_is_only_checked_before_each_round() {
+    // 「每轮开始前」只在开始前判断：最后一轮里才满足的，跑满后照样走「跑满仍未满足」
     let until_ok = LoopExit {
         check: ExitCheck::BeforeRound,
         condition: condition("{ok}", CompareOp::Eq, "1"),
@@ -2329,13 +2408,12 @@ async fn before_round_exit_met_in_the_last_round_is_not_unmet() {
                 vec![set("done", "ok", "1")],
                 vec![],
             )],
-            vec![say("unmet", "都失败了")],
+            vec![say("unmet", "跑满了")],
         ),
     ])
     .await;
-    assert!(fixture.host().commands().is_empty());
-    assert_eq!(run.steps[1].message.as_ref().unwrap().code, "loop_exit_after");
-    assert_eq!(run.steps[1].message.as_ref().unwrap().params["round"], "3");
+    assert_eq!(fixture.host().commands(), vec!["say 跑满了"]);
+    assert_eq!(run.steps[1].message.as_ref().unwrap().code, "loop_exit_unmet");
 }
 
 #[tokio::test]
@@ -2438,7 +2516,7 @@ async fn progress_shows_the_innermost_round() {
 }
 
 #[tokio::test]
-async fn inspect_draft_reports_problems_preview_and_early_listens() {
+async fn inspect_draft_reports_problems_and_preview() {
     let fixture = Fixture::new(false).await;
     let mut task = draft(vec![
         command("c", "list", WhenUnmet::Fail),
@@ -2471,14 +2549,6 @@ async fn inspect_draft_reports_problems_preview_and_early_listens() {
             .next_run_at
             .is_some_and(|at| at > chrono::Utc::now())
     );
-    // 紧跟在发送命令后面的监听，分支里的也算
-    let listens: Vec<_> = task
-        .actions
-        .iter()
-        .map(|action| action.id().to_owned())
-        .collect();
-    assert_eq!(inspection.early_listens.len(), 2);
-    assert_eq!(inspection.early_listens[0], listens[1]);
 }
 
 /// 复制实例目录后，两台服务器有同 ID 的任务：各管各的，互不影响（R1）。
@@ -2965,9 +3035,16 @@ async fn queued_runs_hold_quota_until_they_start_or_leave() {
     assert!(!viewed.draft.enabled);
     assert_eq!(auto().await.unwrap(), Accepted::Ignored);
 
-    for _ in 0..3 {
-        fixture.cancel_current(&task.id).await;
-        tokio::time::sleep(Duration::from_millis(50)).await;
+    // 正在执行的一个个取消，排队的随后开始；不按固定间隔取消，机器忙时也不会漏掉
+    for _ in 0..500 {
+        let active = fixture.service.active_runs(SERVER, &task.id).await.unwrap();
+        if active.is_empty() {
+            break;
+        }
+        if let Some(run) = active.iter().find(|run| run.status == RunStatus::Running) {
+            let _ = fixture.service.cancel(SERVER, &task.id, &run.id).await;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
     }
     fixture.settle(&task.id).await;
     let page = fixture

@@ -2441,16 +2441,6 @@ button.auto-chip.is-clickable:hover {
   color: var(--sl-text-tertiary);
 }
 
-.auto-step-info {
-  flex-shrink: 0;
-  margin-left: auto;
-  color: var(--sl-text-tertiary);
-}
-
-.auto-step-info:hover {
-  color: var(--sl-primary);
-}
-
 .auto-branches {
   display: flex;
   flex-direction: column;

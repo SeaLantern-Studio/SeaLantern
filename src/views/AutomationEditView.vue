@@ -376,13 +376,12 @@ function buildDraft(): AutomationTaskDraft {
 }
 
 /**
- * 后端对整个任务的查询结果（规则只在后端一份）：所有问题、下次执行时间、提前监听的步骤。
- * 每次修改停顿 0.3 秒再查。问题在第一次点保存之后才显示；下次执行时间和提前监听一直显示。
+ * 后端对整个任务的查询结果（规则只在后端一份）：所有问题、下次执行时间等。
+ * 每次修改停顿 0.3 秒再查。问题在第一次点保存之后才显示；下次执行时间一直显示。
  */
 const inspection = ref<DraftInspection>({
   issues: [],
   next_run_at: null,
-  early_listens: [],
   time_zone: null,
   is_once: false,
   interval_max_minutes: 0,
@@ -504,8 +503,6 @@ const stepProblems = computed(() => {
   }
   return result;
 });
-
-const earlyListens = computed(() => new Set(inspection.value.early_listens));
 
 const invalidIds = computed(() => new Set([...stepProblems.value.keys()].filter(stepShown)));
 
@@ -763,7 +760,6 @@ watch(
                 :invalid-ids="invalidIds"
                 :numbers="numbers"
                 :in-loop="false"
-                :early-listens="earlyListens"
                 @select="(id: string) => (selectedId = id)"
               />
               <p v-if="actionsError" class="auto-error">{{ actionsError }}</p>
@@ -777,7 +773,6 @@ watch(
                 :variables="stepVariables"
                 :listen-variables="inspection.variables.listens[selected.action.id] ?? []"
                 :errors="selectedErrors"
-                :listens-early="earlyListens.has(selected.action.id)"
                 @remove="removeSelected"
                 @move="moveSelected"
               />

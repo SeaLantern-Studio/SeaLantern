@@ -261,12 +261,10 @@ impl Recording {
         let (stop, mut stopped) = oneshot::channel();
         let task = tokio::spawn(async move {
             let mut lines = Vec::new();
-            // 只记服务器自己的输出：软件写的说明行（这个任务和别的任务的）不是要记的内容
+            // 和控制台看到的一样全记：服务器的输出和软件的说明行（这个任务和别的任务的）都记，
+            // 不然录下来的输出可能看不出是谁发的命令引起的
             let keep = |event: LogEvent, lines: &mut Vec<String>| {
-                if event.instance_id == server_id
-                    && event.line.source == "server"
-                    && lines.len() < RECORDING_MAX_LINES
-                {
+                if event.instance_id == server_id && lines.len() < RECORDING_MAX_LINES {
                     lines.push(event.line.line);
                 }
             };
@@ -572,6 +570,7 @@ impl<H: AutomationHost> CoreAutomationService<H> {
             cancel,
             skipped_any: false,
             early: None,
+            listen_next: false,
             recording: None,
             task_name: run.task_name.clone(),
             language: self.host.language().await,
@@ -702,8 +701,10 @@ struct Execution<'a, H: AutomationHost> {
     database: Option<InstanceDatabase>,
     cancel: watch::Receiver<bool>,
     skipped_any: bool,
-    /// 提前订阅好、留给下一个监听用的事件。
+    /// 下一步是监听：发命令前订阅好、留给它用的事件（见 `perform` 里的发送命令）。
     early: Option<Subscriptions>,
+    /// 正在执行的这一步后面紧跟着监听。
+    listen_next: bool,
     recording: Option<Recording>,
     /// 控制台说明行里显示的任务名（写说明的地方大多拿不到 `run`）。
     task_name: String,
@@ -834,10 +835,12 @@ impl<H: AutomationHost> Execution<'_, H> {
                     }
                     continue;
                 }
-                // 下一步会提前监听（和编辑页的提示是同一条规则）：在命令发出前就订阅好
-                if AutomationAction::listens_early(actions, index + 1) {
-                    self.early = Some(self.subscribe());
+                // 监听只算上一步结束之后的事；上一步是发命令时，命令发出前就订阅好（见 `perform`）
+                if !matches!(action, AutomationAction::Listen { .. }) {
+                    self.early = None;
                 }
+                self.listen_next =
+                    matches!(actions.get(index + 1), Some(AutomationAction::Listen { .. }));
                 let result = match action {
                     // 已经在记录时再遇到「开始记录」、没在记录时遇到「结束记录」，都不做任何事
                     AutomationAction::RecordStart { .. } if self.recording.is_some() => {
@@ -1017,31 +1020,10 @@ impl<H: AutomationHost> Execution<'_, H> {
                 }
             }
         }
-        if let Some(exit) = exit.as_ref().filter(|_| matches!(end, LoopEnd::Finished))
-            && stopped.is_none()
-        {
-            // 「每轮开始前」判断的，跑满后再按最后一轮的变量判断一次：条件是在最后一轮里
-            // 变成满足的，不能算「跑满仍未满足」（比如“最多重试 3 次，都失败就提醒”，第 3 次成功了）
-            let met = if exit.check == ExitCheck::BeforeRound {
-                self.scopes
-                    .push(EventVariables::from([(variable.clone(), times.to_string())]));
-                let result = expr::evaluate(&exit.condition, &self.scopes);
-                self.scopes.pop();
-                match result {
-                    Ok(outcome) => {
-                        checks = outcome.checks;
-                        outcome.met
-                    }
-                    Err(error) => return self.fail_step(run, step_index, current, &error).await,
-                }
-            } else {
-                false
-            };
-            end = if met {
-                LoopEnd::ExitMet { round: times, before: false }
-            } else {
-                LoopEnd::ExitUnmet
-            };
+        // 设了退出条件却跑满了：条件一直没满足。「每轮开始前」只在每轮开始前判断，
+        // 最后一轮里才变成满足的也算没满足（要算进去就选「每轮结束后」）
+        if exit.is_some() && matches!(end, LoopEnd::Finished) && stopped.is_none() {
+            end = LoopEnd::ExitUnmet;
         }
 
         let step = &mut run.steps[step_index];
@@ -1192,6 +1174,11 @@ impl<H: AutomationHost> Execution<'_, H> {
                     }
                     self.note("automation.note_command", &[("command", command)])
                         .await;
+                    // 下一步是监听：在命令写进去之前订阅，回应来得再快也不会漏；
+                    // 订阅在写命令的前一刻，之前的输出不算进去
+                    if self.listen_next && self.early.is_none() {
+                        self.early = Some(self.subscribe());
+                    }
                     if let Err(error) = host.send_command(server, command).await {
                         return StepResult::Failed(
                             RunMessage::new("command_failed").with("detail", error.detail),
@@ -1425,11 +1412,17 @@ impl<H: AutomationHost> Execution<'_, H> {
         let Some(compiled) = CompiledMatcher::new(matcher) else {
             return StepResult::Failed(RunMessage::new("pattern_invalid"));
         };
+        // 「服务器启动 / 停止 / 启动完成」是状态：开始监听时已经是这个状态就直接算满足
+        // （比如「停止服务器」后面监听「服务器停止」）。先订阅好再看，看完到订阅之间不会漏
+        if let Some(variables) = self.already(&compiled).await {
+            return StepResult::Listened(Some(variables), RunMessage::new("listen_already"));
+        }
         let started = Instant::now();
         let deadline = tokio::time::sleep(Duration::from_secs(u64::from(timeout_seconds)));
         tokio::pin!(deadline);
         let state_event = compiled.is_state_event();
-        let format = self.service.current_log_format(self.server_id).await;
+        let ready_event = compiled.event() == AutomationEventKind::ServerReady;
+        let (format, bungee) = self.service.ready_rules(self.server_id).await;
         // 广播关闭（软件正在退出）后只等超时或取消
         let mut open = true;
         loop {
@@ -1443,7 +1436,12 @@ impl<H: AutomationHost> Execution<'_, H> {
                 _ = until_cancelled(&mut self.cancel) => return StepResult::Cancelled,
                 event = subscriptions.logs.recv(), if open && !state_event => match event {
                     Ok(event) if event.instance_id == self.server_id && event.line.source == "server" => {
-                        compiled.match_line(&ParsedLine::new(&event.line.line, format.as_deref()))
+                        if ready_event {
+                            // 和「等待启动完成」、启动完成事件同一个判断
+                            events::ready_line(&event.line.line, format.as_deref(), bungee)
+                        } else {
+                            compiled.match_line(&ParsedLine::new(&event.line.line, format.as_deref()))
+                        }
                     }
                     Ok(_) => None,
                     Err(broadcast::error::RecvError::Lagged(skipped)) => {
@@ -1476,6 +1474,24 @@ impl<H: AutomationHost> Execution<'_, H> {
         }
     }
 
+    /// 状态类的监听：开始监听时服务器已经是这个状态，返回变量（启动完成带这次启动的用时）。
+    async fn already(&self, compiled: &CompiledMatcher) -> Option<EventVariables> {
+        let event = compiled.event();
+        match event {
+            AutomationEventKind::ServerStarted | AutomationEventKind::ServerStopped => {
+                let running = self.service.host.is_running(self.server_id).await.ok()?;
+                (running == (event == AutomationEventKind::ServerStarted))
+                    .then(|| compiled.match_state(event, &EventVariables::new()))
+                    .flatten()
+            }
+            AutomationEventKind::ServerReady => self
+                .service
+                .ready_state(self.server_id)
+                .map(|seconds| EventVariables::from([("seconds".to_owned(), seconds)])),
+            _ => None,
+        }
+    }
+
     /// 等控制台出现启动完成（`Done (…)!`），进程退出或超时都算失败。
     async fn wait_ready(
         &mut self,
@@ -1487,6 +1503,7 @@ impl<H: AutomationHost> Execution<'_, H> {
         tokio::pin!(deadline);
         let mut process_check = tokio::time::interval(READY_PROCESS_CHECK);
         process_check.tick().await;
+        let (format, bungee) = self.service.ready_rules(self.server_id).await;
         // 广播关闭（软件正在退出）后只等超时或取消，和监听一样
         let mut open = true;
         loop {
@@ -1500,12 +1517,12 @@ impl<H: AutomationHost> Execution<'_, H> {
                         return StepResult::Failed(RunMessage::new("server_exited"));
                     }
                 }
-                // 整行里找 `Done (…)!`，不按日志格式：格式认错（改过 log4j 前缀）时也能等到；
-                // 启动完成之前玩家进不来，不存在聊天冒充（和调度器判断启动完成一样）
+                // 和「启动完成」事件同一个判断（`event::ready_line`）：套得上格式前缀按正文，
+                // 套不上（格式认错、改过 log4j 前缀）就整行找，所以格式认错时也等得到
                 event = logs.recv(), if open => match event {
                     Ok(event) if event.instance_id == self.server_id
                         && event.line.source == "server"
-                        && events::is_ready_line(&event.line.line, None) => {
+                        && events::ready_line(&event.line.line, format.as_deref(), bungee).is_some() => {
                         return StepResult::Done(Some(
                             RunMessage::new("ready_in").with("seconds", started.elapsed().as_secs()),
                         ));

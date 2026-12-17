@@ -29,8 +29,6 @@ const props = defineProps<{
   /** 监听步骤等到的事件带出的变量（后端算的）。 */
   listenVariables: string[];
   errors: StepErrors;
-  /** 会在命令发出前就开始监听（后端算的）。 */
-  listensEarly: boolean;
 }>();
 
 const emit = defineEmits<{ remove: []; move: [delta: -1 | 1] }>();
@@ -471,9 +469,6 @@ const loopWithoutWait = computed(
             <p v-if="errors.timeout" class="auto-error">{{ errors.timeout }}</p>
             <p class="auto-hint">
               {{ i18n.t("automation.listen_timeout_hint", { n: action.timeout_seconds }) }}
-            </p>
-            <p v-if="listensEarly" class="auto-hint">
-              {{ i18n.t("automation.listen_early_hint") }}
             </p>
           </div>
         </div>

@@ -36,7 +36,7 @@ use sealantern_contract::automation::{
 };
 use sealantern_core::instance::InstanceId;
 use sealantern_feature::config::instance::DocumentStore;
-use sealantern_feature::server::automation::event::{EventVariables, is_ready_line, ready_seconds};
+use sealantern_feature::server::automation::event::{EventVariables, ready_line};
 use sealantern_feature::server::automation::task_file::renumber_ids;
 use sealantern_feature::server::automation::task_store::{self, Fingerprint, TaskFile};
 use sealantern_feature::server::automation::{
@@ -292,18 +292,6 @@ pub struct CoreAutomationService<H: AutomationHost = ServerHost> {
 fn storage_error(error: impl std::fmt::Display) -> AutomationServiceError {
     tracing::error!(target: TARGET, error = %error, "automation storage failed");
     AutomationServiceError::StorageFailed
-}
-
-/// 会提前开始监听的监听步骤（含分支里的）。
-fn collect_early_listens(actions: &[AutomationAction], out: &mut Vec<String>) {
-    for (index, action) in actions.iter().enumerate() {
-        if AutomationAction::listens_early(actions, index) {
-            out.push(action.id().to_owned());
-        }
-        for branch in action.branches().into_iter().flatten() {
-            collect_early_listens(branch, out);
-        }
-    }
 }
 
 fn draft_error(problem: DraftProblem) -> AutomationServiceError {
@@ -878,13 +866,17 @@ impl<H: AutomationHost> CoreAutomationService<H> {
                 _ = shutdown.changed() => break,
                 event = logs.recv() => match event {
                     Ok(event) if event.line.source == "server" => {
-                        // 主要用来决定什么时候校准日志格式，聊天里伪造了也只是多发一次 list
+                        // 启动完成：每次启动只认第一次（之后再出现的不管，聊天伪造不了）
                         let mut found = Vec::new();
-                        if is_ready_line(&event.line.line, None) {
-                            let first = !self.ready_seen(&event.instance_id);
-                            self.note_ready(&event.instance_id).await;
+                        let (format, bungee) = self.ready_rules(&event.instance_id).await;
+                        if let Some(variables) =
+                            ready_line(&event.line.line, format.as_deref(), bungee)
+                        {
+                            let first = self.ready_state(&event.instance_id).is_none();
+                            let seconds = variables.get("seconds").cloned().unwrap_or_default();
+                            self.note_ready(&event.instance_id, seconds).await;
                             if first {
-                                found = self.ready_without_format(&event).await;
+                                found = self.ready_matches(&event.instance_id, variables).await;
                             }
                         }
                         found.extend(self.log_matches(&event).await);
@@ -932,10 +924,10 @@ impl<H: AutomationHost> CoreAutomationService<H> {
                 key.server_id == event.instance_id && slot.entry.enabled && slot.accepts_triggers()
             })
             .filter_map(|(key, slot)| {
-                let matcher = slot
-                    .matcher
-                    .as_ref()
-                    .filter(|matcher| !matcher.is_state_event())?;
+                // 进程状态的事件看生命周期；启动完成另外认（见 `ready_matches`）
+                let matcher = slot.matcher.as_ref().filter(|matcher| {
+                    !matcher.is_state_event() && matcher.event() != AutomationEventKind::ServerReady
+                })?;
                 let line = parsed
                     .get_or_insert_with(|| ParsedLine::new(&event.line.line, format.as_deref()));
                 let variables = matcher.match_line(line)?;
@@ -944,22 +936,18 @@ impl<H: AutomationHost> CoreAutomationService<H> {
             .collect()
     }
 
-    /// 认不出日志格式时，启动完成那一行来得比校准早，按格式匹配永远等不到：这次启动后
-    /// 第一次在整行里看到 `Done (…)!` 就算启动完成（启动完成前玩家进不来，伪造不了）。
-    async fn ready_without_format(&self, event: &LogEvent) -> Vec<(TaskKey, RunTrigger)> {
-        if self.current_log_format(&event.instance_id).await.is_some() {
-            return Vec::new();
-        }
-        let variables = EventVariables::from([(
-            "seconds".to_owned(),
-            ready_seconds(&event.line.line).unwrap_or_default(),
-        )]);
+    /// 这次启动第一次出现启动完成时，等这个事件的任务（判断见 `event::ready_line`）。
+    async fn ready_matches(
+        &self,
+        server_id: &str,
+        variables: EventVariables,
+    ) -> Vec<(TaskKey, RunTrigger)> {
         let runtime = self.runtime.lock().await;
         runtime
             .tasks
             .iter()
             .filter(|(key, slot)| {
-                key.server_id == event.instance_id && slot.entry.enabled && slot.accepts_triggers()
+                key.server_id == server_id && slot.entry.enabled && slot.accepts_triggers()
             })
             .filter(|(_, slot)| {
                 slot.matcher
@@ -1943,14 +1931,11 @@ impl<H: AutomationHost> AutomationService for CoreAutomationService<H> {
             }
             AutomationTrigger::Event(_) => None,
         };
-        let mut early_listens = Vec::new();
-        collect_early_listens(&draft.actions, &mut early_listens);
         DraftInspection {
             issues: check_draft(draft, now),
             next_run_at: schedule
                 .as_ref()
                 .and_then(|schedule| schedule.next_after(now)),
-            early_listens,
             time_zone: local_time_zone(),
             is_once: schedule.as_ref().is_some_and(Schedule::is_once),
             interval_max_minutes: INTERVAL_MAX_MINUTES,

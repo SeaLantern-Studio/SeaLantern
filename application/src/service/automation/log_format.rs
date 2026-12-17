@@ -17,7 +17,9 @@ use sealantern_contract::automation::{
 use sealantern_core::instance::InstanceId;
 use sealantern_core::provisioning::server_inspection::{ServerCategory, ServerEcosystem};
 use sealantern_core::provisioning::{InspectionOptions, inspect_server_artifact};
-use sealantern_feature::server::automation::event::{is_state_event, test_pattern, test_prefix};
+use sealantern_feature::server::automation::event::{
+    is_bungee, is_bungee_core, is_state_event, test_pattern, test_prefix,
+};
 use sealantern_feature::server::automation::task_store;
 use sealantern_feature::server::automation::{
     DetectedFormat, LogFamily, LogFormat, family_for_core, family_for_ecosystems,
@@ -43,8 +45,10 @@ enum Calibration {
 /// 一台服务器这次运行的日志格式。
 pub(super) struct ServerLog {
     format: Option<Arc<LogFormat>>,
-    /// 这次运行已经出现过启动完成。
-    ready_seen: bool,
+    /// BungeeCord 一类代理端：开始监听端口就算启动完成（见 `event::ready_line`）。
+    bungee: bool,
+    /// 这次运行出现过启动完成时，那一行里的用时（没有用时为空字符串）。
+    ready: Option<String>,
     calibration: Calibration,
 }
 
@@ -66,19 +70,28 @@ fn actions_read_logs(actions: &[AutomationAction]) -> bool {
 impl<H: AutomationHost> CoreAutomationService<H> {
     /// 这台服务器当前用的日志格式；认不出时为空。
     pub(super) async fn current_log_format(&self, server_id: &str) -> Option<Arc<LogFormat>> {
+        self.ready_rules(server_id).await.0
+    }
+
+    /// 认启动完成要用的：这台服务器当前的日志格式，和它是不是 BungeeCord 一类代理端。
+    pub(super) async fn ready_rules(&self, server_id: &str) -> (Option<Arc<LogFormat>>, bool) {
         if let Some(entry) = self.lock_logs().get(server_id) {
-            return entry.format.clone();
+            return (entry.format.clone(), entry.bungee);
         }
+        let (core, bungee) = self.core_kind(server_id).await;
         // 手动填了前缀就用它，不用再校准
         let (format, calibration) = match self.manual_format(server_id).await {
             Some(format) => (Some(Arc::new(format)), Calibration::Done),
-            None => (self.core_format(server_id).await, Calibration::Pending),
+            None => (core, Calibration::Pending),
         };
-        self.lock_logs()
-            .entry(server_id.to_owned())
-            .or_insert(ServerLog { format, ready_seen: false, calibration })
-            .format
-            .clone()
+        let mut logs = self.lock_logs();
+        let entry = logs.entry(server_id.to_owned()).or_insert(ServerLog {
+            format,
+            bungee,
+            ready: None,
+            calibration,
+        });
+        (entry.format.clone(), entry.bungee)
     }
 
     /// 内置格式，按顺序认：
@@ -87,27 +100,42 @@ impl<H: AutomationHost> CoreAutomationService<H> {
     /// 3. 识别不出来：按核心名对照；
     /// 4. 都认不出：没有内置格式，启动后发 `list` 校准（[`Self::calibrate_pending`]）。
     async fn core_format(&self, server_id: &str) -> Option<Arc<LogFormat>> {
-        let id = InstanceId::new(server_id).ok()?;
-        let instance = self.instance.find(&id).await.ok().flatten()?;
+        self.core_kind(server_id).await.0
+    }
+
+    /// [`Self::core_format`]，连同是不是 BungeeCord 一类代理端（同样按识别结果、现场识别、核心名的顺序认）。
+    async fn core_kind(&self, server_id: &str) -> (Option<Arc<LogFormat>>, bool) {
+        let format = |family: Option<LogFamily>| {
+            family.map(|family| Arc::new(LogFormat::for_family(family)))
+        };
+        let Some(instance) = (match InstanceId::new(server_id) {
+            Ok(id) => self.instance.find(&id).await.ok().flatten(),
+            Err(_) => None,
+        }) else {
+            return (None, false);
+        };
         if let Some(identity) = instance
             .server_metadata
             .as_ref()
             .and_then(|metadata| metadata.identity.as_ref())
             && let Some(family) = family_for_ecosystems(&identity.category, &identity.ecosystems)
         {
-            return family.map(|family| Arc::new(LogFormat::for_family(family)));
+            return (format(family), is_bungee(&identity.ecosystems));
         }
-        if let Some(family) = self.detected_family(&instance).await {
-            return family.map(|family| Arc::new(LogFormat::for_family(family)));
+        if let Some((family, bungee)) = self.detected_family(&instance).await {
+            return (format(family), bungee);
         }
-        family_for_core(&instance.core_type).map(|family| Arc::new(LogFormat::for_family(family)))
+        (
+            format(family_for_core(&instance.core_type)),
+            is_bungee_core(&instance.core_type),
+        )
     }
 
     /// 现场识别服务端文件得出的格式（第 2 层）。识别不出来、没有服务端文件时为空。
     async fn detected_family(
         &self,
         instance: &sealantern_core::instance::Instance,
-    ) -> Option<Option<LogFamily>> {
+    ) -> Option<(Option<LogFamily>, bool)> {
         let target = instance.launch.startup_target.as_ref()?;
         let path = if target.is_absolute() {
             target.clone()
@@ -138,7 +166,7 @@ impl<H: AutomationHost> CoreAutomationService<H> {
             && saved.size == size
             && saved.modified == modified
         {
-            return Some(family_from_name(&saved.family));
+            return Some((family_from_name(&saved.family), saved.family == BUNGEE_FAMILY));
         }
         let inspected = tokio::task::spawn_blocking(move || {
             inspect_server_artifact(&path, &InspectionOptions::default()).ok()
@@ -160,8 +188,14 @@ impl<H: AutomationHost> CoreAutomationService<H> {
             .map(|item| ecosystem_name(&item.value))
             .collect();
         let family = family_for_ecosystems(category, &ecosystems)?;
+        let bungee = is_bungee(&ecosystems);
         let detected = DetectedFormat {
-            family: family.map_or("none", family_name).to_owned(),
+            family: match family {
+                Some(family) => family_name(family),
+                None if bungee => BUNGEE_FAMILY,
+                None => "none",
+            }
+            .to_owned(),
             file,
             size,
             modified,
@@ -175,7 +209,7 @@ impl<H: AutomationHost> CoreAutomationService<H> {
                 tracing::warn!(target: TARGET, error = %error, "failed to save the detected log format");
             }
         }
-        Some(family)
+        Some((family, bungee))
     }
 
     /// 设置文件（`.sealantern/automation/settings.yaml`）里手动填的前缀。没填、读不到，
@@ -255,18 +289,18 @@ impl<H: AutomationHost> CoreAutomationService<H> {
         self.lock_logs().remove(server_id);
     }
 
-    /// 看到了启动完成，之后的检查里会按需校准。
-    /// 这次启动后见过启动完成没有。
-    pub(super) fn ready_seen(&self, server_id: &str) -> bool {
+    /// 这次启动后出现过启动完成时，那一行里的用时（没有用时为空字符串）；还没出现过为空。
+    pub(super) fn ready_state(&self, server_id: &str) -> Option<String> {
         self.lock_logs()
             .get(server_id)
-            .is_some_and(|entry| entry.ready_seen)
+            .and_then(|entry| entry.ready.clone())
     }
 
-    pub(super) async fn note_ready(&self, server_id: &str) {
-        self.current_log_format(server_id).await;
+    /// 看到了启动完成（只记第一次的用时），之后的检查里会按需校准。
+    pub(super) async fn note_ready(&self, server_id: &str, seconds: String) {
+        self.ready_rules(server_id).await;
         if let Some(entry) = self.lock_logs().get_mut(server_id) {
-            entry.ready_seen = true;
+            entry.ready.get_or_insert(seconds);
         }
     }
 
@@ -275,7 +309,7 @@ impl<H: AutomationHost> CoreAutomationService<H> {
         let waiting: Vec<String> = self
             .lock_logs()
             .iter()
-            .filter(|(_, entry)| entry.ready_seen && entry.calibration == Calibration::Pending)
+            .filter(|(_, entry)| entry.ready.is_some() && entry.calibration == Calibration::Pending)
             .map(|(server_id, _)| server_id.clone())
             .collect();
         if waiting.is_empty() {
@@ -412,7 +446,10 @@ fn family_name(family: LogFamily) -> &'static str {
     }
 }
 
-/// 设置文件里存的格式名；`none` 和不认识的都是没有内置格式。
+/// 现场识别出 BungeeCord 一类代理端时存的格式名（没有内置格式，但启动完成另有认法）。
+const BUNGEE_FAMILY: &str = "bungee";
+
+/// 设置文件里存的格式名；`none`、`bungee` 和不认识的都是没有内置格式。
 fn family_from_name(name: &str) -> Option<LogFamily> {
     match name {
         "bukkit" => Some(LogFamily::Bukkit),

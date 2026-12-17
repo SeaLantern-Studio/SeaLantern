@@ -303,32 +303,56 @@ fn kind_of(c: char) -> CharKind {
     }
 }
 
-/// 启动完成那一行。认得出格式时按正文开头判断；认不出时退回到整行里找
-/// `Done (…)!`，只用于等待启动完成，不用于触发事件。
-pub fn is_ready_line(line: &str, format: Option<&LogFormat>) -> bool {
-    match format {
-        Some(_) => ParsedLine::new(line, format)
-            .event
-            .is_some_and(|event| event.kind == AutomationEventKind::ServerReady),
-        None => {
-            let plain = strip_ansi(line);
-            plain
-                .find("Done (")
-                .is_some_and(|start| plain[start..].contains(")!"))
-        }
-    }
+/// 启动完成那一行（各服务端实测）：
+/// - 绝大多数核心是 `Done (6.793s)! For help, type "help"`，Velocity 是 `Done (0.48s)! `（没有后半句），
+///   所以只认到 `)!`，括号里必须是「数字 + s」；
+/// - Banner 是中文的 `加载完成 (10.574s)！如需帮助…`（全角感叹号）；
+/// - BungeeCord 一类代理端（BungeeCord、Waterfall、Lightfall、Travertine 等）没有这一行，
+///   开始监听端口（`Listening on /0.0.0.0:25577`）就是启动完成。只对这类核心认，
+///   普通服务器上插件开端口打出的类似一行不算。
+static READY_ANYWHERE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"Done \(([\d.,]+)s\)!|加载完成 \(([\d.,]+)s\)！").expect("ready pattern")
+});
+static BUNGEE_READY: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"Listening on /\S+:\d+").expect("bungee ready pattern"));
+
+/// BungeeCord 一类代理端的核心名（按名字里「包含」判断）。
+const BUNGEE_CORES: &[&str] = &["bungee", "waterfall", "lightfall", "travertine", "flamecord"];
+
+/// 服务端识别结果是不是 BungeeCord 一类代理端。
+pub fn is_bungee(ecosystems: &[String]) -> bool {
+    ecosystems.iter().any(|item| item == "bungee")
 }
 
-/// 启动完成那一行里的用时（`Done (1.234s)!` 里的 `1.234`），整行里找；找不到时为空。
-pub fn ready_seconds(line: &str) -> Option<String> {
-    let plain = strip_ansi(line);
-    let rest = &plain[plain.find("Done (")? + "Done (".len()..];
-    let seconds = rest.split(')').next()?.trim_end_matches('s');
-    (!seconds.is_empty()
-        && seconds
-            .chars()
-            .all(|c| c.is_ascii_digit() || c == '.' || c == ','))
-    .then(|| seconds.to_owned())
+/// 按核心名判断是不是 BungeeCord 一类代理端（没有识别结果时用）。
+pub fn is_bungee_core(core_type: &str) -> bool {
+    let key = core_type.trim().to_ascii_lowercase();
+    BUNGEE_CORES.iter().any(|name| key.contains(name))
+}
+
+/// 启动完成那一行（见 [`READY_ANYWHERE`]），认出时给出变量（`seconds`：启动用了几秒，
+/// 代理端那一行没有用时，为空）。「等待启动完成」和「启动完成」事件共用这一个判断。
+///
+/// 这一行套得上日志格式的前缀时按正文开头判断（Bukkit 系只认服务器自己的行，插件转打的不算）；
+/// 套不上（核心认错、改过 log4j 前缀）或者没有日志格式时在整行里找：启动完成之前玩家进不来，
+/// 聊天伪造不了，事件那边每次启动也只认第一次。
+pub fn ready_line(line: &str, format: Option<&LogFormat>, bungee: bool) -> Option<EventVariables> {
+    let parsed = ParsedLine::new(line, format);
+    if parsed.prefix.is_some() {
+        return parsed
+            .event
+            .filter(|event| event.kind == AutomationEventKind::ServerReady)
+            .map(|event| event.variables);
+    }
+    let seconds = |value: &str| EventVariables::from([("seconds".to_owned(), value.to_owned())]);
+    if let Some(captures) = READY_ANYWHERE.captures(&parsed.body) {
+        let value = captures
+            .get(1)
+            .or_else(|| captures.get(2))
+            .map_or("", |m| m.as_str());
+        return Some(seconds(value));
+    }
+    (bungee && BUNGEE_READY.is_match(&parsed.body)).then(|| seconds(""))
 }
 
 struct BuiltIn {
@@ -363,6 +387,8 @@ static BUILT_INS: LazyLock<Vec<BuiltIn>> = LazyLock::new(|| {
             &["player", "advancement"],
         ),
         rule(AutomationEventKind::ServerReady, r#"^Done \(([\d.,]+)s\)!"#, &["seconds"]),
+        // Banner 的中文版（见 [`READY_ANYWHERE`]）
+        rule(AutomationEventKind::ServerReady, r"^加载完成 \(([\d.,]+)s\)！", &["seconds"]),
         rule(
             AutomationEventKind::ServerLag,
             r"^Can't keep up! Is the server overloaded\? Running (\d+)ms or (\d+) ticks behind",
@@ -939,12 +965,55 @@ mod tests {
     }
 
     #[test]
-    fn ready_line_falls_back_to_a_loose_check_without_a_format() {
+    fn ready_lines_from_every_tested_core() {
         let paper = core("paper");
-        assert!(is_ready_line("[1 INFO]: Done (3.4s)! For help", Some(&paper)));
-        assert!(!is_ready_line("[1 INFO]: <Steve> Done (lol)!", Some(&paper)));
-        assert!(is_ready_line("12:00 | Done (3.4s)! For help", None));
-        assert!(!is_ready_line("12:00 | Preparing spawn area: 85%", None));
+        let vanilla = LogFormat::for_family(LogFamily::Vanilla);
+        let seconds = |line: &str, format: Option<&LogFormat>, bungee: bool| {
+            ready_line(line, format, bungee).map(|variables| variables["seconds"].clone())
+        };
+        // 按格式拆得开：按正文开头判断
+        assert_eq!(
+            seconds("[1 INFO]: Done (6.793s)! For help, type \"help\"", Some(&paper), false),
+            Some("6.793".into())
+        );
+        assert_eq!(
+            seconds(
+                "[12:00:00] [Server thread/INFO]: Done (1.464s)! For help",
+                Some(&vanilla),
+                false
+            ),
+            Some("1.464".into())
+        );
+        // Banner 的中文版、Velocity 没有后半句
+        assert_eq!(
+            seconds(
+                "[1 INFO]: 加载完成 (10.574s)！如需帮助，请键入 \"help\" 或 \"?\"",
+                Some(&paper),
+                false
+            ),
+            Some("10.574".into())
+        );
+        assert_eq!(seconds("[1 INFO]: Done (0.48s)! ", None, false), Some("0.48".into()));
+        // 聊天、插件转打的行、括号里不是「数字 + s」的都不算
+        assert_eq!(seconds("[1 INFO]: <Steve> Done (1.0s)!", Some(&paper), false), None);
+        assert_eq!(seconds("[1 INFO] [SomePlugin]: Done (0.3s)!", Some(&paper), false), None);
+        assert_eq!(seconds("12:00 | Done (lol)!", None, false), None);
+        // 前缀套不上（改过 log4j 前缀）、没有格式：整行里找
+        assert_eq!(
+            seconds("12:00 | Done (3.4s)! For help", Some(&paper), false),
+            Some("3.4".into())
+        );
+        assert_eq!(seconds("12:00 | Done (3.4s)! For help", None, false), Some("3.4".into()));
+        assert_eq!(seconds("12:00 | Preparing spawn area: 85%", None, false), None);
+        // BungeeCord 一类只认开始监听端口；别的服务器上同样的行不算
+        assert_eq!(
+            seconds("12:00:00 [INFO] Listening on /0.0.0.0:25577", None, true),
+            Some(String::new())
+        );
+        assert_eq!(seconds("12:00:00 [INFO] Listening on /0.0.0.0:25577", None, false), None);
+        assert!(is_bungee_core("BungeeCord") && is_bungee_core("travertine"));
+        assert!(is_bungee_core("Lightfall") && !is_bungee_core("velocity"));
+        assert!(is_bungee(&["bungee".into()]) && !is_bungee(&["velocity".into()]));
     }
 
     #[test]

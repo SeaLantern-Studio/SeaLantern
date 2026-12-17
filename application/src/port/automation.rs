@@ -184,8 +184,7 @@ pub trait AutomationService: Send + Sync {
         lines: Vec<String>,
     ) -> Result<PatternTest, AutomationServiceError>;
 
-    /// 编辑页查询任务内容：所有问题（保存时用同一份规则把关）、下次执行时间预览、
-    /// 会提前开始监听的监听步骤。
+    /// 编辑页查询任务内容：所有问题（保存时用同一份规则把关）、下次执行时间预览等。
     fn inspect_draft(&self, draft: &AutomationTaskDraft) -> DraftInspection;
 
     /// 条件树写成表达式并排好格式（条件编辑弹窗切到“表达式”时用）。

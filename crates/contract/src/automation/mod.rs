@@ -287,23 +287,6 @@ impl AutomationAction {
         }
     }
 
-    /// 监听紧跟在发送命令、启动 / 停止 / 重启服务器后面：在上一步开始前就开始监听，不会漏掉
-    /// 它马上带来的事件（命令的即时回应、「服务器已启动」「已停止」这类状态变化在上一步
-    /// 结束前就发出了）。执行和编辑页的提示共用这一条。
-    pub fn listens_early(actions: &[Self], index: usize) -> bool {
-        matches!(actions.get(index), Some(Self::Listen { .. }))
-            && index > 0
-            && matches!(
-                actions.get(index - 1),
-                Some(
-                    Self::Command { .. }
-                        | Self::Start { .. }
-                        | Self::Stop { .. }
-                        | Self::Restart { .. }
-                )
-            )
-    }
-
     /// 带分支的动作（监听、判断、循环）的两个分支，按编号顺序；其他动作为空。
     pub fn branches(&self) -> Option<[&[Self]; 2]> {
         match self {
@@ -643,8 +626,6 @@ pub struct DraftInspection {
     pub issues: Vec<DraftIssue>,
     /// 定时触发的下次执行时间（预览用）；不是定时、写法有误或单次时间已过时为空。
     pub next_run_at: Option<DateTime<Utc>>,
-    /// 会在命令发出前就开始监听的监听步骤（紧跟在发送命令后面），编辑页提示用。
-    pub early_listens: Vec<String>,
     /// 定时按哪个时区算（后端本机的，如 `Asia/Shanghai`）；取不到时为空。
     pub time_zone: Option<String>,
     /// 是不是单次执行的定时（只会执行一次，总执行次数固定为 1）。
