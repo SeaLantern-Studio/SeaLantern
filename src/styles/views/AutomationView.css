@@ -587,7 +587,7 @@
   flex-shrink: 0;
 }
 
-/* 写坏了的任务文件：警告色图标，下面一行写原因 */
+/* 写坏了的任务文件：警告色图标，原因和右上角的标记用错误色 */
 .auto-broken-icon {
   width: 40px;
   height: 40px;
@@ -597,8 +597,17 @@
 
 .auto-broken-reason {
   font-size: var(--sl-font-size-sm);
-  color: var(--sl-text-secondary);
+  color: var(--sl-error);
   overflow-wrap: anywhere;
+}
+
+/* 占开关的位置（组件库开关固定 44×24），图标在里面居中，和别的卡片的开关中心对齐 */
+.auto-broken-mark {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 24px;
+  color: var(--sl-error);
 }
 
 /* ------------------------------------------------------------------ 任务图标 */

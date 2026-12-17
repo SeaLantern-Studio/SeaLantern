@@ -1,10 +1,13 @@
 <script setup lang="ts">
 import { computed } from "vue";
-import { FileWarning } from "lucide-vue-next";
+import { AlertTriangle, FileWarning } from "lucide-vue-next";
 import { i18n } from "@language";
 import type { AutomationFileProblem } from "@api/automation";
 
-/** 读不出来、不会运行的任务文件：文件名、哪里不对。没有操作，改好文件后自动恢复。 */
+/**
+ * 读不出来、不会运行的任务文件：文件名、哪里不对。没有操作，改好文件后自动恢复。
+ * 正常卡片右上角是开关，这里放红色警告图标，一眼和正常任务区分开。
+ */
 const props = defineProps<{ problem: AutomationFileProblem }>();
 
 const reason = computed(() => {
@@ -34,6 +37,9 @@ const place = computed(() => {
         {{ i18n.t("automation.file_problem_title", { file: problem.file }) }}
       </span>
       <span class="auto-broken-reason">{{ place }}{{ reason }}</span>
+    </div>
+    <div class="auto-card-side">
+      <span class="auto-broken-mark" aria-hidden="true"><AlertTriangle :size="20" /></span>
     </div>
   </li>
 </template>
