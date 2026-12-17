@@ -401,9 +401,7 @@ let inspectToken = 0;
 let inspectTimer: ReturnType<typeof setTimeout> | undefined;
 
 /** 查 `draft`（默认是现在填的内容）；查不到时返回空。 */
-async function inspect(
-  draft: AutomationTaskDraft = buildDraft(),
-): Promise<DraftInspection | null> {
+async function inspect(draft: AutomationTaskDraft = buildDraft()): Promise<DraftInspection | null> {
   // 表单还没读好（新建页的默认设置、编辑页的任务）时不查，读好后再查
   if (loading.value) return null;
   const token = ++inspectToken;

@@ -67,6 +67,7 @@ impl HttpError {
             AutomationServiceError::TaskTooLarge => {
                 (StatusCode::UNPROCESSABLE_ENTITY, "task_too_large")
             }
+            AutomationServiceError::ServerRestoring => (StatusCode::CONFLICT, "server_restoring"),
             AutomationServiceError::StorageFailed => {
                 (StatusCode::INTERNAL_SERVER_ERROR, "storage_failed")
             }

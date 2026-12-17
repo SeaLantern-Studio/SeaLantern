@@ -72,8 +72,12 @@ pub async fn delete_automation_task(
     services: State<'_, AppServices>,
     server_id: String,
     task_id: String,
+    revision: Option<String>,
 ) -> Result<()> {
-    services.automation().delete(&server_id, &task_id).await
+    services
+        .automation()
+        .delete(&server_id, &task_id, revision.as_deref())
+        .await
 }
 
 /// 启用或停用自动任务。

@@ -379,6 +379,8 @@ export interface AutomationRun {
     variables: Record<string, string>;
     /** 补跑：原定的触发时间（错过的那个时间点）。 */
     scheduled_at?: string;
+    /** 定时触发对应的计划时间（准点的和补跑的都有）：后端用来认出同一个时间点，界面不显示。 */
+    planned_at?: string;
   };
   /**
    * 排过队时是进入队列（触发）的时间，没排队为 null。
@@ -494,8 +496,9 @@ export const automationApi = {
   fileProblems(serverId: string): Promise<AutomationFileProblem[]> {
     return invoke("list_automation_file_problems", { server_id: serverId });
   },
-  delete(serverId: string, taskId: string): Promise<void> {
-    return invoke("delete_automation_task", { server_id: serverId, task_id: taskId });
+  /** `revision` 是确认删除时看到的版本：之后文件在软件外被改过时拒绝（`file_changed`）。 */
+  delete(serverId: string, taskId: string, revision: string): Promise<void> {
+    return invoke("delete_automation_task", { server_id: serverId, task_id: taskId, revision });
   },
   setEnabled(serverId: string, taskId: string, enabled: boolean): Promise<AutomationTask> {
     return invoke("set_automation_task_enabled", {

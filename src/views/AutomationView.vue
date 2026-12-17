@@ -41,6 +41,7 @@ import {
   describeTrigger,
   eventLabel,
   labelValue,
+  serviceErrorCode,
   serviceErrorText,
 } from "@components/views/automation/automationText";
 import { flatten } from "@components/views/automation/actionTree";
@@ -532,11 +533,28 @@ async function confirmDelete() {
   if (!task) return;
   deleting.value = true;
   try {
-    await automationApi.delete(task.server_id, task.id);
+    // 带上确认框打开时看到的版本：之后文件在软件外被改过（不管页面刷新没有）都不删
+    await automationApi.delete(task.server_id, task.id, task.revision);
     tasks.value = tasks.value.filter((item) => !sameTask(item, task));
     toast.success(i18n.t("automation.delete_success", { name: task.name }));
     deleteTarget.value = null;
   } catch (error) {
+    // 框里的任务已经不是现在的样子了：关掉这个框、刷新列表，让用户看清再决定，
+    // 不留着让人再点一次就删掉改过的任务
+    const code = serviceErrorCode(error);
+    if (code === "file_changed" || code === "task_not_found") {
+      deleteTarget.value = null;
+      toast.error(
+        i18n.t(
+          code === "file_changed" ? "automation.delete_file_changed" : "automation.delete_gone",
+          {
+            name: task.name,
+          },
+        ),
+      );
+      await loadTasks(true);
+      return;
+    }
     deleteError.value = i18n.t("automation.delete_failed", { error: serviceErrorText(error) });
   } finally {
     deleting.value = false;

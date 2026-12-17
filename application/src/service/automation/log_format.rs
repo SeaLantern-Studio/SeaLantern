@@ -2,6 +2,10 @@
 //!
 //! 校准结果只在这次运行期间有效，服务器启动或停止时清掉，重新按核心类型取：
 //! 两次运行之间可能换了核心或改了日志配置，前缀会变。一次运行里只发一次。
+//!
+//! 「这次运行」按启动编号分（[`crate::service::ServerLifecycleEvent::run`]，日志也带着）：
+//! 进程状态和日志走两条广播，启动得快时这次的启动完成可能先于「已启动」到，重启时旧进程
+//! 最后的输出也可能晚到。只认现在这个进程的启动完成，「已启动」晚到也不清掉它。
 //! 只有这台服务器上有用到日志事件的已启用任务时才校准，没有就不发命令。
 //!
 //! 用户手动填了前缀（存在 `.sealantern/automation/settings.yaml` 的 `log_prefix`）时一直按它，不再校准。
@@ -44,6 +48,8 @@ enum Calibration {
 
 /// 一台服务器这次运行的日志格式。
 pub(super) struct ServerLog {
+    /// 是哪一次启动的（服务器没在运行时为 0）。
+    run: u64,
     format: Option<Arc<LogFormat>>,
     /// BungeeCord 一类代理端：开始监听端口就算启动完成（见 `event::ready_line`）。
     bungee: bool,
@@ -84,8 +90,10 @@ impl<H: AutomationHost> CoreAutomationService<H> {
             Some(format) => (Some(Arc::new(format)), Calibration::Done),
             None => (core, Calibration::Pending),
         };
+        let run = self.host.current_run(server_id).unwrap_or(0);
         let mut logs = self.lock_logs();
         let entry = logs.entry(server_id.to_owned()).or_insert(ServerLog {
+            run,
             format,
             bungee,
             ready: None,
@@ -284,23 +292,46 @@ impl<H: AutomationHost> CoreAutomationService<H> {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// 服务器启动或停止：这次运行的校准结果作废。
-    pub(super) fn reset_log_format(&self, server_id: &str) {
-        self.lock_logs().remove(server_id);
+    /// 服务器启动或停止：上一次运行的校准结果和启动完成作废。晚到的旧消息不动新的：
+    /// 「已启动」晚于这次的启动完成到时不清掉它，旧进程的停止晚于新进程启动到时也不清。
+    pub(super) fn note_lifecycle(&self, server_id: &str, run: u64, started: bool) {
+        let mut logs = self.lock_logs();
+        if logs.get(server_id).is_some_and(|entry| {
+            if started {
+                entry.run != run
+            } else {
+                entry.run <= run
+            }
+        }) {
+            logs.remove(server_id);
+        }
     }
 
-    /// 这次启动后出现过启动完成时，那一行里的用时（没有用时为空字符串）；还没出现过为空。
+    /// 现在这个进程出现过启动完成时，那一行里的用时（没有用时为空字符串）；还没出现过、
+    /// 没在运行时为空。
     pub(super) fn ready_state(&self, server_id: &str) -> Option<String> {
+        let run = self.host.current_run(server_id)?;
         self.lock_logs()
             .get(server_id)
+            .filter(|entry| entry.run == run)
             .and_then(|entry| entry.ready.clone())
     }
 
-    /// 看到了启动完成（只记第一次的用时），之后的检查里会按需校准。
-    pub(super) async fn note_ready(&self, server_id: &str, seconds: String) {
+    /// 第 `run` 次启动的进程输出了启动完成：是现在这个进程的、这次第一次出现时记下用时，
+    /// 返回真（之后的检查里会按需校准）。旧进程的、已经记过的返回假。
+    pub(super) async fn note_ready(&self, server_id: &str, run: u64, seconds: String) -> bool {
+        if self.host.current_run(server_id) != Some(run) {
+            return false;
+        }
+        // 记着的是之前那次运行的（这次的「已启动」还没处理到）：先按这次重新取
+        self.note_lifecycle(server_id, run, true);
         self.ready_rules(server_id).await;
-        if let Some(entry) = self.lock_logs().get_mut(server_id) {
-            entry.ready.get_or_insert(seconds);
+        match self.lock_logs().get_mut(server_id) {
+            Some(entry) if entry.run == run && entry.ready.is_none() => {
+                entry.ready = Some(seconds);
+                true
+            }
+            _ => false,
         }
     }
 

@@ -9,7 +9,7 @@
 //! 错误分层：内部以应用层主错误 [`BackupError`] 为源头，暴露
 //! [`BackupService`] 时统一转为接口契约错误 [`BackupServiceError`]。
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock, Weak};
 
 use async_trait::async_trait;
 use sealantern_contract::BackupServiceError;
@@ -24,11 +24,28 @@ use super::{CoreInstanceService, CoreServerService, CoreSettingsService};
 use crate::error::BackupError;
 use crate::port::{BackupService, InstanceService, ServerService};
 
+/// 恢复备份前要先停下、恢复后要重新读的东西（自动任务）。
+///
+/// 恢复备份会改变这台服务器的状态，这台服务器上的自动任务没有理由接着跑：恢复开始前停下它们
+/// （不再开始新的、排队的移出、正在执行的取消，不能中途停的那一步做完），等它们的记录都写完
+/// 再替换文件；恢复结束（成功或失败）后按恢复后的文件和数据库重新读。
+#[async_trait]
+pub trait RestoreHook: Send + Sync {
+    /// 恢复开始前调用，等这台服务器的自动任务都停下才返回。返回的守卫在恢复结束后放掉，
+    /// 放掉之前这台服务器不开始新的执行。
+    async fn before_restore(&self, server_id: &str) -> Box<dyn Send>;
+    /// 恢复结束（成功或失败）后、守卫放掉之前调用：按现在的文件和数据库重新读。
+    async fn after_restore(&self, server_id: &str);
+}
+
 /// 基于实例目录与服务器状态校验的备份服务实现。
 pub struct CoreBackupService {
     instance_service: Arc<CoreInstanceService>,
     server_service: Arc<CoreServerService>,
     settings_service: Arc<CoreSettingsService>,
+    /// 见 [`RestoreHook`]。自动任务服务要用备份服务（备份动作），所以建好之后再接上，
+    /// 用弱引用，不互相拿着。
+    restore_hook: OnceLock<Weak<dyn RestoreHook>>,
 }
 
 impl CoreBackupService {
@@ -46,7 +63,13 @@ impl CoreBackupService {
             instance_service,
             server_service,
             settings_service,
+            restore_hook: OnceLock::new(),
         }
+    }
+
+    /// 接上恢复备份前后要通知的（见 [`RestoreHook`]），只接一次。
+    pub fn set_restore_hook(&self, hook: Weak<dyn RestoreHook>) {
+        let _ = self.restore_hook.set(hook);
     }
 
     /// 解析当前应用目录布局。
@@ -149,7 +172,22 @@ impl BackupService for CoreBackupService {
             move |_server_id: &str| server.server_stopped(&instance)
         };
 
-        sealantern_feature::backup::restore_backup(
+        // 先确认这个备份在、是这台服务器的，再停自动任务：无效的请求不打断它们
+        let known =
+            sealantern_feature::backup::get_backup_list(server_id.to_owned(), layout.clone())
+                .await
+                .map_err(BackupError::from)?;
+        if !known.iter().any(|item| item.id == backup_id) {
+            return Err(BackupError::NotFound.into());
+        }
+        let hook = self.restore_hook.get().and_then(Weak::upgrade);
+        let pause = match &hook {
+            Some(hook) => Some(hook.before_restore(server_id).await),
+            None => None,
+        };
+
+        // 等自动任务停下期间服务器可能又被启动了：恢复里面会再查一次，那时在运行就不恢复
+        let restored = sealantern_feature::backup::restore_backup(
             backup_id.to_owned(),
             server_id.to_owned(),
             directory,
@@ -158,7 +196,12 @@ impl BackupService for CoreBackupService {
         )
         .await
         .map_err(BackupError::from)
-        .map_err(Into::into)
+        .map_err(Into::into);
+        if let Some(hook) = &hook {
+            hook.after_restore(server_id).await;
+        }
+        drop(pause);
+        restored
     }
 
     async fn settings(&self, server_id: &str) -> Result<BackupSettings, BackupServiceError> {

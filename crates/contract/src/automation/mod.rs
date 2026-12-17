@@ -577,6 +577,10 @@ pub struct RunTrigger {
     /// 补跑：原定的触发时间（错过的那个时间点）。其他触发为空。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scheduled_at: Option<DateTime<Utc>>,
+    /// 定时触发（准点的和补跑的）对应的计划时间。用来认出这个时间点已经开始执行过：
+    /// 软件处理到一半退出后重新算错过时，不再执行一遍、也不再记成错过。界面不显示。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub planned_at: Option<DateTime<Utc>>,
 }
 
 /// 步骤的结果。

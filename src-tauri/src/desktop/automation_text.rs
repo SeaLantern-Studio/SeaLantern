@@ -157,6 +157,7 @@ mod tests {
                     event: None,
                     variables: BTreeMap::from([("player".into(), "Steve".into())]),
                     scheduled_at: None,
+                    planned_at: None,
                 },
             },
             system: true,

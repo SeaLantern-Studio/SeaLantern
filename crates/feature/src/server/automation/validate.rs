@@ -216,11 +216,9 @@ pub fn check_draft(draft: &AutomationTaskDraft, now: DateTime<Utc>) -> Vec<Draft
     // 这里还不知道任务 id，按最长的 id 算，估出来不会比真正写出来的小
     // （名字两头的空格、没生效的选项保存时才去掉，只会让真正写出来的更小）
     let longest_id = "x".repeat(task_file::ID_MAX_LEN);
-    let size = task_file::write(
-        &AutomationTaskEntry::from_draft(longest_id, draft.clone()),
-        now.into(),
-    )
-    .len();
+    let size =
+        task_file::write(&AutomationTaskEntry::from_draft(longest_id, draft.clone()), now.into())
+            .len();
     if size as u64 > FILE_MAX_BYTES {
         issues.push(task_issue(
             IssueField::Actions,

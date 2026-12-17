@@ -7,8 +7,8 @@
 use chrono::{DateTime, TimeZone, Utc};
 use rusqlite::Row;
 use sealantern_contract::automation::{
-    AutomationRun, LastRun, PageCursor, RunStatus, RunStep, SkipReason, SkippedTrigger, StepStatus,
-    TimeSegment,
+    AutomationRun, LastRun, PageCursor, RunStatus, RunStep, RunTrigger, SkipReason, SkippedTrigger,
+    StepStatus, TimeSegment,
 };
 use sealantern_infra::persistence::{Migration, PersistenceError, SqlValue, SqliteDatabase};
 use serde::Serialize;
@@ -626,6 +626,61 @@ pub async fn set_checked_until(
         .map(|_| ())
 }
 
+/// 某个任务从 `since`（含）起已经开始执行过的定时计划时间（[`RunTrigger::planned_at`]）。
+/// 上次处理一段到期时间到一半退出了：这些不再执行、也不再记成错过（开始了没执行完的
+/// 恢复时记成中断，不自动重来）。
+pub async fn planned_since(
+    database: &SqliteDatabase,
+    task_id: &str,
+    since: DateTime<Utc>,
+) -> Result<std::collections::HashSet<DateTime<Utc>>, PersistenceError> {
+    // 执行一定在计划时间之后开始，按开始时间就能把范围缩小
+    let triggers: Vec<RunTrigger> = database
+        .query(
+            "SELECT trigger FROM automation_runs \
+             WHERE task_id = ?1 AND started_at >= ?2 AND status != ?3",
+            [text(task_id), millis(since), enum_text(RunStatus::Missed)],
+            |row| parse_json(row, 0),
+        )
+        .await?;
+    Ok(triggers
+        .into_iter()
+        .filter_map(|trigger| trigger.planned_at)
+        .collect())
+}
+
+/// 一段到期时间处理完了：这段里错过的记录（有的话）和检查到的时间点一起写，要么都写下、
+/// 要么都没写。只写这个任务自己的进度，别的任务处理到一半的不会被顺带写进去。
+pub async fn finish_due(
+    database: &SqliteDatabase,
+    task_id: &str,
+    missed: Option<&AutomationRun>,
+    until: DateTime<Utc>,
+) -> Result<(), PersistenceError> {
+    let missed = missed.map(run_values);
+    let task_id = task_id.to_owned();
+    let until = until.timestamp_millis();
+    database
+        .write("record automation due times", move |transaction| {
+            if let Some(values) = missed {
+                transaction.execute(
+                    &format!(
+                        "INSERT INTO automation_runs ({RUN_COLUMNS}) \
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)"
+                    ),
+                    rusqlite::params_from_iter(values),
+                )?;
+            }
+            transaction.execute(
+                "INSERT INTO automation_task_state (task_id, checked_until) VALUES (?1, ?2) \
+                 ON CONFLICT (task_id) DO UPDATE SET checked_until = excluded.checked_until",
+                rusqlite::params![task_id, until],
+            )?;
+            Ok(())
+        })
+        .await
+}
+
 /// 看过“未执行”列表后清零。
 pub async fn clear_skipped_unseen(
     database: &SqliteDatabase,
@@ -755,6 +810,7 @@ mod tests {
                 event: None,
                 variables: BTreeMap::new(),
                 scheduled_at: None,
+                planned_at: None,
             },
             queued_at: None,
             started_at: from_millis(started),
@@ -782,6 +838,7 @@ mod tests {
                 event: None,
                 variables: BTreeMap::new(),
                 scheduled_at: None,
+                planned_at: None,
             },
         }
     }
@@ -800,7 +857,10 @@ mod tests {
         }
         let page = task_runs(&database, "t1", None, 2).await.unwrap();
         assert_eq!(page.iter().map(|run| run.id.as_str()).collect::<Vec<_>>(), ["r4", "r3"]);
-        let cursor = PageCursor { at: page[1].started_at, id: page[1].id.clone() };
+        let cursor = PageCursor {
+            at: page[1].started_at,
+            id: page[1].id.clone(),
+        };
         let next = task_runs(&database, "t1", Some(&cursor), 2).await.unwrap();
         assert_eq!(next[0].id, "r2");
 
@@ -845,7 +905,9 @@ mod tests {
         let mut seen = Vec::new();
         let mut cursor: Option<PageCursor> = None;
         loop {
-            let page = task_runs(&database, "t1", cursor.as_ref(), 2).await.unwrap();
+            let page = task_runs(&database, "t1", cursor.as_ref(), 2)
+                .await
+                .unwrap();
             let Some(last) = page.last() else { break };
             cursor = Some(PageCursor { at: last.started_at, id: last.id.clone() });
             seen.extend(page.iter().map(|run| run.id.clone()));
@@ -855,7 +917,9 @@ mod tests {
         let mut seen = Vec::new();
         let mut cursor: Option<PageCursor> = None;
         loop {
-            let page = task_skips(&database, "t1", cursor.as_ref(), 3).await.unwrap();
+            let page = task_skips(&database, "t1", cursor.as_ref(), 3)
+                .await
+                .unwrap();
             let Some(last) = page.last() else { break };
             cursor = Some(PageCursor { at: last.at, id: last.id.clone() });
             seen.extend(page.iter().map(|skip| skip.id.clone()));

@@ -93,6 +93,18 @@ impl AppServices {
         let server = Arc::new(CoreServerService::new(instance.clone(), settings.clone()));
         let backup =
             Arc::new(CoreBackupService::new(instance.clone(), server.clone(), settings.clone()));
+        let automation = CoreAutomationService::new(
+            instance.clone(),
+            ServerHost {
+                server: server.clone(),
+                settings: settings.clone(),
+                backup: backup.clone(),
+            },
+            capabilities,
+        );
+        // 恢复备份前停下这台服务器的自动任务，恢复后重新读
+        let hook: Arc<dyn crate::service::RestoreHook> = automation.clone();
+        backup.set_restore_hook(Arc::downgrade(&hook));
         Self {
             inner: Arc::new(AppServicesInner {
                 background_started: AtomicBool::new(false),
@@ -100,15 +112,7 @@ impl AppServices {
                 backup: backup.clone(),
                 download: Arc::new(CoreDownloadService::new()),
                 console: Arc::new(CoreConsoleService::new(instance.clone())),
-                automation: CoreAutomationService::new(
-                    instance.clone(),
-                    ServerHost {
-                        server: server.clone(),
-                        settings: settings.clone(),
-                        backup,
-                    },
-                    capabilities,
-                ),
+                automation,
                 system: Arc::new(CoreSystemService::new(
                     instance.clone(),
                     server.clone(),

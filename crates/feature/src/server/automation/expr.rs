@@ -379,7 +379,12 @@ impl<'a> Parser<'a> {
         if source.is_empty() {
             return Err("empty expression".into());
         }
-        let mut parser = Self { source, position: 0, depth: 0, operators: 0 };
+        let mut parser = Self {
+            source,
+            position: 0,
+            depth: 0,
+            operators: 0,
+        };
         let expr = parser.sum()?;
         parser.skip_spaces();
         if parser.position < source.len() {

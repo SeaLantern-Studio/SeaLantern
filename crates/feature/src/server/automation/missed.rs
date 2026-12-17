@@ -58,6 +58,25 @@ impl MissedTimes {
     pub fn into_segments(self) -> Vec<TimeSegment> {
         self.segments
     }
+
+    /// 每一个时间点，从早到晚。
+    pub fn iter(&self) -> impl Iterator<Item = DateTime<Utc>> + '_ {
+        self.segments.iter().flat_map(|segment| {
+            (0..segment.count).map(move |index| {
+                segment.start
+                    + chrono::Duration::seconds(i64::from(segment.step_seconds) * i64::from(index))
+            })
+        })
+    }
+
+    /// 去掉 `skip` 里的时间点（已经执行过的）。
+    pub fn without(&self, skip: &std::collections::HashSet<DateTime<Utc>>) -> Self {
+        let mut kept = Self::default();
+        for at in self.iter().filter(|at| !skip.contains(at)) {
+            kept.push(at);
+        }
+        kept
+    }
 }
 
 #[cfg(test)]

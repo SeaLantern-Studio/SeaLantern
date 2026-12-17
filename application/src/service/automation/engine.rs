@@ -62,6 +62,7 @@ pub(super) fn event_trigger(event: AutomationEventKind, variables: EventVariable
         event: Some(event),
         variables,
         scheduled_at: None,
+        planned_at: None,
     }
 }
 
@@ -87,6 +88,15 @@ pub(super) fn schedule_trigger() -> RunTrigger {
         event: None,
         variables: BTreeMap::new(),
         scheduled_at: None,
+        planned_at: None,
+    }
+}
+
+/// 计划时间 `at` 准点的定时触发。
+pub(super) fn planned_trigger(at: DateTime<Utc>) -> RunTrigger {
+    RunTrigger {
+        planned_at: Some(at),
+        ..schedule_trigger()
     }
 }
 
@@ -95,6 +105,7 @@ pub(super) fn schedule_trigger() -> RunTrigger {
 pub(super) fn catch_up_trigger(at: DateTime<Utc>) -> RunTrigger {
     RunTrigger {
         scheduled_at: Some(at),
+        planned_at: Some(at),
         ..schedule_trigger()
     }
 }
@@ -105,6 +116,7 @@ pub(super) fn manual_trigger() -> RunTrigger {
         event: None,
         variables: BTreeMap::new(),
         scheduled_at: None,
+        planned_at: None,
     }
 }
 
@@ -326,7 +338,12 @@ impl<H: AutomationHost> CoreAutomationService<H> {
             let settings = slot.entry.settings.clone();
             let used = slot.quota_used(started_in_database);
             let full = settings.max_runs.is_some_and(|max| used >= max);
-            let decision = if (!manual && (!slot.entry.enabled || full))
+            // 正在恢复备份：不开始新的执行（见 `restore`）。补跑的会记成错过
+            let restoring = self.is_restoring(server_id);
+            let decision = if restoring && manual {
+                Decision::Reject(AutomationServiceError::ServerRestoring)
+            } else if restoring
+                || (!manual && (!slot.entry.enabled || full))
                 || slot.entry.actions.is_empty()
             {
                 Decision::Ignore
@@ -417,8 +434,12 @@ impl<H: AutomationHost> CoreAutomationService<H> {
                         done: Some(done),
                     });
                     self.spawn_run(key.clone(), run, cancel, count);
-                    // 没有要计数的、执行没派出去时，发送端已经丢了，这里直接过去
-                    let _ = counted.await;
+                    // 没有要计数的（手动执行）发送端已经丢了，这里直接过去。自动的没开始就
+                    // 结束了（执行没派出去、任务刚被移走、服务器正在恢复备份）：当成没接受，
+                    // 补跑的记成错过
+                    if counted.await.is_err() && !manual {
+                        return Ok(Accepted::Ignored);
+                    }
                 }
                 Accepted::Started
             }
@@ -625,12 +646,28 @@ impl<H: AutomationHost> CoreAutomationService<H> {
         count: Option<StartCount>,
     ) {
         let (task_id, server_id) = (key.task_id.as_str(), key.server_id.as_str());
+        // 恢复备份时等这次执行结束（取消后收尾、记录写完）才替换文件，见 `restore`。
+        // 恢复已经在等或者已经开始：这次不开始（一步都没做、次数也没加），也不等，
+        // 不然触发的一方（可能拿着门在处理到期时间）和恢复互相等
+        let Ok(_gate) = self.restore_gate(server_id).try_read_owned() else {
+            if let Some(slot) = self.runtime.lock().await.tasks.get_mut(&key)
+                && slot
+                    .active
+                    .as_ref()
+                    .is_some_and(|active| active.run.id == run.id)
+            {
+                slot.active = None;
+                slot.started = None;
+            }
+            tracing::info!(target: TARGET, task_id, "run dropped because the server is restoring a backup");
+            self.changed(server_id, task_id);
+            return;
+        };
+        let mut done = None;
         if let Some(count) = count {
             self.count_started(&count.dir, task_id, &count.counter, count.epoch)
                 .await;
-            if let Some(done) = count.done {
-                let _ = done.send(());
-            }
+            done = count.done;
         }
         // 开始时取一份动作和设置：执行中改了任务，这一次照旧按开始时的跑完，下一次才用新的
         let Some((dir, actions, settings)) = ({
@@ -669,6 +706,11 @@ impl<H: AutomationHost> CoreAutomationService<H> {
             last_step: false,
         };
         context.save(&mut run).await;
+        // 次数加上了、记录也写下了才让触发的一方返回：之后它记下处理进度，软件这时退出的话，
+        // 重新算错过时认得出这个计划时间已经开始执行过
+        if let Some(done) = done.take() {
+            let _ = done.send(());
+        }
         let mut flow = context.run_list(&mut run, &actions, 1).await;
         // 接受了取消、而正在执行的那一步刚好做完就到了结尾：照样算取消，不因为后面没有步骤了
         // 就记成成功（最后一步处在不能中途停的阶段时，取消请求会被拒绝，到不了这里）
@@ -722,8 +764,14 @@ impl<H: AutomationHost> CoreAutomationService<H> {
         let counter = self.run_counter(&key);
         let next = {
             let mut runtime = self.runtime.lock().await;
+            let restoring = self.is_restoring(server_id);
             runtime.tasks.get_mut(&key).and_then(|slot| {
                 slot.active = None;
+                // 正在恢复备份：排队的不再开始
+                if restoring {
+                    slot.queue.clear();
+                    return None;
+                }
                 let mut next = slot.queue.pop_front()?;
                 let Some(progress) = initial_progress(&slot.entry.actions, &next.id) else {
                     slot.queue.clear();
@@ -795,7 +843,7 @@ pub(super) struct StartCount {
     pub(super) counter: Arc<RunCounter>,
     /// 开始时的清零代号（见 [`RunCounter`]）。
     pub(super) epoch: u64,
-    /// 加完了告诉触发的一方（它在等着再返回）。
+    /// 加完了、这次的记录也写下了，告诉触发的一方（它在等着再返回）。
     pub(super) done: Option<oneshot::Sender<()>>,
 }
 
@@ -1355,7 +1403,9 @@ impl<H: AutomationHost> Execution<'_, H> {
                     );
                 }
                 if *wait_ready {
-                    self.wait_ready(logs, *timeout_seconds).await
+                    // 只认这次启动出来的进程（重启时旧进程关闭前输出的、晚到的都不算）
+                    let run = host.current_run(server);
+                    self.wait_ready(logs, run, *timeout_seconds).await
                 } else {
                     StepResult::Done(None)
                 }
@@ -1399,7 +1449,9 @@ impl<H: AutomationHost> Execution<'_, H> {
                     );
                 }
                 if *wait_ready {
-                    self.wait_ready(logs, *timeout_seconds).await
+                    // 只认这次启动出来的进程（重启时旧进程关闭前输出的、晚到的都不算）
+                    let run = host.current_run(server);
+                    self.wait_ready(logs, run, *timeout_seconds).await
                 } else {
                     StepResult::Done(None)
                 }
@@ -1591,8 +1643,11 @@ impl<H: AutomationHost> Execution<'_, H> {
                 event = subscriptions.logs.recv(), if open && !state_event => match event {
                     Ok(event) if event.instance_id == self.server_id && event.line.source == "server" => {
                         if ready_event {
-                            // 和「等待启动完成」、启动完成事件同一个判断
-                            events::ready_line(&event.line.line, format.as_deref(), bungee)
+                            // 和「等待启动完成」、启动完成事件同一个判断；只认现在这个进程的
+                            // （重启时旧进程晚到的输出不算，监听期间又重启了的认新的）
+                            (self.service.host.current_run(self.server_id) == Some(event.run))
+                                .then(|| events::ready_line(&event.line.line, format.as_deref(), bungee))
+                                .flatten()
                         } else {
                             compiled.match_line(&ParsedLine::new(&event.line.line, format.as_deref()))
                         }
@@ -1646,10 +1701,13 @@ impl<H: AutomationHost> Execution<'_, H> {
         }
     }
 
-    /// 等控制台出现启动完成（`Done (…)!`），进程退出或超时都算失败。
+    /// 等第 `run` 次启动的进程在控制台输出启动完成（`Done (…)!`），进程退出或超时都算失败。
+    /// `run` 为空（进程已经没了）时只会等到进程检查发现它退出。日志是启动前就订阅的，
+    /// 启动得再快也不会漏这次的；之前的进程的输出不算。
     async fn wait_ready(
         &mut self,
         mut logs: broadcast::Receiver<LogEvent>,
+        run: Option<u64>,
         timeout_seconds: u32,
     ) -> StepResult {
         let started = Instant::now();
@@ -1676,6 +1734,7 @@ impl<H: AutomationHost> Execution<'_, H> {
                 event = logs.recv(), if open => match event {
                     Ok(event) if event.instance_id == self.server_id
                         && event.line.source == "server"
+                        && Some(event.run) == run
                         && events::ready_line(&event.line.line, format.as_deref(), bungee).is_some() => {
                         return StepResult::Done(Some(
                             RunMessage::new("ready_in").with("seconds", started.elapsed().as_secs()),

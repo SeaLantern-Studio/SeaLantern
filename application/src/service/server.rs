@@ -63,7 +63,12 @@ struct ManagedProcess {
     daemon: Daemon,
     terminal: Terminal,
     recorder: Option<LogRecorder>,
+    /// 这次启动的编号（见 [`ServerLifecycleEvent::run`]）。
+    run: u64,
 }
+
+/// 下一次启动的编号：整个软件里每启动一次服务器进程加一，从 1 开始。
+static NEXT_RUN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 /// 服务器进程状态变化。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -81,6 +86,10 @@ pub enum ServerLifecycleKind {
 pub struct ServerLifecycleEvent {
     pub instance_id: String,
     pub kind: ServerLifecycleKind,
+    /// 是哪一次启动的进程（每启动一次服务器进程编号加一，日志里的 [`LogEvent::run`] 也是它）：
+    /// 进程状态和日志走两条广播，先后不一定，重启时旧进程最后的输出也可能晚到，
+    /// 要靠它分清一行日志是不是这次启动的。
+    pub run: u64,
 }
 
 /// 是不是让这个核心停止的控制台命令（见 [`CoreKind::stop_commands`]）：按核心认，
@@ -202,8 +211,17 @@ impl CoreServerService {
         self.lifecycle.subscribe()
     }
 
+    /// 这台服务器现在的进程是第几次启动的（[`ServerLifecycleEvent::run`]）；没有进程时为空。
+    /// 进程一拉起就有，早于它的第一行输出。
+    pub fn current_run(&self, id: &str) -> Option<u64> {
+        self.processes_lock()
+            .ok()?
+            .get(id)
+            .map(|managed| managed.run)
+    }
+
     /// 进程从进程表移除后调用一次：有人要求过停止记为停止，否则记为异常退出。停止中的标记随之清掉。
-    fn note_exit(&self, id: &str, status: Option<ExitStatus>) {
+    fn note_exit(&self, id: &str, run: u64, status: Option<ExitStatus>) {
         let requested = self
             .stopping
             .lock()
@@ -224,7 +242,7 @@ impl CoreServerService {
         );
         let _ = self
             .lifecycle
-            .send(ServerLifecycleEvent { instance_id: id.to_owned(), kind });
+            .send(ServerLifecycleEvent { instance_id: id.to_owned(), kind, run });
     }
 
     /// 停止后台退出检查（服务容器关闭时调用）。没启动过时什么也不做。
@@ -358,7 +376,7 @@ impl CoreServerService {
             return Ok(None);
         };
         drop(processes);
-        self.note_exit(id, None);
+        self.note_exit(id, managed.run, None);
         Ok(managed.recorder.take())
     }
 
@@ -381,7 +399,7 @@ impl CoreServerService {
         };
         let mut managed = processes.remove(id).expect("process entry checked above");
         drop(processes);
-        self.note_exit(id, status);
+        self.note_exit(id, managed.run, status);
         Ok(managed.recorder.take())
     }
 
@@ -716,8 +734,9 @@ impl CoreServerService {
         let terminal = Terminal::from_daemon_with_input(&mut daemon, true);
 
         self.mark_starting(&id_str);
+        let run = NEXT_RUN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.processes_lock()?
-            .insert(id_str.clone(), ManagedProcess { daemon, terminal, recorder: None });
+            .insert(id_str.clone(), ManagedProcess { daemon, terminal, recorder: None, run });
 
         // 启动元数据持久化失败时回滚进程，保证返回失败即没有运行中的新进程。
         if let Err(error) = self.instance_service.update_last_started(id).await {
@@ -764,6 +783,7 @@ impl CoreServerService {
             .unwrap_or_default();
         let recorder = LogRecorder::start(
             id_str.clone(),
+            run,
             &instance.directory,
             stdout,
             stderr,
@@ -780,6 +800,7 @@ impl CoreServerService {
         let _ = self.lifecycle.send(ServerLifecycleEvent {
             instance_id: id_str,
             kind: ServerLifecycleKind::Started,
+            run,
         });
 
         Ok(())
@@ -921,7 +942,7 @@ impl CoreServerService {
                 return Err(ServerError::OperationFailed { source: Box::new(error) }.into());
             }
             drop(processes);
-            self.note_exit(&id_str, None);
+            self.note_exit(&id_str, managed.run, None);
             let recorder = managed.recorder.take();
             spawn_recorder_shutdown(recorder);
         }
@@ -1248,7 +1269,7 @@ mod tests {
         let service = CoreServerService::new(instances, settings);
         let mut events = service.subscribe_lifecycle();
 
-        service.note_exit("a", None);
+        service.note_exit("a", 1, None);
         assert_eq!(
             events.try_recv().expect("event").kind,
             ServerLifecycleKind::Crashed { exit_code: None }
@@ -1256,11 +1277,11 @@ mod tests {
 
         // `stop` 命令、停止按钮、游戏内 /stop 都会先记下“要求停止”
         service.mark_stop_command("a");
-        service.note_exit("a", None);
+        service.note_exit("a", 1, None);
         assert_eq!(events.try_recv().expect("event").kind, ServerLifecycleKind::Stopped);
 
         // 记下的要求只对下一次退出有效
-        service.note_exit("a", None);
+        service.note_exit("a", 1, None);
         assert!(matches!(
             events.try_recv().expect("event").kind,
             ServerLifecycleKind::Crashed { .. }

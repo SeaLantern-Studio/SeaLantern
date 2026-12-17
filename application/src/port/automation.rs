@@ -59,7 +59,14 @@ pub trait AutomationService: Send + Sync {
     ) -> Result<AutomationTask, AutomationServiceError>;
 
     /// 删除任务，记录保留。正在执行（包括还有排队）时拒绝。
-    async fn delete(&self, server_id: &str, task_id: &str) -> Result<(), AutomationServiceError>;
+    /// `revision` 是确认删除时看到的任务版本号：之后文件被软件外面改过（内存里已经读到，或者
+    /// 磁盘上还没读到）时拒绝删除（`FileChanged`）。为空时只查磁盘上有没有没读到的修改。
+    async fn delete(
+        &self,
+        server_id: &str,
+        task_id: &str,
+        revision: Option<&str>,
+    ) -> Result<(), AutomationServiceError>;
 
     /// 启用或停用。停用时正在执行的那次执行完，排队的移出；重新启用时执行次数重新计。
     async fn set_enabled(

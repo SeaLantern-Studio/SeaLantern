@@ -34,7 +34,7 @@ mod update_install;
 pub use automation::{
     AutomationHost, CoreAutomationService, HostError, PLANNED_PER_TASK, ServerHost,
 };
-pub use backup::CoreBackupService;
+pub use backup::{CoreBackupService, RestoreHook};
 pub use catalog::CoreServerCatalogService;
 pub use command_capture::{CaptureError, capture_command_output};
 pub use console::CoreConsoleService;

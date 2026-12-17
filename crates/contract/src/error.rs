@@ -57,6 +57,8 @@ pub enum AutomationServiceError {
     FileInvalid,
     /// 写出来的任务文件会超过大小上限（重新读时会当成文件有误）：没有写，原来的文件不变。
     TaskTooLarge,
+    /// 这台服务器正在恢复备份：恢复期间不开始新的执行。
+    ServerRestoring,
 }
 
 impl std::fmt::Display for AutomationServiceError {
@@ -73,6 +75,7 @@ impl std::fmt::Display for AutomationServiceError {
             Self::NotCancellable => "the last step cannot be stopped midway",
             Self::FileInvalid => "the automation task file has errors",
             Self::TaskTooLarge => "the automation task file would exceed the size limit",
+            Self::ServerRestoring => "the server is restoring a backup",
         };
         formatter.write_str(message)
     }

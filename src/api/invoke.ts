@@ -115,7 +115,7 @@ const axumRouteMap: Record<string, AxumRoute> = {
   },
   delete_automation_task: {
     method: "DELETE",
-    path: (a) => automationTaskPath(a),
+    path: (a) => `${automationTaskPath(a)}?${query(a, ["revision"])}`,
   },
   set_automation_task_enabled: {
     method: "PUT",

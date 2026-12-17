@@ -230,6 +230,7 @@ const SERVICE_ERRORS: [code: string, display: string][] = [
   ["not_cancellable", "the last step cannot be stopped midway"],
   ["file_invalid", "the automation task file has errors"],
   ["task_too_large", "the automation task file would exceed the size limit"],
+  ["server_restoring", "the server is restoring a backup"],
 ];
 
 /** 正则写错的说明（规则测试区、前缀测试区用），和保存时的检查是同一套文字。 */

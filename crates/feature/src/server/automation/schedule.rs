@@ -164,32 +164,114 @@ impl Schedule {
             Self::Cron { schedules, fixed_time, .. } => schedules
                 .iter()
                 .filter_map(|schedule| {
-                    let naive = schedule
-                        .after(&Utc.from_utc_datetime(&start_naive(zone, after)))
-                        .map(|at| at.naive_utc());
-                    earliest_after(zone, after, naive, *fixed_time)
+                    let next_local = |local: NaiveDateTime| {
+                        schedule
+                            .after(&Utc.from_utc_datetime(&local))
+                            .next()
+                            .map(|at| at.naive_utc())
+                    };
+                    if *fixed_time {
+                        let naive = schedule
+                            .after(&Utc.from_utc_datetime(&start_naive(zone, after)))
+                            .map(|at| at.naive_utc());
+                        earliest_after(zone, after, naive)
+                    } else {
+                        follow_clock(zone, after, next_local)
+                    }
                 })
                 .min(),
             Self::Every { minutes } => {
                 let step = Duration::minutes(i64::from(*minutes));
-                let start = start_naive(zone, after);
-                let mut slot = start.date().and_time(NaiveTime::MIN);
-                let naive = std::iter::from_fn(move || {
+                follow_clock(zone, after, |local| {
                     // 每天从 0:00 起数，跨天时回到 0:00
-                    let current = slot;
-                    let next = slot + step;
-                    slot = if next.date() == current.date() {
+                    let midnight = local.date().and_time(NaiveTime::MIN);
+                    let passed = (local - midnight).num_milliseconds() / step.num_milliseconds();
+                    let next = midnight + step * (passed as i32 + 1);
+                    Some(if next.date() == local.date() {
                         next
                     } else {
-                        next.date().and_time(NaiveTime::MIN)
-                    };
-                    Some(current)
+                        (local.date() + Duration::days(1)).and_time(NaiveTime::MIN)
+                    })
                 })
-                .filter(move |slot| *slot > start);
-                earliest_after(zone, after, naive, false)
             }
         }
     }
+}
+
+/// 跟着时钟走的任务（不是固定时刻的）：晚于 `after` 的第一个实际时刻，本地时间符合规则的
+/// 都算，回拨时重复的那段照常执行，往前拨跳过的那段就没有。
+///
+/// 不逐个换算本地时间（每秒执行的任务在调钟附近要换算几万个），而是一段一段算：同一段里
+/// 时差不变，本地时间和实际时刻一一对应，用 `next_local`（晚于给定本地时间的下一个）直接
+/// 找到；算出来的时刻在调钟之后的，就从调钟那一刻按新的时差接着找。
+fn follow_clock<Tz: TimeZone>(
+    zone: &Tz,
+    after: DateTime<Utc>,
+    next_local: impl Fn(NaiveDateTime) -> Option<NaiveDateTime>,
+) -> Option<DateTime<Utc>> {
+    let offset_at = |at: DateTime<Utc>| {
+        Duration::seconds(i64::from(
+            zone.offset_from_utc_datetime(&at.naive_utc())
+                .fix()
+                .local_minus_utc(),
+        ))
+    };
+    let mut from = after;
+    // 从调钟那一刻接着找时，那一刻本身也算
+    let mut inclusive = false;
+    // 每一轮跨过一次调钟；有限次数防止时区数据异常时一直找
+    for _ in 0..16 {
+        let offset = offset_at(from);
+        let local = from.naive_utc() + offset;
+        let probe = if inclusive {
+            local - Duration::milliseconds(1)
+        } else {
+            local
+        };
+        let candidate = Utc.from_utc_datetime(&(next_local(probe)? - offset));
+        match offset_change(&offset_at, from, candidate, offset) {
+            None => return Some(candidate),
+            Some(change) => {
+                from = change;
+                inclusive = true;
+            }
+        }
+    }
+    None
+}
+
+/// `from` 之后、`to`（含）之前时差第一次和 `offset` 不同的时刻；没变过为空。
+/// 两次调钟至少隔几周：按周往后看，看到变了再二分到秒（调钟都在整秒）。
+fn offset_change(
+    offset_at: &impl Fn(DateTime<Utc>) -> Duration,
+    from: DateTime<Utc>,
+    to: DateTime<Utc>,
+    offset: Duration,
+) -> Option<DateTime<Utc>> {
+    let mut low = from;
+    while low < to {
+        let high = (low + Duration::days(7)).min(to);
+        if offset_at(high) != offset {
+            let (mut same, mut changed) = (low, high);
+            while changed - same > Duration::seconds(1) {
+                let middle = same + (changed - same) / 2;
+                if offset_at(middle) == offset {
+                    same = middle;
+                } else {
+                    changed = middle;
+                }
+            }
+            // 调钟在 (same, changed] 里的整秒上
+            let whole = same.with_nanosecond(0)? + Duration::seconds(1);
+            return Some(if whole <= changed && offset_at(whole) != offset {
+                whole
+            } else {
+                changed
+            });
+        }
+        low = high;
+    }
+    None
 }
 
 /// 夏令时最多把钟拨动的时长（留足余量）：本地时间里往回这么多开始找。
@@ -207,18 +289,17 @@ fn start_naive<Tz: TimeZone>(zone: &Tz, after: DateTime<Utc>) -> NaiveDateTime {
     }
 }
 
-/// 本地时间的候选（按顺序）换成实际时刻，取晚于 `after` 的最早一个。
+/// 固定时刻的任务：本地时间的候选（按顺序）换成实际时刻，取晚于 `after` 的最早一个。
 /// 一个本地时间可能对应两个时刻（回拨）或没有（往前拨），按模块说明的规则处理。
+/// 固定时刻一天只有几个，逐个换算不费事。
 fn earliest_after<Tz: TimeZone>(
     zone: &Tz,
     after: DateTime<Utc>,
     candidates: impl Iterator<Item = NaiveDateTime>,
-    fixed_time: bool,
 ) -> Option<DateTime<Utc>> {
     let mut best: Option<(DateTime<Utc>, NaiveDateTime)> = None;
     // 找到一个以后，附近没有调钟就不用再往后看：本地时间越晚，实际时刻也越晚，第一个就是
-    // 最早的。只有附近调钟时才要多看几个（回拨时后面的本地时间可能对应更早的时刻）。
-    // 不这样的话，每秒执行的任务每算一次要换算几万个本地时间
+    // 最早的。只有附近调钟时才要多看几个（回拨时后面的本地时间可能对应更早的时刻）
     let mut settled = false;
     // 只看有限个候选：表达式永远不会触发时（2 月 31 日）cron 库自己会停
     for naive in candidates.take(100_000) {
@@ -232,13 +313,13 @@ fn earliest_after<Tz: TimeZone>(
         }
         let instants: Vec<DateTime<Utc>> = match zone.from_local_datetime(&naive) {
             LocalResult::Single(at) => vec![at.with_timezone(&Utc)],
-            // 固定时刻只在第一次执行，第二次不算（避免重复）
-            LocalResult::Ambiguous(first, _) if fixed_time => vec![first.with_timezone(&Utc)],
+            // 只在第一次执行，第二次不算（避免重复）。两个时刻的先后要比实际时间：
+            // 不同的时区实现排的顺序不一样（Linux 的本机时区把较晚的排在前面）
             LocalResult::Ambiguous(first, second) => {
-                vec![first.with_timezone(&Utc), second.with_timezone(&Utc)]
+                vec![first.with_timezone(&Utc).min(second.with_timezone(&Utc))]
             }
-            LocalResult::None if fixed_time => gap_end(zone, naive).into_iter().collect(),
-            LocalResult::None => Vec::new(),
+            // 往前拨跳过了：调钟后立刻补一次
+            LocalResult::None => gap_end(zone, naive).into_iter().collect(),
         };
         for at in instants.into_iter().filter(|at| *at > after) {
             if best.is_none_or(|(current, _)| at < current) {
@@ -262,8 +343,15 @@ fn gap_end<Tz: TimeZone>(zone: &Tz, naive: NaiveDateTime) -> Option<DateTime<Utc
     for _ in 0..(4 * 60) {
         probe += Duration::minutes(1);
         let probe_start = probe.with_second(0)?;
-        if let Some(at) = zone.from_local_datetime(&probe_start).earliest() {
-            return Some(at.with_timezone(&Utc));
+        let instants = match zone.from_local_datetime(&probe_start) {
+            LocalResult::Single(at) => vec![at.with_timezone(&Utc)],
+            LocalResult::Ambiguous(first, second) => {
+                vec![first.with_timezone(&Utc), second.with_timezone(&Utc)]
+            }
+            LocalResult::None => Vec::new(),
+        };
+        if let Some(at) = instants.into_iter().min() {
+            return Some(at);
         }
     }
     None
@@ -465,6 +553,157 @@ mod tests {
             every.next_after_in(&zone, berlin("2026-03-29 01:45:00")),
             Some(berlin("2026-03-29 03:00:00"))
         );
+    }
+
+    /// 和柏林一样调钟，但回拨时重复的本地时间把较晚的时刻排在前面（Linux 上 `chrono::Local`
+    /// 就是这样，`chrono_tz` 相反）。
+    #[derive(Debug, Clone, Copy)]
+    struct LinuxLikeBerlin;
+
+    impl TimeZone for LinuxLikeBerlin {
+        type Offset = FixedOffset;
+
+        fn from_offset(_: &FixedOffset) -> Self {
+            LinuxLikeBerlin
+        }
+
+        fn offset_from_local_date(&self, local: &chrono::NaiveDate) -> LocalResult<FixedOffset> {
+            self.offset_from_local_datetime(&local.and_time(NaiveTime::MIN))
+        }
+
+        fn offset_from_local_datetime(&self, local: &NaiveDateTime) -> LocalResult<FixedOffset> {
+            match chrono_tz::Europe::Berlin.offset_from_local_datetime(local) {
+                LocalResult::Single(offset) => LocalResult::Single(offset.fix()),
+                LocalResult::Ambiguous(earlier, later) => {
+                    LocalResult::Ambiguous(later.fix(), earlier.fix())
+                }
+                LocalResult::None => LocalResult::None,
+            }
+        }
+
+        fn offset_from_utc_date(&self, utc: &chrono::NaiveDate) -> FixedOffset {
+            self.offset_from_utc_datetime(&utc.and_time(NaiveTime::MIN))
+        }
+
+        fn offset_from_utc_datetime(&self, utc: &NaiveDateTime) -> FixedOffset {
+            chrono_tz::Europe::Berlin
+                .offset_from_utc_datetime(utc)
+                .fix()
+        }
+    }
+
+    #[test]
+    fn falling_back_runs_fixed_times_at_the_earlier_moment_whatever_the_zone_order() {
+        let first = berlin("2026-10-25 02:30:00");
+        let daily = Schedule::parse("0 30 2 * * *").unwrap();
+        let from = berlin("2026-10-25 01:00:00");
+        assert_eq!(daily.next_after_in(&LinuxLikeBerlin, from), Some(first));
+        assert_eq!(daily.next_after_in(&chrono_tz::Europe::Berlin, from), Some(first));
+        // 第一次执行过以后，重复的第二个 2:30 不再执行
+        assert_eq!(
+            daily.next_after_in(&LinuxLikeBerlin, first),
+            Some(berlin("2026-10-26 02:30:00"))
+        );
+    }
+
+    /// 逐秒检查：窗口里本地时间符合规则的实际时刻（不是固定时刻的任务都跟着时钟走）。
+    fn brute_force<Tz: TimeZone>(
+        zone: &Tz,
+        schedule: &Schedule,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+    ) -> Vec<DateTime<Utc>> {
+        let matches = |local: NaiveDateTime| match schedule {
+            Schedule::Cron { schedules, .. } => schedules
+                .iter()
+                .any(|cron| cron.includes(Utc.from_utc_datetime(&local))),
+            Schedule::Every { minutes } => {
+                let since_midnight = (local - local.date().and_time(NaiveTime::MIN)).num_seconds();
+                since_midnight % (i64::from(*minutes) * 60) == 0
+            }
+        };
+        let mut out = Vec::new();
+        let mut at = from + Duration::seconds(1);
+        while at < to {
+            if matches(at.with_timezone(zone).naive_local()) {
+                out.push(at);
+            }
+            at += Duration::seconds(1);
+        }
+        out
+    }
+
+    fn walk<Tz: TimeZone>(
+        zone: &Tz,
+        schedule: &Schedule,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+    ) -> Vec<DateTime<Utc>> {
+        let mut out = Vec::new();
+        let mut after = from;
+        while let Some(next) = schedule.next_after_in(zone, after).filter(|at| *at < to) {
+            out.push(next);
+            after = next;
+        }
+        out
+    }
+
+    #[test]
+    fn frequent_tasks_around_clock_changes_match_a_second_by_second_check() {
+        for change in ["2026-03-29T01:00:00Z", "2026-10-25T01:00:00Z"] {
+            let change = DateTime::parse_from_rfc3339(change)
+                .unwrap()
+                .with_timezone(&Utc);
+            let (from, to) = (change - Duration::hours(3), change + Duration::hours(3));
+            for expression in [
+                "* * * * * *",
+                "*/7 * * * * *",
+                "0 */10 * * * *",
+                "0 * 2 * * *",
+                "30 0-59/20 1-3 * * *",
+                "@every 25m",
+            ] {
+                let schedule = Schedule::parse(expression).unwrap();
+                // 春跳那天没有 2 点，`0 * 2 * * *` 一次都没有，也要对得上
+                let expected = brute_force(&chrono_tz::Europe::Berlin, &schedule, from, to);
+                assert_eq!(
+                    walk(&chrono_tz::Europe::Berlin, &schedule, from, to),
+                    expected,
+                    "{expression} at {change}"
+                );
+                assert_eq!(
+                    walk(&LinuxLikeBerlin, &schedule, from, to),
+                    expected,
+                    "{expression} at {change} (linux order)"
+                );
+            }
+        }
+    }
+
+    /// 调钟那天每秒执行的任务，一整天逐个往后算（日程就是这样算的）：以前每算一次要换算
+    /// 几万个本地时间，这一天要算一个多小时。
+    #[test]
+    fn a_whole_clock_change_day_of_an_every_second_task_is_quick() {
+        let schedule = Schedule::parse("* * * * * *").unwrap();
+        let day = |text: &str| {
+            DateTime::parse_from_rfc3339(text)
+                .unwrap()
+                .with_timezone(&Utc)
+        };
+        // 柏林时间 10-25 整天是 25 小时，03-29 整天是 23 小时
+        for (from, to, seconds) in [
+            ("2026-10-24T22:00:00Z", "2026-10-25T23:00:00Z", 25 * 3600),
+            ("2026-03-28T23:00:00Z", "2026-03-29T22:00:00Z", 23 * 3600),
+        ] {
+            let started = std::time::Instant::now();
+            let times = walk(&LinuxLikeBerlin, &schedule, day(from), day(to));
+            assert_eq!(times.len(), seconds - 1);
+            assert!(
+                started.elapsed() < std::time::Duration::from_secs(30),
+                "{:?}",
+                started.elapsed()
+            );
+        }
     }
 
     #[test]

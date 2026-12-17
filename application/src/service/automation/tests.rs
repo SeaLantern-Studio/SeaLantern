@@ -51,6 +51,9 @@ fn key(task_id: &str) -> TaskKey {
 /// 假的服务器：记下收到的命令，启动时可以自动输出启动完成。
 struct FakeHost {
     running: std::sync::Mutex<HashMap<String, bool>>,
+    /// 每台服务器最近一次启动的编号（停了也留着，停止事件要带上）；每启动一次加一。
+    runs: std::sync::Mutex<HashMap<String, u64>>,
+    next_run: std::sync::atomic::AtomicU64,
     commands: std::sync::Mutex<Vec<String>>,
     /// 每条命令发给了哪台服务器（和 `commands` 一一对应）。
     command_servers: std::sync::Mutex<Vec<String>>,
@@ -74,6 +77,7 @@ struct FakeHost {
 
 fn log_event(line: &str) -> LogEvent {
     LogEvent {
+        run: 0,
         instance_id: SERVER.into(),
         line: ConsoleLogLine {
             sequence: 1,
@@ -88,6 +92,8 @@ impl FakeHost {
     fn new(print_ready: bool) -> Self {
         Self {
             running: std::sync::Mutex::new(HashMap::new()),
+            runs: std::sync::Mutex::new(HashMap::new()),
+            next_run: std::sync::atomic::AtomicU64::new(1),
             commands: std::sync::Mutex::new(Vec::new()),
             command_servers: std::sync::Mutex::new(Vec::new()),
             calls: std::sync::Mutex::new(Vec::new()),
@@ -103,8 +109,30 @@ impl FakeHost {
         }
     }
 
+    /// 像服务器进程拉起或退出：拉起时是新的一次启动。
     fn set_running(&self, running: bool) {
-        self.running.lock().unwrap().insert(SERVER.into(), running);
+        let was = self
+            .running
+            .lock()
+            .unwrap()
+            .insert(SERVER.into(), running)
+            .unwrap_or(false);
+        if running && !was {
+            self.new_run(SERVER);
+        }
+    }
+
+    fn new_run(&self, server_id: &str) -> u64 {
+        let run = self
+            .next_run
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.runs.lock().unwrap().insert(server_id.into(), run);
+        run
+    }
+
+    /// 最近一次启动的编号（停了也是它）。
+    fn last_run(&self) -> u64 {
+        self.runs.lock().unwrap().get(SERVER).copied().unwrap_or(0)
     }
 
     fn commands(&self) -> Vec<String> {
@@ -126,14 +154,24 @@ impl FakeHost {
             .insert(command.into(), line.into());
     }
 
+    /// 现在这个进程（最近一次启动的）输出一行。
     fn print(&self, line: &str) {
-        let _ = self.logs.send(log_event(line));
+        self.print_from(self.last_run(), line);
+    }
+
+    /// 第 `run` 次启动的进程输出一行（旧进程晚到的输出用它）。
+    fn print_from(&self, run: u64, line: &str) {
+        let mut event = log_event(line);
+        event.run = run;
+        let _ = self.logs.send(event);
     }
 
     fn change(&self, kind: ServerLifecycleKind) {
-        let _ = self
-            .lifecycle
-            .send(ServerLifecycleEvent { instance_id: SERVER.into(), kind });
+        let _ = self.lifecycle.send(ServerLifecycleEvent {
+            instance_id: SERVER.into(),
+            kind,
+            run: self.last_run(),
+        });
     }
 }
 
@@ -152,12 +190,14 @@ impl AutomationHost for FakeHost {
     async fn start(&self, server_id: &str) -> Result<(), HostError> {
         self.calls.lock().unwrap().push("start");
         self.running.lock().unwrap().insert(server_id.into(), true);
+        let run = self.new_run(server_id);
         if self.print_ready {
             let logs = self.logs.clone();
             let server_id = server_id.to_owned();
             tokio::spawn(async move {
                 tokio::time::sleep(Duration::from_millis(50)).await;
                 let _ = logs.send(LogEvent {
+                    run,
                     instance_id: server_id,
                     line: ConsoleLogLine {
                         sequence: 1,
@@ -184,6 +224,19 @@ impl AutomationHost for FakeHost {
 
     async fn restart(&self, server_id: &str) -> Result<(), HostError> {
         self.start(server_id).await
+    }
+
+    fn current_run(&self, server_id: &str) -> Option<u64> {
+        let running = self
+            .running
+            .lock()
+            .unwrap()
+            .get(server_id)
+            .copied()
+            .unwrap_or(false);
+        running
+            .then(|| self.runs.lock().unwrap().get(server_id).copied())
+            .flatten()
     }
 
     async fn send_command(&self, server_id: &str, command: &str) -> Result<(), HostError> {
@@ -291,6 +344,30 @@ impl Fixture {
         Self { service, dir, _root: TempRoot(root) }
     }
 
+    /// 在 `root` 下建（`create`）或重新打开测试服务器，像软件退出后重新启动那样；
+    /// 不在结束时删目录（调用的一方删）。
+    async fn at(root: &Path, create: bool) -> Self {
+        let manager = SettingsManager::load(root.join("settings.json"))
+            .await
+            .unwrap();
+        let settings = Arc::new(CoreSettingsService::with_manager(manager));
+        let instance = Arc::new(CoreInstanceService::new(settings));
+        let dir = root.join("instances").join(SERVER);
+        if create {
+            std::fs::create_dir_all(&dir).unwrap();
+            InstanceService::create(instance.as_ref(), spec(dir.clone()))
+                .await
+                .unwrap();
+        }
+        let service =
+            CoreAutomationService::new(instance, FakeHost::new(false), HostCapabilities::DESKTOP);
+        Self {
+            service,
+            dir,
+            _root: TempRoot(root.join("kept-by-caller")),
+        }
+    }
+
     fn host(&self) -> &FakeHost {
         &self.service.host
     }
@@ -304,7 +381,12 @@ impl Fixture {
 
     /// 像软件关掉那样：内存里不再有这个任务（下次读文件时当成新读到的）。
     async fn forget(&self, task_id: &str) {
-        self.service.runtime.lock().await.tasks.remove(&key(task_id));
+        self.service
+            .runtime
+            .lock()
+            .await
+            .tasks
+            .remove(&key(task_id));
     }
 
     /// 在软件外面改任务文件（还没重新读）。
@@ -583,7 +665,11 @@ async fn tasks_are_written_to_task_files() {
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].id, task.id);
 
-    fixture.service.delete(SERVER, &task.id).await.unwrap();
+    fixture
+        .service
+        .delete(SERVER, &task.id, None)
+        .await
+        .unwrap();
     assert!(fixture.service.list(SERVER).await.unwrap().is_empty());
     assert!(task_entries(&fixture.dir).await.is_empty());
 }
@@ -758,7 +844,11 @@ async fn manual_runs_queue_behind_the_active_one_and_can_be_removed() {
 
     // 正在执行时不能删除
     assert_eq!(
-        fixture.service.delete(SERVER, &task.id).await.unwrap_err(),
+        fixture
+            .service
+            .delete(SERVER, &task.id, None)
+            .await
+            .unwrap_err(),
         AutomationServiceError::TaskRunning
     );
 
@@ -1046,7 +1136,9 @@ async fn re_enabling_the_file_while_the_app_is_closed_recounts() {
 
     // 软件关着时在外面改回启用，再打开软件
     fixture.forget(&task.id).await;
-    fixture.edit_file(&task.id, |entry| entry.enabled = true).await;
+    fixture
+        .edit_file(&task.id, |entry| entry.enabled = true)
+        .await;
     fixture.reload().await;
     assert_eq!(fixture.run_count(&task.id).await, 0, "停用改成启用要重新计数");
     assert_eq!(
@@ -1170,7 +1262,11 @@ async fn a_late_count_does_not_bring_back_a_deleted_task() {
 
     let counter = fixture.service.run_counter(&key(&task.id));
     let started_at = counter.epoch();
-    fixture.service.delete(SERVER, &task.id).await.unwrap();
+    fixture
+        .service
+        .delete(SERVER, &task.id, None)
+        .await
+        .unwrap();
     assert!(
         !fixture
             .service
@@ -1248,7 +1344,16 @@ async fn a_task_file_put_back_keeps_its_count_unless_it_was_re_enabled() {
     let enabled = disabled.replace("enabled: false\n", "");
     assert_ne!(enabled, disabled);
     move_away_and_back(&fixture, &task.id, &path, enabled).await;
-    assert!(fixture.service.get(SERVER, &task.id).await.unwrap().unwrap().draft.enabled);
+    assert!(
+        fixture
+            .service
+            .get(SERVER, &task.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .draft
+            .enabled
+    );
     assert_eq!(fixture.run_count(&task.id).await, 0);
 }
 
@@ -1381,7 +1486,11 @@ async fn deleted_tasks_keep_their_records() {
     fixture.settle(&task.id).await;
     let run_id = fixture.only_run(&task.id).await.id;
 
-    fixture.service.delete(SERVER, &task.id).await.unwrap();
+    fixture
+        .service
+        .delete(SERVER, &task.id, None)
+        .await
+        .unwrap();
     let run = fixture
         .service
         .get_run(SERVER, &run_id)
@@ -1450,13 +1559,129 @@ async fn deleting_a_task_changed_outside_keeps_the_file() {
     std::fs::write(&path, format!("{text}\n# 外面加的一行\n")).unwrap();
 
     assert_eq!(
-        fixture.service.delete(SERVER, &task.id).await,
+        fixture.service.delete(SERVER, &task.id, None).await,
         Err(AutomationServiceError::FileChanged)
     );
     assert!(path.exists(), "外面改过的文件不能删");
     // 已经按文件现在的内容重新读过：再删就删了
-    fixture.service.delete(SERVER, &task.id).await.unwrap();
+    fixture
+        .service
+        .delete(SERVER, &task.id, None)
+        .await
+        .unwrap();
     assert!(!path.exists());
+}
+
+/// 删除绑定确认时看到的版本：之后文件在外面改过，不管软件已经读到（列表可能已经刷新）还是
+/// 还没读到，都不删；同一个确认框再点一次也不删。按现在的版本重新确认才删。
+#[tokio::test]
+async fn deleting_checks_the_version_seen_when_confirming() {
+    let fixture = Fixture::new(false).await;
+    let task = fixture
+        .service
+        .create(draft(vec![command("a1", "say hi", WhenUnmet::Skip)]))
+        .await
+        .unwrap();
+    let seen = task.revision.clone();
+
+    // 外面改名，软件已经重新读到：第一次、第二次都不删
+    fixture
+        .edit_file(&task.id, |entry| entry.name = "外面改的".into())
+        .await;
+    fixture.reload().await;
+    for _ in 0..2 {
+        assert_eq!(
+            fixture.service.delete(SERVER, &task.id, Some(&seen)).await,
+            Err(AutomationServiceError::FileChanged)
+        );
+        // 改名后文件名也跟着变了：按任务看还在
+        assert!(
+            task_entries(&fixture.dir)
+                .await
+                .iter()
+                .any(|entry| entry.id == task.id)
+        );
+    }
+    let path = fixture
+        .service
+        .runtime
+        .lock()
+        .await
+        .tasks
+        .get(&key(&task.id))
+        .unwrap()
+        .file
+        .path
+        .clone();
+
+    // 外面同 ID 改了内容、软件还没读到：带着刚看到的版本也不删
+    let now = fixture
+        .service
+        .get(SERVER, &task.id)
+        .await
+        .unwrap()
+        .unwrap()
+        .revision;
+    fixture
+        .edit_file(&task.id, |entry| entry.settings.max_runs = Some(7))
+        .await;
+    assert_eq!(
+        fixture.service.delete(SERVER, &task.id, Some(&now)).await,
+        Err(AutomationServiceError::FileChanged)
+    );
+    assert!(path.exists());
+
+    // 按现在的版本重新确认：删了
+    let now = fixture
+        .service
+        .get(SERVER, &task.id)
+        .await
+        .unwrap()
+        .unwrap()
+        .revision;
+    fixture
+        .service
+        .delete(SERVER, &task.id, Some(&now))
+        .await
+        .unwrap();
+    assert!(!path.exists());
+
+    // 外面换成了别的任务（另一个 ID）、软件已经读到：原来那个不在了，新的留着
+    let other = fixture
+        .service
+        .create(draft(vec![command("a1", "say hi", WhenUnmet::Skip)]))
+        .await
+        .unwrap();
+    let other_path = fixture
+        .service
+        .runtime
+        .lock()
+        .await
+        .tasks
+        .get(&key(&other.id))
+        .unwrap()
+        .file
+        .path
+        .clone();
+    let text = std::fs::read_to_string(&other_path).unwrap();
+    std::fs::write(&other_path, text.replace(&other.id, "replaced-outside")).unwrap();
+    fixture.reload().await;
+    assert_eq!(
+        fixture
+            .service
+            .delete(SERVER, &other.id, Some(&other.revision))
+            .await,
+        Err(AutomationServiceError::TaskNotFound)
+    );
+    assert!(other_path.exists());
+    assert!(
+        fixture
+            .service
+            .get(SERVER, "replaced-outside")
+            .await
+            .unwrap()
+            .is_some()
+    );
 }
 
 /// 删除前重读：确定文件已经没了才照常删；读不出来（没权限）时不知道文件现在是什么，不删。
@@ -1487,7 +1712,7 @@ async fn deleting_checks_why_the_file_cannot_be_read() {
 
     let gone = create(&fixture).await;
     std::fs::remove_file(path_of(&fixture, &gone).await).unwrap();
-    fixture.service.delete(SERVER, &gone).await.unwrap();
+    fixture.service.delete(SERVER, &gone, None).await.unwrap();
     assert_eq!(fixture.service.get(SERVER, &gone).await.unwrap(), None);
 
     #[cfg(unix)]
@@ -1496,7 +1721,7 @@ async fn deleting_checks_why_the_file_cannot_be_read() {
         let locked = create(&fixture).await;
         let path = path_of(&fixture, &locked).await;
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
-        let result = fixture.service.delete(SERVER, &locked).await;
+        let result = fixture.service.delete(SERVER, &locked, None).await;
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
         assert_eq!(result, Err(AutomationServiceError::StorageFailed));
         assert!(path.exists(), "读不出来的文件不删");
@@ -1550,14 +1775,31 @@ async fn rewriting_a_file_beyond_the_size_limit_keeps_the_original() {
     let before = std::fs::read(path(&fixture)).unwrap();
     assert_eq!(before.len() as u64, limit - 5);
     fixture.reload().await;
-    assert!(fixture.service.get(SERVER, &task.id).await.unwrap().is_some(), "没超过上限照常能用");
+    assert!(
+        fixture
+            .service
+            .get(SERVER, &task.id)
+            .await
+            .unwrap()
+            .is_some(),
+        "没超过上限照常能用"
+    );
 
     assert_eq!(
         fixture.service.set_enabled(SERVER, &task.id, false).await,
         Err(AutomationServiceError::TaskTooLarge)
     );
     assert_eq!(std::fs::read(path(&fixture)).unwrap(), before);
-    assert!(fixture.service.get(SERVER, &task.id).await.unwrap().unwrap().draft.enabled);
+    assert!(
+        fixture
+            .service
+            .get(SERVER, &task.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .draft
+            .enabled
+    );
 
     // 用完次数自动停用也写不进去：内存里和文件一样还是启用，重新读文件不当成改回了启用，
     // 次数不清零，之后的自动触发照样忽略
@@ -2071,6 +2313,156 @@ async fn server_ready_fires_once_per_start_even_with_a_changed_prefix() {
     assert_eq!(fixture.host().commands(), vec!["say ready 4.0"]);
 }
 
+/// 启动得快：这次的启动完成先于「已启动」处理到（两条广播，先后不一定）。启动完成照样算
+/// 这次的：「已启动」晚到不清掉它，之后的监听马上满足，同一次启动再出现 Done 也不再触发。
+#[tokio::test]
+async fn a_ready_line_before_the_started_event_still_counts_for_this_start() {
+    for gap in [0, 30] {
+        let fixture = Fixture::new(false).await;
+        fixture
+            .service
+            .create(on_event(
+                matcher(AutomationEventKind::ServerReady),
+                vec![say("r", "ready {seconds}")],
+            ))
+            .await
+            .unwrap();
+        let _stop = fixture.dispatch().await;
+        fixture.host().set_running(true);
+        fixture
+            .host()
+            .print("[12:00:00 INFO]: Done (1.5s)! For help, type \"help\"");
+        tokio::time::sleep(Duration::from_millis(gap)).await;
+        fixture.host().change(ServerLifecycleKind::Started);
+        for _ in 0..200 {
+            if !fixture.host().commands().is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(fixture.service.ready_state(SERVER).as_deref(), Some("1.5"));
+
+        let ready = AutomationAction::Listen {
+            id: "l".into(),
+            matcher: matcher(AutomationEventKind::ServerReady),
+            timeout_seconds: 1,
+            on_match: vec![],
+            on_timeout: vec![],
+        };
+        let task = fixture.service.create(draft(vec![ready])).await.unwrap();
+        fixture.service.run_now(SERVER, &task.id).await.unwrap();
+        fixture.settle(&task.id).await;
+        let run = fixture.only_run(&task.id).await;
+        assert_eq!(run.steps[0].message.as_ref().unwrap().code, "listen_already");
+
+        fixture
+            .host()
+            .print("[12:00:09 INFO]: Done (1.5s)! For help, type \"help\"");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(fixture.host().commands(), vec!["say ready 1.5"], "gap {gap}");
+    }
+}
+
+/// 重启时旧进程的输出晚到（停止事件之后、新进程的启动事件前后）：不算新进程启动完成，
+/// 新进程自己的启动完成照常触发一次。
+#[tokio::test]
+async fn output_of_the_previous_process_is_not_this_start() {
+    let fixture = Fixture::new(false).await;
+    fixture
+        .service
+        .create(on_event(
+            matcher(AutomationEventKind::ServerReady),
+            vec![say("r", "ready {seconds}")],
+        ))
+        .await
+        .unwrap();
+    let _stop = fixture.dispatch().await;
+    fixture.host().set_running(true);
+    fixture.host().change(ServerLifecycleKind::Started);
+    fixture
+        .host()
+        .print("[12:00:00 INFO]: Done (1.5s)! For help, type \"help\"");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let old = fixture.host().last_run();
+
+    // 旧进程停了，它的 Done 晚到
+    fixture.host().set_running(false);
+    fixture.host().change(ServerLifecycleKind::Stopped);
+    fixture
+        .host()
+        .print_from(old, "[12:05:00 INFO]: Done (9.9s)! For help, type \"help\"");
+    // 新进程起来了，旧进程又晚到一行
+    fixture.host().set_running(true);
+    fixture.host().change(ServerLifecycleKind::Started);
+    fixture
+        .host()
+        .print_from(old, "[12:05:01 INFO]: Done (9.9s)! For help, type \"help\"");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(fixture.service.ready_state(SERVER), None);
+    assert_eq!(fixture.host().commands(), vec!["say ready 1.5"]);
+
+    fixture
+        .host()
+        .print("[12:06:00 INFO]: Done (3.0s)! For help, type \"help\"");
+    for _ in 0..200 {
+        if fixture.host().commands().len() > 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(fixture.host().commands(), vec!["say ready 1.5", "say ready 3.0"]);
+    assert_eq!(fixture.service.ready_state(SERVER).as_deref(), Some("3.0"));
+}
+
+/// 「重启并等待启动完成」：旧进程关闭前输出的 Done 不算，等到新进程自己的才往下执行。
+#[tokio::test]
+async fn restart_and_wait_ignores_the_previous_process() {
+    let fixture = Fixture::new(false).await;
+    fixture.host().set_running(true);
+    let old = fixture.host().last_run();
+    let task = fixture
+        .service
+        .create(draft(vec![
+            AutomationAction::Restart {
+                id: "r".into(),
+                wait_ready: true,
+                timeout_seconds: 10,
+            },
+            say("a", "after"),
+        ]))
+        .await
+        .unwrap();
+    let service = fixture.service.clone();
+    let checked = tokio::spawn(async move {
+        // 已经订阅了日志（写出了「正在重启」的说明行），旧进程还在关
+        while service.host.notes().is_empty() {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        service
+            .host
+            .print_from(old, "[12:00:00 INFO]: Done (9.9s)! For help, type \"help\"");
+        while !service.host.calls().contains(&"start") {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        // 新进程还没说启动完成：后面的命令不能已经发了
+        let before = service.host.commands();
+        service
+            .host
+            .print("[12:00:05 INFO]: Done (0.3s)! For help, type \"help\"");
+        before
+    });
+    fixture.service.run_now(SERVER, &task.id).await.unwrap();
+    fixture.settle(&task.id).await;
+    assert!(checked.await.unwrap().is_empty());
+    let run = fixture.only_run(&task.id).await;
+    assert_eq!(run.status, RunStatus::Succeeded, "{run:?}");
+    assert_eq!(run.steps[0].message.as_ref().unwrap().code, "ready_in");
+    assert_eq!(fixture.host().commands(), vec!["say after"]);
+}
+
 #[tokio::test]
 async fn variables_cannot_add_extra_commands() {
     let fixture = Fixture::new(false).await;
@@ -2246,7 +2638,9 @@ async fn log_format_is_calibrated_with_list_after_startup() {
     let runs = fixture.runs(&task.id, 1).await;
     assert_eq!(runs[0].trigger.variables["player"], "Steve");
 
-    // 服务器重新启动后作废，回到核心类型的格式
+    // 服务器重新启动（新的进程）后作废，回到核心类型的格式
+    fixture.host().set_running(false);
+    fixture.host().set_running(true);
     fixture.host().change(ServerLifecycleKind::Started);
     for _ in 0..200 {
         if fixture.service.log_format(SERVER).await.unwrap().status == LogFormatStatus::Core {
@@ -2676,6 +3070,345 @@ async fn new_and_re_enabled_tasks_do_not_count_earlier_times_as_missed() {
         .unwrap()
         .runs;
     assert!(runs.is_empty());
+}
+
+/// 上次处理一段错过的时间到一半退出了：已经开始执行过的计划时间（记录里有，恢复时记成
+/// 中断）不再执行、也不再记成错过；还没开始的照常补跑（用户定：中断的不自动重来）。
+#[tokio::test]
+async fn times_already_started_before_an_exit_are_not_repeated_or_counted_missed() {
+    let fixture = Fixture::new(false).await;
+    let settings = AutomationSettings {
+        catch_up: true,
+        catch_up_limit: 2,
+        when_running: WhenRunning::Queue,
+        ..AutomationSettings::default()
+    };
+    let (task_id, base) = restart_after_gap(&fixture, settings).await;
+    let minute = |m: i64| base + chrono::Duration::minutes(m);
+    // 退出前第 9 分钟的补跑已经开始了，没执行完
+    let mut started = super::engine::new_run(
+        &task_id,
+        "每日公告",
+        super::engine::catch_up_trigger(minute(9)),
+        minute(10) + chrono::Duration::seconds(80),
+        false,
+    );
+    started.status = RunStatus::Interrupted;
+    let database = sealantern_feature::server::open_instance_database(&fixture.dir)
+        .await
+        .unwrap();
+    sealantern_feature::server::automation::store::save_run(&database, &started)
+        .await
+        .unwrap();
+
+    let now = minute(10) + chrono::Duration::seconds(90);
+    fixture.service.fire_due(now).await;
+    fixture.due_settled().await;
+    fixture.settle(&task_id).await;
+
+    let runs = fixture
+        .service
+        .task_runs(SERVER, &task_id, None, 50)
+        .await
+        .unwrap()
+        .runs;
+    let mut planned: Vec<_> = runs
+        .iter()
+        .filter_map(|run| run.trigger.planned_at)
+        .collect();
+    planned.sort();
+    // 第 9 分钟只有原来那一次，第 10 分钟补跑了，第 11 分钟准点
+    assert_eq!(planned, vec![minute(9), minute(10), minute(11)]);
+    let missed = runs
+        .iter()
+        .find(|run| run.status == RunStatus::Missed)
+        .unwrap();
+    assert_eq!(missed.started_at, minute(1));
+    assert_eq!(missed.finished_at, Some(minute(8)));
+    assert_eq!(
+        missed
+            .missed
+            .iter()
+            .map(|segment| segment.count)
+            .sum::<u32>(),
+        8
+    );
+    assert_eq!(fixture.host().commands().len(), 0, "服务器没开，命令都跳过");
+}
+
+/// 补跑处理到一半时软件退出（整个运行时直接停掉，停在不同的地方），重新启动后再到期一次：
+/// 每个计划时间都有着落（执行过、中断或记成错过），而且只有一次；实际发出的命令不比
+/// 执行记录多（同一个计划时间不会执行两遍）。
+#[test]
+fn exiting_in_the_middle_of_catch_up_neither_repeats_nor_loses_times() {
+    for iteration in 0..16u64 {
+        let root = std::env::temp_dir()
+            .join(format!("sealantern-automation-exit-{}-{iteration}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        // 断言失败时也删掉
+        let _cleanup = TempRoot(root.clone());
+        let first = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let (ids, base, now, service) = first.block_on(async {
+            let fixture = Fixture::at(&root, true).await;
+            fixture.host().set_running(true);
+            let mut ids = Vec::new();
+            for index in 0..3 {
+                let mut every_minute =
+                    draft(vec![command("a1", &format!("say t{index}"), WhenUnmet::Skip)]);
+                every_minute.name = format!("t{index}");
+                every_minute.trigger =
+                    AutomationTrigger::Schedule { cron_expression: "0 * * * * *".into() };
+                every_minute.settings = AutomationSettings {
+                    catch_up: true,
+                    catch_up_limit: 2,
+                    when_running: WhenRunning::Queue,
+                    ..AutomationSettings::default()
+                };
+                ids.push(fixture.service.create(every_minute).await.unwrap().id);
+            }
+            let now = chrono::Utc::now().timestamp();
+            let base = chrono::DateTime::from_timestamp(now - now.rem_euclid(60), 0).unwrap()
+                - chrono::Duration::minutes(20);
+            let database = sealantern_feature::server::open_instance_database(&fixture.dir)
+                .await
+                .unwrap();
+            for id in &ids {
+                sealantern_feature::server::automation::store::set_checked_until(
+                    &database,
+                    id,
+                    Some(base),
+                )
+                .await
+                .unwrap();
+            }
+            drop(database);
+            fixture.service.runtime.lock().await.tasks.clear();
+            fixture.service.reload_all().await.unwrap();
+            let now = base + chrono::Duration::minutes(10) + chrono::Duration::seconds(90);
+            let service = fixture.service.clone();
+            tokio::spawn(async move { service.fire_due(now).await });
+            // 在不同的地方「退出」
+            tokio::time::sleep(Duration::from_micros(iteration * 700)).await;
+            let service = fixture.service.clone();
+            std::mem::forget(fixture);
+            (ids, base, now, service)
+        });
+        first.shutdown_timeout(Duration::from_millis(0));
+        let commands_before = service.host.commands().len();
+        std::mem::forget(service);
+
+        let second = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        second.block_on(async {
+            let fixture = Fixture::at(&root, false).await;
+            fixture.host().set_running(true);
+            fixture.service.reload_all().await.unwrap();
+            fixture.service.recover().await;
+            let later = now + chrono::Duration::seconds(30);
+            fixture.service.fire_due(later).await;
+            fixture.due_settled().await;
+            for id in &ids {
+                fixture.settle(id).await;
+            }
+            let mut executed = 0;
+            for id in &ids {
+                let runs = fixture
+                    .service
+                    .task_runs(SERVER, id, None, 500)
+                    .await
+                    .unwrap()
+                    .runs;
+                let mut seen: HashMap<chrono::DateTime<chrono::Utc>, usize> = HashMap::new();
+                for run in &runs {
+                    if run.status == RunStatus::Missed {
+                        for segment in &run.missed {
+                            for index in 0..segment.count {
+                                let at = segment.start
+                                    + chrono::Duration::seconds(
+                                        i64::from(segment.step_seconds) * i64::from(index),
+                                    );
+                                *seen.entry(at).or_default() += 1;
+                            }
+                        }
+                    } else {
+                        let at = run
+                            .trigger
+                            .planned_at
+                            .expect("scheduled runs know their time");
+                        *seen.entry(at).or_default() += 1;
+                        executed += 1;
+                    }
+                }
+                // 空档里的 10 个、第一次到期时准点的第 11 分钟、重启后到期的第 12 分钟
+                for minute in 1..=12 {
+                    let at = base + chrono::Duration::minutes(minute);
+                    assert_eq!(
+                        seen.get(&at).copied(),
+                        Some(1),
+                        "iteration {iteration}, task {id}, minute {minute}: {runs:#?}"
+                    );
+                }
+                assert_eq!(seen.len(), 12, "iteration {iteration}: {seen:?}");
+            }
+            let commands = commands_before + fixture.host().commands().len();
+            assert!(commands <= executed, "iteration {iteration}: {commands} > {executed}");
+        });
+        second.shutdown_timeout(Duration::from_millis(100));
+    }
+}
+
+// ---------------------------------------------------------------- 恢复备份
+
+/// 恢复备份前停下这台服务器的自动任务：正在执行的取消（记录写完、不再发后面的命令）、排队的
+/// 移出，恢复期间不开始新的；别的服务器照常。用真的备份和恢复，恢复后的数据库里没有一直
+/// 「执行中」的记录；恢复完重新读，照常执行。
+#[tokio::test]
+async fn restoring_a_backup_stops_this_servers_tasks_first() {
+    use sealantern_contract::backup::{BackupFormat, CompressionLevel, CreateBackupRequest};
+    const OTHER: &str = "other";
+    let fixture = Fixture::new(false).await;
+    fixture.host().set_running(true);
+    let layout_root = fixture
+        .dir
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("layout");
+    std::fs::create_dir_all(&layout_root).unwrap();
+    let layout = sealantern_infra::platform::AppLayout::new(&layout_root, None);
+    std::fs::create_dir_all(fixture.dir.join("world")).unwrap();
+    std::fs::write(fixture.dir.join("world/level.dat"), b"old").unwrap();
+    let backup = sealantern_feature::backup::create_backup(
+        CreateBackupRequest {
+            server_id: SERVER.into(),
+            contents: vec![BackupContentType::World],
+            format: BackupFormat::Zip,
+            compression_level: CompressionLevel::Low,
+            name: None,
+        },
+        fixture.dir.clone(),
+        layout.clone(),
+        |_| true,
+    )
+    .await
+    .unwrap();
+
+    let other_dir = fixture.dir.parent().unwrap().join(OTHER);
+    std::fs::create_dir_all(&other_dir).unwrap();
+    InstanceService::create(fixture.service.instance.as_ref(), spec_for(OTHER, other_dir))
+        .await
+        .unwrap();
+    let mut on_other = draft(vec![command("o", "say other", WhenUnmet::Skip)]);
+    on_other.server_id = OTHER.into();
+    let on_other = fixture.service.create(on_other).await.unwrap();
+
+    let mut slow = draft(vec![say("a", "one"), wait("w", 30), say("b", "two")]);
+    slow.settings.when_running = WhenRunning::Queue;
+    let task = fixture.service.create(slow).await.unwrap();
+    assert_eq!(fixture.service.run_now(SERVER, &task.id).await.unwrap(), RunNowOutcome::Started);
+    fixture.first_step_started(&task.id).await;
+    assert_eq!(fixture.service.run_now(SERVER, &task.id).await.unwrap(), RunNowOutcome::Queued);
+
+    let asked = std::time::Instant::now();
+    let pause = fixture.service.pause_for_restore(SERVER).await;
+    // 不用等 30 秒的等待走完
+    assert!(asked.elapsed() < Duration::from_secs(5), "{:?}", asked.elapsed());
+    assert!(
+        fixture
+            .service
+            .active_runs(SERVER, &task.id)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        fixture.service.run_now(SERVER, &task.id).await,
+        Err(AutomationServiceError::ServerRestoring)
+    );
+    assert_eq!(
+        fixture
+            .service
+            .trigger(&key(&task.id), schedule_trigger(), TriggerMode::Auto)
+            .await
+            .unwrap(),
+        Accepted::Ignored
+    );
+    // 别的服务器照常
+    assert_eq!(
+        fixture.service.run_now(OTHER, &on_other.id).await.unwrap(),
+        RunNowOutcome::Started
+    );
+
+    let restored = sealantern_feature::backup::restore_backup(
+        backup.id,
+        SERVER.into(),
+        fixture.dir.clone(),
+        layout,
+        |_| true,
+    )
+    .await;
+    fixture.service.reload_after_restore(SERVER).await;
+    drop(pause);
+    restored.unwrap();
+    assert_eq!(std::fs::read(fixture.dir.join("world/level.dat")).unwrap(), b"old");
+
+    let run = fixture.only_run(&task.id).await;
+    assert_eq!(run.status, RunStatus::Cancelled, "{run:?}");
+    assert_eq!(fixture.host().commands(), vec!["say one"]);
+
+    // 恢复完照常执行
+    assert_eq!(fixture.service.run_now(SERVER, &task.id).await.unwrap(), RunNowOutcome::Started);
+    fixture.cancel_current(&task.id).await;
+    fixture.settle(&task.id).await;
+    let runs = fixture
+        .service
+        .task_runs(SERVER, &task.id, None, 10)
+        .await
+        .unwrap()
+        .runs;
+    assert_eq!(runs.len(), 2);
+    assert!(runs.iter().all(|run| run.status != RunStatus::Running));
+}
+
+/// 恢复失败也要放开，之后照常执行。
+#[tokio::test]
+async fn a_failed_restore_still_lets_tasks_run_again() {
+    let fixture = Fixture::new(false).await;
+    fixture.host().set_running(true);
+    let task = fixture
+        .service
+        .create(draft(vec![say("a", "one")]))
+        .await
+        .unwrap();
+    {
+        let _pause = fixture.service.pause_for_restore(SERVER).await;
+        assert_eq!(
+            fixture.service.run_now(SERVER, &task.id).await,
+            Err(AutomationServiceError::ServerRestoring)
+        );
+        // 恢复期间不能改这台服务器的任务（文件所在的目录马上要被换掉）
+        assert_eq!(
+            fixture
+                .service
+                .set_enabled(SERVER, &task.id, false)
+                .await
+                .map(|_| ()),
+            Err(AutomationServiceError::ServerRestoring)
+        );
+        // 恢复失败：照样重新读，再放开
+        fixture.service.reload_after_restore(SERVER).await;
+    }
+    assert_eq!(fixture.service.run_now(SERVER, &task.id).await.unwrap(), RunNowOutcome::Started);
+    fixture.settle(&task.id).await;
+    assert_eq!(fixture.host().commands(), vec!["say one"]);
 }
 
 // ---------------------------------------------------------------- 桌面通知动作
@@ -3324,6 +4057,7 @@ async fn copied_instances_keep_tasks_with_the_same_id_apart() {
     let _ = fixture.host().lifecycle.send(ServerLifecycleEvent {
         instance_id: COPY.into(),
         kind: ServerLifecycleKind::Started,
+        run: 99,
     });
     for _ in 0..500 {
         let page = fixture
@@ -3371,7 +4105,11 @@ async fn copied_instances_keep_tasks_with_the_same_id_apart() {
         .unwrap();
     assert!(own.draft.enabled);
 
-    fixture.service.delete(COPY, &scheduled.id).await.unwrap();
+    fixture
+        .service
+        .delete(COPY, &scheduled.id, None)
+        .await
+        .unwrap();
     assert!(
         fixture
             .service

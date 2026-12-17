@@ -82,7 +82,7 @@ pub async fn create_automation_task(
     Ok((StatusCode::CREATED, Json(state.automation().create(draft).await?)))
 }
 
-/// 保存时带上的版本号（打开编辑时任务的 `revision`）。
+/// 保存、删除时带上的版本号（打开编辑页、确认删除时任务的 `revision`）。
 #[derive(Debug, Deserialize)]
 pub struct RevisionQuery {
     #[serde(default)]
@@ -112,12 +112,16 @@ pub async fn automation_file_problems(
     Ok(Json(state.automation().file_problems(&server_id).await?))
 }
 
-/// `DELETE /api/instances/{server_id}/automation-tasks/{task_id}`
+/// `DELETE /api/instances/{server_id}/automation-tasks/{task_id}?revision=`
 pub async fn delete_automation_task(
     State(state): State<AppState>,
     Path((server_id, task_id)): Path<(String, String)>,
+    Query(query): Query<RevisionQuery>,
 ) -> Result<StatusCode> {
-    state.automation().delete(&server_id, &task_id).await?;
+    state
+        .automation()
+        .delete(&server_id, &task_id, query.revision.as_deref())
+        .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

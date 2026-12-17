@@ -38,6 +38,8 @@ pub trait AutomationHost: Send + Sync + 'static {
     /// 优雅停止，`force_after` 后强制结束；为空时一直等。
     async fn stop(&self, server_id: &str, force_after: Option<Duration>) -> Result<(), HostError>;
     async fn restart(&self, server_id: &str) -> Result<(), HostError>;
+    /// 服务器现在的进程是第几次启动的（[`ServerLifecycleEvent::run`]）；没有进程时为空。
+    fn current_run(&self, server_id: &str) -> Option<u64>;
     async fn send_command(&self, server_id: &str, command: &str) -> Result<(), HostError>;
     /// 订阅所有服务器的控制台输出（等待启动完成、监听事件用）。
     fn subscribe_logs(&self) -> broadcast::Receiver<LogEvent>;
@@ -88,6 +90,10 @@ impl AutomationHost for ServerHost {
 
     async fn restart(&self, server_id: &str) -> Result<(), HostError> {
         Ok(self.server.restart(&instance_id(server_id)?).await?)
+    }
+
+    fn current_run(&self, server_id: &str) -> Option<u64> {
+        self.server.current_run(server_id)
     }
 
     async fn send_command(&self, server_id: &str, command: &str) -> Result<(), HostError> {
