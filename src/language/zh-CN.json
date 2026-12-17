@@ -765,6 +765,7 @@
       "automation_desc": "所有服务器的自动任务共用的设置",
       "automation_skip_keep": "未执行记录保留条数",
       "automation_skip_keep_desc": "每个任务最多保留的未执行记录，超出后删除最旧的。默认 500",
+      "number_range": "要填 {min}～{max} 之间的整数",
       "appearance": "外观",
       "appearance_desc": "自定义软件背景和视觉效果",
       "group_theme": "主题",

@@ -701,6 +701,7 @@
     "automation_desc": "Gemeinsame Einstellungen für die Automatisierungen aller Server",
     "automation_skip_keep": "Aufbewahrte Einträge „Nicht ausgeführt“",
     "automation_skip_keep_desc": "Maximale Anzahl an Einträgen „Nicht ausgeführt“ pro Aufgabe; darüber hinaus werden die ältesten gelöscht. Standard 500",
+    "number_range": "Ganze Zahl von {min} bis {max} eingeben",
     "appearance": "Erscheinungsbild",
     "appearance_desc": "Hintergrund und visuelle Effekte anpassen",
     "group_theme": "Theme",

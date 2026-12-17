@@ -217,32 +217,66 @@ impl Default for AppSettings {
     }
 }
 
+/// 一个数字设置项的取值范围（两端都含）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NumberLimit {
+    pub min: u64,
+    pub max: u64,
+}
+
+impl NumberLimit {
+    fn contains(self, value: u64) -> bool {
+        (self.min..=self.max).contains(&value)
+    }
+}
+
+/// 设置页里直接输入数字的几项的取值范围。后端保存时按它检查，设置页按它在输入框下提示
+/// （范围只写这一份）。不是范围的规则（最小内存不能大于最大内存等）只在保存时检查。
+pub const NUMBER_LIMITS: &[(&str, NumberLimit)] = &[
+    ("default_max_memory", NumberLimit { min: 1, max: u32::MAX as u64 }),
+    ("default_min_memory", NumberLimit { min: 1, max: u32::MAX as u64 }),
+    ("default_port", NumberLimit { min: 1, max: u16::MAX as u64 }),
+    (
+        "automation_skip_keep",
+        NumberLimit {
+            min: 1,
+            max: AUTOMATION_SKIP_KEEP_MAX as u64,
+        },
+    ),
+];
+
+/// [`NUMBER_LIMITS`] 里某一项的范围。
+pub fn number_limit(field: &str) -> Option<NumberLimit> {
+    NUMBER_LIMITS
+        .iter()
+        .find(|(name, _)| *name == field)
+        .map(|(_, limit)| *limit)
+}
+
 /// 每个自动任务最多保留的未执行记录条数上限（下限是 1）。
 pub const AUTOMATION_SKIP_KEEP_MAX: u32 = 100_000;
 
 impl AppSettings {
     /// 校验写入配置文件前必须满足的业务不变量。
     pub fn validate(&self) -> Result<(), SettingsValidationError> {
-        if self.default_min_memory == 0 {
-            return Err(SettingsValidationError::new(
-                "default_min_memory",
-                "must be greater than zero",
-            ));
-        }
-        if self.default_max_memory == 0 {
-            return Err(SettingsValidationError::new(
-                "default_max_memory",
-                "must be greater than zero",
-            ));
+        // 设置页直接输入数字的几项：范围和设置页提示用的是同一份（NUMBER_LIMITS）
+        for (field, value) in [
+            ("default_max_memory", u64::from(self.default_max_memory)),
+            ("default_min_memory", u64::from(self.default_min_memory)),
+            ("default_port", u64::from(self.default_port)),
+            ("automation_skip_keep", u64::from(self.automation_skip_keep)),
+        ] {
+            if let Some(limit) = number_limit(field)
+                && !limit.contains(value)
+            {
+                return Err(SettingsValidationError::new(field, "out of range"));
+            }
         }
         if self.default_min_memory > self.default_max_memory {
             return Err(SettingsValidationError::new(
                 "default_min_memory",
                 "must not exceed default_max_memory",
             ));
-        }
-        if self.default_port == 0 {
-            return Err(SettingsValidationError::new("default_port", "must be greater than zero"));
         }
         if self
             .auto_lightweight_minutes
@@ -251,12 +285,6 @@ impl AppSettings {
             return Err(SettingsValidationError::new(
                 "auto_lightweight_minutes",
                 "must be between 1 and 1440 when set",
-            ));
-        }
-        if !(1..=AUTOMATION_SKIP_KEEP_MAX).contains(&self.automation_skip_keep) {
-            return Err(SettingsValidationError::new(
-                "automation_skip_keep",
-                "must be between 1 and 100000",
             ));
         }
         self.proxy.validate().map_err(|error| {
@@ -423,7 +451,7 @@ mod tests {
     use super::{
         AUTOMATION_SKIP_KEEP_MAX, AppSettings, DEFAULT_ACRYLIC_BLUR_LEVEL,
         DEFAULT_TUNNEL_JOIN_PORT, DEFAULT_TUNNEL_LINK_LIFETIME, InstanceRegistrySection,
-        SettingsGroup,
+        NUMBER_LIMITS, SettingsGroup,
     };
 
     #[test]
@@ -471,6 +499,39 @@ mod tests {
                 .field(),
             "tunnel_host_link_lifetime"
         );
+    }
+
+    #[test]
+    fn number_limits_are_what_validation_checks() {
+        // 设置页提示用的范围和保存时的检查是同一份：每一项的两端都通过，再往外一点都不通过
+        let with = |field: &str, value: u64| {
+            let mut settings = AppSettings::default();
+            match field {
+                "default_max_memory" => {
+                    settings.default_max_memory = value as u32;
+                    settings.default_min_memory = 1;
+                }
+                "default_min_memory" => {
+                    settings.default_min_memory = value as u32;
+                    settings.default_max_memory = u32::MAX;
+                }
+                "default_port" => settings.default_port = value as u16,
+                "automation_skip_keep" => settings.automation_skip_keep = value as u32,
+                other => panic!("{other}"),
+            }
+            settings
+        };
+        for (field, limit) in NUMBER_LIMITS {
+            assert!(with(field, limit.min).validate().is_ok(), "{field} min");
+            assert!(with(field, limit.max).validate().is_ok(), "{field} max");
+            let below = with(field, limit.min - 1).validate().unwrap_err();
+            assert_eq!(below.field(), *field, "{field}");
+        }
+        let too_many = AppSettings {
+            automation_skip_keep: AUTOMATION_SKIP_KEEP_MAX + 1,
+            ..AppSettings::default()
+        };
+        assert_eq!(too_many.validate().unwrap_err().field(), "automation_skip_keep");
     }
 
     #[test]

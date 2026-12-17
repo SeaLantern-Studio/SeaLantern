@@ -701,6 +701,7 @@
     "automation_desc": "Paramètres communs aux tâches automatisées de tous les serveurs",
     "automation_skip_keep": "Entrées non exécutées à conserver",
     "automation_skip_keep_desc": "Nombre maximal d'entrées non exécutées conservées par tâche ; au-delà, les plus anciennes sont supprimées. 500 par défaut",
+    "number_range": "Saisissez un nombre entier entre {min} et {max}",
     "appearance": "Apparence",
     "appearance_desc": "Personnaliser l'arrière-plan et les effets visuels",
     "group_theme": "Thème",

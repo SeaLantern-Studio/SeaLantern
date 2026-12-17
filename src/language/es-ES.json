@@ -701,6 +701,7 @@
     "automation_desc": "Ajustes compartidos por las tareas automáticas de todos los servidores",
     "automation_skip_keep": "Desencadenamientos sin ejecutar que se conservan",
     "automation_skip_keep_desc": "Máximo de desencadenamientos sin ejecutar que se conservan por tarea; al superarlo se eliminan los más antiguos. Por defecto 500",
+    "number_range": "Introduce un número entero entre {min} y {max}",
     "appearance": "Apariencia",
     "appearance_desc": "Personalizar fondo y efectos visuales",
     "group_theme": "Tema",

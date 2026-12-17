@@ -765,6 +765,7 @@
       "automation_desc": "Settings shared by automation tasks on all servers",
       "automation_skip_keep": "Skipped records to keep",
       "automation_skip_keep_desc": "Maximum number of skipped-trigger records kept per task; the oldest are deleted beyond this. Default 500",
+      "number_range": "Enter a whole number from {min} to {max}",
       "appearance": "Appearance",
       "appearance_desc": "Customize software background and visual effects",
       "group_theme": "Theme",

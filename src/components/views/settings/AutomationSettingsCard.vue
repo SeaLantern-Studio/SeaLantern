@@ -1,8 +1,10 @@
 <script setup lang="ts">
+import SettingsNumberInput from "@components/views/settings/SettingsNumberInput.vue";
 import { i18n } from "@language";
 
 defineProps<{
   skipKeep: string;
+  skipKeepError?: string;
 }>();
 
 const emit = defineEmits<{
@@ -21,18 +23,16 @@ const emit = defineEmits<{
             i18n.t("settings.automation_skip_keep_desc")
           }}</span>
         </div>
-        <div class="sl-input-sm">
-          <cmz-input
-            :model-value="skipKeep"
-            type="number"
-            @update:model-value="
-              (v: string) => {
-                emit('update:skipKeep', v);
-                emit('change');
-              }
-            "
-          />
-        </div>
+        <SettingsNumberInput
+          :model-value="skipKeep"
+          :error="skipKeepError"
+          @update:model-value="
+            (v: string) => {
+              emit('update:skipKeep', v);
+              emit('change');
+            }
+          "
+        />
       </div>
     </div>
   </cmz-card>

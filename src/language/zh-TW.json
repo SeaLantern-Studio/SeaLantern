@@ -702,6 +702,7 @@
     "automation_desc": "所有伺服器的自動任務共用的設定",
     "automation_skip_keep": "未執行紀錄保留筆數",
     "automation_skip_keep_desc": "每個任務最多保留的未執行紀錄，超出後刪除最舊的。預設 500",
+    "number_range": "要填 {min}～{max} 之間的整數",
     "appearance": "外觀",
     "appearance_desc": "自訂軟體背景和視覺效果",
     "group_theme": "主題",

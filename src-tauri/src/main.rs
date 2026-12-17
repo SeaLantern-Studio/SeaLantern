@@ -74,8 +74,8 @@ use adapter::tauri::commands::server_plugin::{
 };
 use adapter::tauri::commands::server_startup::{read_sl_config, write_sl_config};
 use adapter::tauri::commands::settings::{
-    export_settings, get_settings, get_system_fonts, import_settings, reset_settings,
-    settings_overview, update_settings, update_settings_partial,
+    export_settings, get_settings, get_settings_number_limits, get_system_fonts, import_settings,
+    reset_settings, settings_overview, update_settings, update_settings_partial,
 };
 use adapter::tauri::commands::system::{
     get_default_run_path, get_server_resource_usage, get_system_snapshot, get_temp_download_dir,
@@ -357,6 +357,7 @@ fn main() {
             download_query,
             export_settings,
             get_settings,
+            get_settings_number_limits,
             get_system_fonts,
             import_settings,
             reset_settings,
@@ -571,6 +572,7 @@ mod tests {
         "download_query",
         "export_settings",
         "get_settings",
+        "get_settings_number_limits",
         "get_system_fonts",
         "import_settings",
         "reset_settings",

@@ -136,9 +136,19 @@ export interface UpdateSettingsResult {
   changed_groups: SettingsGroup[];
 }
 
+/** 设置页直接输入数字的几项的取值范围（含两端），保存时后端按同一份检查。 */
+export interface NumberLimit {
+  min: number;
+  max: number;
+}
+
 export const settingsApi = {
   async get(): Promise<AppSettings> {
     return invoke("get_settings");
+  },
+  /** 键是设置项字段名（如 default_port）。网页端没有这个接口，拿不到时为空，只靠保存时的检查。 */
+  async numberLimits(): Promise<Record<string, NumberLimit>> {
+    return invoke("get_settings_number_limits", {}, { silent: true, defaultValue: {} });
   },
   async save(settings: AppSettings): Promise<void> {
     // 后端 update_settings 返回 UpdateResult，这里只关心副作用，丢弃结果
