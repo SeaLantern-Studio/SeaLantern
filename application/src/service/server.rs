@@ -28,6 +28,7 @@ use sealantern_core::process::{
     CommandBuildMode, CommandBuildRequest, Daemon, JavaEnvironment, Terminal, TerminalStream,
     WindowsConsoleEncoding, build_command,
 };
+use sealantern_core::provisioning::CoreKind;
 use sealantern_feature::java::detect_java_installations;
 use sealantern_feature::server::log::generic_body;
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard, broadcast};
@@ -82,12 +83,12 @@ pub struct ServerLifecycleEvent {
     pub kind: ServerLifecycleKind,
 }
 
-/// 是不是让服务器停止的控制台命令：游戏服是 `stop`，代理端 BungeeCord 是 `end`、
-/// Velocity 是 `shutdown`（游戏服没有这两个命令，一起认不会误判）。
-fn is_stop_command(command: &str) -> bool {
+/// 是不是让这个核心停止的控制台命令（见 [`CoreKind::stop_commands`]）：按核心认，
+/// 游戏服上输入 `end` 只会回一句「未知命令」，不能当成要停。
+fn is_stop_command(core: CoreKind, command: &str) -> bool {
     let command = command.trim();
     let command = command.strip_prefix('/').unwrap_or(command);
-    ["stop", "end", "shutdown"]
+    core.stop_commands()
         .iter()
         .any(|stop| command.eq_ignore_ascii_case(stop))
 }
@@ -639,8 +640,13 @@ impl ServerService for CoreServerService {
         // 先确认实例存在：进程表里没有条目只说明"当前没有运行中的进程"，
         // 并不代表实例本身不存在。缺了这步，未注册的 ID 会被误报成
         // `server_not_running`（HTTP 409），而不是 `instance_not_found`（404）。
-        self.find_instance(id).await?;
-        self.send_command_inner(id, command).await
+        let instance = self.find_instance(id).await?;
+        self.send_command_inner(id, command).await?;
+        // 控制台里发了停止命令：先记下「正在停止」，这次退出不算崩溃
+        if is_stop_command(CoreKind::from_filename(&instance.core_type), command) {
+            self.mark_stop_command(id.as_str());
+        }
+        Ok(())
     }
 }
 
@@ -971,9 +977,6 @@ impl CoreServerService {
             .write_line(command)
             .map_err(|e| ServerError::OperationFailed { source: Box::new(e) })?;
         drop(processes);
-        if is_stop_command(command) {
-            self.mark_stop_command(&id_str);
-        }
         Ok(())
     }
 }
@@ -1033,7 +1036,7 @@ mod tests {
     use sealantern_feature::config::SettingsManager;
 
     use super::{
-        CoreInstanceService, CoreServerService, CoreSettingsService, ServerLifecycleKind,
+        CoreInstanceService, CoreKind, CoreServerService, CoreSettingsService, ServerLifecycleKind,
         is_stop_command,
     };
 
@@ -1276,13 +1279,34 @@ mod tests {
     }
 
     #[test]
-    fn recognises_stop_commands() {
-        assert!(is_stop_command("stop"));
-        assert!(is_stop_command(" /STOP "));
-        assert!(!is_stop_command("stopsound @a"));
-        assert!(!is_stop_command("say stop"));
-        assert!(is_stop_command("end"));
-        assert!(is_stop_command("shutdown"));
-        assert!(!is_stop_command("endgame"));
+    fn recognises_stop_commands_by_core() {
+        let paper = CoreKind::from_filename("paper");
+        assert!(is_stop_command(paper, "stop"));
+        assert!(is_stop_command(paper, " /STOP "));
+        assert!(!is_stop_command(paper, "stopsound @a"));
+        assert!(!is_stop_command(paper, "say stop"));
+        // 游戏服没有 end、shutdown：输进去只会回「未知命令」
+        assert!(!is_stop_command(paper, "end"));
+        assert!(!is_stop_command(paper, "shutdown"));
+        // BungeeCord 一类只有 end
+        let bungee = CoreKind::from_filename("bungeecord");
+        assert!(is_stop_command(bungee, "end"));
+        assert!(!is_stop_command(bungee, "stop"));
+        assert!(is_stop_command(CoreKind::from_filename("travertine"), "end"));
+        // Velocity：shutdown，别名 end、stop
+        let velocity = CoreKind::from_filename("velocity");
+        assert!(
+            ["shutdown", "end", "stop"]
+                .iter()
+                .all(|c| is_stop_command(velocity, c))
+        );
+        // 认不出的核心三个都算，但不是这三个的照样不算
+        let unknown = CoreKind::from_filename("");
+        assert!(
+            ["stop", "end", "shutdown"]
+                .iter()
+                .all(|c| is_stop_command(unknown, c))
+        );
+        assert!(!is_stop_command(unknown, "endgame"));
     }
 }

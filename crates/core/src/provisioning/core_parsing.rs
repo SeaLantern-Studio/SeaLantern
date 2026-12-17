@@ -83,6 +83,25 @@ impl CoreKind {
         }
     }
 
+    /// BungeeCord 一类代理端（BungeeCord 和它的分支）。
+    pub fn is_bungee_proxy(self) -> bool {
+        matches!(self, Self::BungeeCord | Self::Lightfall | Self::Travertine)
+    }
+
+    /// 让服务器停止的控制台命令（按各核心源码核实过）：
+    /// - 游戏服都是 `stop`；
+    /// - BungeeCord 一类只有 `end`（BungeeCord 的 `CommandEnd`，没有别名）；
+    /// - Velocity 是 `shutdown`，别名 `end`、`stop`（`VelocityServer` 注册时的 `aliases`）；
+    /// - 认不出的核心三个都算：宁可多认，不让管理员停服务器被当成崩溃。
+    pub fn stop_commands(self) -> &'static [&'static str] {
+        match self {
+            Self::BungeeCord | Self::Lightfall | Self::Travertine => &["end"],
+            Self::Velocity => &["shutdown", "end", "stop"],
+            Self::Unknown => &["stop", "end", "shutdown"],
+            _ => &["stop"],
+        }
+    }
+
     pub fn from_filename(filename: &str) -> Self {
         let filename = filename.to_ascii_lowercase();
         for (kind, keywords) in CORE_KEYWORDS {

@@ -307,7 +307,7 @@ fn kind_of(c: char) -> CharKind {
 /// - 绝大多数核心是 `Done (6.793s)! For help, type "help"`，Velocity 是 `Done (0.48s)! `（没有后半句），
 ///   所以只认到 `)!`，括号里必须是「数字 + s」；
 /// - Banner 是中文的 `加载完成 (10.574s)！如需帮助…`（全角感叹号）；
-/// - BungeeCord 一类代理端（BungeeCord、Waterfall、Lightfall、Travertine 等）没有这一行，
+/// - BungeeCord 一类代理端（BungeeCord、Lightfall、Travertine）没有这一行，
 ///   开始监听端口（`Listening on /0.0.0.0:25577`）就是启动完成。只对这类核心认，
 ///   普通服务器上插件开端口打出的类似一行不算。
 static READY_ANYWHERE: LazyLock<Regex> = LazyLock::new(|| {
@@ -316,9 +316,6 @@ static READY_ANYWHERE: LazyLock<Regex> = LazyLock::new(|| {
 static BUNGEE_READY: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"Listening on /\S+:\d+").expect("bungee ready pattern"));
 
-/// BungeeCord 一类代理端的核心名（按名字里「包含」判断）。
-const BUNGEE_CORES: &[&str] = &["bungee", "waterfall", "lightfall", "travertine", "flamecord"];
-
 /// 服务端识别结果是不是 BungeeCord 一类代理端。
 pub fn is_bungee(ecosystems: &[String]) -> bool {
     ecosystems.iter().any(|item| item == "bungee")
@@ -326,8 +323,7 @@ pub fn is_bungee(ecosystems: &[String]) -> bool {
 
 /// 按核心名判断是不是 BungeeCord 一类代理端（没有识别结果时用）。
 pub fn is_bungee_core(core_type: &str) -> bool {
-    let key = core_type.trim().to_ascii_lowercase();
-    BUNGEE_CORES.iter().any(|name| key.contains(name))
+    sealantern_core::provisioning::CoreKind::from_filename(core_type).is_bungee_proxy()
 }
 
 /// 启动完成那一行（见 [`READY_ANYWHERE`]），认出时给出变量（`seconds`：启动用了几秒，
