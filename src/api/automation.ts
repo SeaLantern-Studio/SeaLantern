@@ -753,8 +753,11 @@ export interface PatternTestLine {
 }
 
 export interface PatternTest {
-  /** 正则写错时的说明（后端正则引擎的原文）。 */
-  error: string | null;
+  /**
+   * 正则写错时的说明：常见的几种是 `regex_<种类>`（带第几个字符 `at`），其余是
+   * `pattern_invalid`（带正则引擎的英文原文 `detail`）。按 `automation.error_<code>` 翻译。
+   */
+  error: RunMessage | null;
   lines: PatternTestLine[];
   /** 正则里的命名分组，按出现的顺序（按这个顺序配色）。 */
   groups: string[];

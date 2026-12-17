@@ -26,6 +26,7 @@ import {
 } from "./patternLogEditor";
 import { recentServerLines } from "./recentLogs";
 import { varToken } from "./actionTree";
+import { patternErrorText } from "./automationText";
 
 const props = defineProps<{
   visible: boolean;
@@ -247,7 +248,9 @@ function apply() {
     <div class="auto-pattern-dialog">
       <div class="auto-pattern-dialog-rule">
         <cmz-input v-model="draft" class="auto-mono" spellcheck="false" :invalid="hasError" />
-        <pre v-if="result?.error" class="auto-pattern-dialog-error">{{ result.error }}</pre>
+        <pre v-if="result?.error" class="auto-pattern-dialog-error">{{
+          patternErrorText(result.error)
+        }}</pre>
         <p class="auto-hint">{{ i18n.t("automation.pattern_hint") }}</p>
       </div>
 

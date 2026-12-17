@@ -24,6 +24,7 @@ use sealantern_contract::automation::{
     PatternSegmentKind, PatternTest, PatternTestLine,
 };
 
+use super::regex_error::regex_problem;
 use crate::server::log::strip_ansi;
 
 /// 事件带出的变量，在命令里用 `{名字}` 引用（替换见 [`super::expr`]）。
@@ -663,7 +664,7 @@ pub fn test_pattern(
 ) -> PatternTest {
     let (regex, error) = match compile_pattern(pattern) {
         Ok(regex) => (regex, None),
-        Err(error) => (None, Some(error.to_string())),
+        Err(error) => (None, Some(regex_problem(pattern, &error))),
     };
     let lines = lines
         .iter()
@@ -682,7 +683,7 @@ pub fn test_prefix(prefix: &str, lines: &[String]) -> PatternTest {
     match LogFormat::manual(prefix) {
         Ok(format) => test_pattern(LogPart::Body, "", lines, Some(&format)),
         Err(error) => PatternTest {
-            error: Some(error.to_string()),
+            error: Some(regex_problem(prefix, &error)),
             lines: Vec::new(),
             groups: Vec::new(),
         },

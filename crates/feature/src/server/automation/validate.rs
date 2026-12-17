@@ -11,6 +11,7 @@ use sealantern_contract::automation::{
 use super::condition_text;
 use super::event::{compile_pattern, is_player_event, matcher_patterns, matcher_variable_names};
 use super::expr::{self, LOOP_MAX_ROUNDS};
+use super::regex_error::regex_problem;
 use super::schedule::{INTERVAL_MAX_MINUTES, Schedule, every_minutes};
 
 /// 「单次任务时间已过」的问题代码：保存时单独报成 [`DraftProblem::OncePassed`]，
@@ -401,12 +402,9 @@ fn matcher_problems(matcher: &EventMatcher) -> Vec<(IssueField, RunMessage)> {
     patterns
         .iter()
         .filter_map(|(part, pattern)| {
-            compile_pattern(pattern).err().map(|error| {
-                (
-                    field(*part),
-                    RunMessage::new("pattern_invalid").with("detail", error.to_string()),
-                )
-            })
+            compile_pattern(pattern)
+                .err()
+                .map(|error| (field(*part), regex_problem(pattern, &error)))
         })
         .collect()
 }

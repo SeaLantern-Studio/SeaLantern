@@ -8,6 +8,7 @@ pub mod condition_text;
 pub mod event;
 pub mod expr;
 pub mod missed;
+pub mod regex_error;
 pub mod schedule;
 pub mod store;
 pub mod task_file;

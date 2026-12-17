@@ -843,8 +843,9 @@ pub struct PatternTestLine {
 /// 用和执行时相同的引擎、相同的前缀处理测试一条自定义规则。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PatternTest {
-    /// 正则写错时的说明（正则引擎原文）。
-    pub error: Option<String>,
+    /// 正则写错时的说明：常见的几种是 `regex_<种类>`（带第几个字符），其余是
+    /// `pattern_invalid`（带正则引擎的英文原文）。
+    pub error: Option<RunMessage>,
     pub lines: Vec<PatternTestLine>,
     /// 正则里的命名分组，按出现的顺序（编辑页按这个顺序配色）。
     pub groups: Vec<String>,

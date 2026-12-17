@@ -27,6 +27,7 @@ import type {
   Condition,
   ConditionGroup,
   EventMatcher,
+  RunMessage,
   SkippedTrigger,
 } from "@api/automation";
 import { LOG_PARTS } from "@api/automation";
@@ -229,6 +230,11 @@ const SERVICE_ERRORS: [code: string, display: string][] = [
   ["not_cancellable", "the last step cannot be stopped midway"],
   ["file_invalid", "the automation task file has errors"],
 ];
+
+/** 正则写错的说明（规则测试区、前缀测试区用），和保存时的检查是同一套文字。 */
+export function patternErrorText(error: RunMessage): string {
+  return i18n.t(`automation.error_${error.code}`, error.params);
+}
 
 /** 认得出的接口错误代码；认不出时为空（桌面端是代码，网页端是英文说明，两种都认）。 */
 export function serviceErrorCode(error: unknown): string | null {

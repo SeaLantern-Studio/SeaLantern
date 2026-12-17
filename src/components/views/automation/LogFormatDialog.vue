@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { serviceErrorText } from "./automationText";
+import { patternErrorText, serviceErrorText } from "./automationText";
 /**
  * 一台服务器的前缀规则（界面上叫“前缀规则”）：自动识别，或者手动填写前缀的正则。
  * 弹窗里不放说明文字，只让用户知道这里是改日志前缀匹配的（用户要求）。
@@ -244,7 +244,9 @@ async function save() {
           :placeholder="i18n.t('automation.log_format_placeholder')"
           :invalid="!!result?.error"
         />
-        <pre v-if="result?.error" class="auto-pattern-dialog-error">{{ result.error }}</pre>
+        <pre v-if="result?.error" class="auto-pattern-dialog-error">{{
+          patternErrorText(result.error)
+        }}</pre>
       </div>
 
       <section class="auto-pattern-dialog-panel auto-log-format-test">

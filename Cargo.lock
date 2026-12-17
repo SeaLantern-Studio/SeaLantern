@@ -6212,6 +6212,7 @@ dependencies = [
  "png 0.17.16",
  "proptest",
  "regex",
+ "regex-syntax",
  "reqwest 0.12.28",
  "rusqlite",
  "rust_decimal",
