@@ -90,15 +90,49 @@ impl CoreKind {
 
     /// 让服务器停止的控制台命令（按各核心源码核实过）：
     /// - 游戏服都是 `stop`；
+    /// - Bukkit 系（含 Folia 和带 Bukkit 的混合核心）还认带命名空间的 `minecraft:stop`；
+    /// - Spigot 带的 `restart`（`spigot:restart`）也会停服：配了重启脚本就停服后再跑脚本，
+    ///   没配也照样停服。Spigot、Paper 和它的分支、带 Spigot 的混合核心都有；Folia 把它
+    ///   去掉了，CraftBukkit（Bukkit）本身没有。Mohist 只有 1.16.5 及更早的版本有，核心
+    ///   类型不分版本，按有算；
     /// - BungeeCord 一类只有 `end`（BungeeCord 的 `CommandEnd`，没有别名）；
     /// - Velocity 是 `shutdown`，别名 `end`、`stop`（`VelocityServer` 注册时的 `aliases`）；
-    /// - 认不出的核心三个都算：宁可多认，不让管理员停服务器被当成崩溃。
+    /// - 认不出的核心以上都算：宁可多认，不让管理员停服务器被当成崩溃。多认的代价只是
+    ///   状态显示「正在停止」一会儿，没停下来就恢复成运行中。
     pub fn stop_commands(self) -> &'static [&'static str] {
+        const SPIGOT: &[&str] = &["stop", "minecraft:stop", "restart", "spigot:restart"];
         match self {
             Self::BungeeCord | Self::Lightfall | Self::Travertine => &["end"],
             Self::Velocity => &["shutdown", "end", "stop"],
-            Self::Unknown => &["stop", "end", "shutdown"],
+            Self::Spigot
+            | Self::Paper
+            | Self::Purpur
+            | Self::Pufferfish
+            | Self::PufferfishPurpur
+            | Self::Leaves
+            | Self::Leaf
+            | Self::Mohist
+            | Self::CatServer
+            | Self::Youer
+            | Self::Banner
+            | Self::ArclightForge
+            | Self::ArclightNeoForge
+            | Self::ArclightFabric => SPIGOT,
+            Self::Bukkit | Self::Folia => &["stop", "minecraft:stop"],
+            Self::Unknown => {
+                &["stop", "end", "shutdown", "minecraft:stop", "restart", "spigot:restart"]
+            }
             _ => &["stop"],
+        }
+    }
+
+    /// 软件自己停这个服务器时发的命令（停止按钮、重启、自动任务的停止服务器）：
+    /// BungeeCord 一类只认 `end`，其余都发 `stop`（Velocity 认 `stop` 这个别名）。
+    pub fn stop_command(self) -> &'static str {
+        if self.is_bungee_proxy() {
+            "end"
+        } else {
+            "stop"
         }
     }
 

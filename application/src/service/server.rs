@@ -93,6 +93,11 @@ fn is_stop_command(core: CoreKind, command: &str) -> bool {
         .any(|stop| command.eq_ignore_ascii_case(stop))
 }
 
+/// 软件自己停服务器时发的命令（见 [`CoreKind::stop_command`]）。
+fn stop_command(instance: &Instance) -> &'static str {
+    CoreKind::from_filename(&instance.core_type).stop_command()
+}
+
 struct ServerRestartDriver<'a> {
     service: &'a CoreServerService,
     _lifecycle_guard: &'a OwnedMutexGuard<()>,
@@ -117,7 +122,7 @@ impl InstanceRestartDriver for ServerRestartDriver<'_> {
     }
 
     async fn request_stop(&self, instance: &Instance) -> Result<(), Self::Error> {
-        self.service.request_stop_for_restart(&instance.id).await
+        self.service.request_stop_for_restart(instance).await
     }
 
     async fn await_terminal(
@@ -626,8 +631,9 @@ impl ServerService for CoreServerService {
 
     async fn stop(&self, id: &InstanceId) -> Result<(), ServerServiceError> {
         let _guard = self.lock_lifecycle(id).await?;
-        self.find_instance(id).await?;
-        self.stop_unlocked(id, Some(STOP_GRACEFUL_TIMEOUT)).await
+        let instance = self.find_instance(id).await?;
+        self.stop_unlocked(&instance, Some(STOP_GRACEFUL_TIMEOUT))
+            .await
     }
 
     async fn force_stop(&self, id: &InstanceId) -> Result<(), ServerServiceError> {
@@ -791,8 +797,8 @@ impl CoreServerService {
         let id_str = id.as_str().to_string();
         let pid = {
             let _guard = self.lock_lifecycle(id).await?;
-            self.find_instance(id).await?;
-            self.send_command_inner(id, "stop").await?;
+            let instance = self.find_instance(id).await?;
+            self.send_command_inner(id, stop_command(&instance)).await?;
             self.mark_stopping(&id_str);
             self.running_pid(&id_str)?
         };
@@ -849,13 +855,14 @@ impl CoreServerService {
 
     async fn stop_unlocked(
         &self,
-        id: &InstanceId,
+        instance: &Instance,
         force_after: Option<Duration>,
     ) -> Result<(), ServerServiceError> {
+        let id = &instance.id;
         let id_str = id.as_str().to_string();
 
-        // 优雅停止：向控制台发送 stop，等待退出。
-        self.send_command_inner(id, "stop").await?;
+        // 优雅停止：向控制台发送停止命令，等待退出。
+        self.send_command_inner(id, stop_command(instance)).await?;
         self.mark_stopping(&id_str);
 
         let deadline = force_after.map(|timeout| Instant::now() + timeout);
@@ -920,9 +927,13 @@ impl CoreServerService {
     }
 
     /// 为重启流程请求优雅停止，不等待退出或执行超时强杀。
-    async fn request_stop_for_restart(&self, id: &InstanceId) -> Result<(), ServerServiceError> {
-        self.send_command_inner(id, "stop").await?;
-        self.mark_stopping(id.as_str());
+    async fn request_stop_for_restart(
+        &self,
+        instance: &Instance,
+    ) -> Result<(), ServerServiceError> {
+        self.send_command_inner(&instance.id, stop_command(instance))
+            .await?;
+        self.mark_stopping(instance.id.as_str());
         Ok(())
     }
 
@@ -1300,13 +1311,48 @@ mod tests {
                 .iter()
                 .all(|c| is_stop_command(velocity, c))
         );
-        // 认不出的核心三个都算，但不是这三个的照样不算
+        // Bukkit 系认 minecraft:stop；Spigot 系（含 Paper 的分支、带 Spigot 的混合核心）
+        // 还认 restart；Folia 去掉了 restart，CraftBukkit 本身没有
+        for core in ["paper", "purpur", "leaf", "mohist", "arclight-neoforge", "banner"] {
+            let core = CoreKind::from_filename(core);
+            assert!(
+                ["minecraft:stop", "restart", "spigot:restart", "/Restart"]
+                    .iter()
+                    .all(|c| is_stop_command(core, c)),
+                "{core:?}"
+            );
+        }
+        for core in ["folia", "craftbukkit"] {
+            let core = CoreKind::from_filename(core);
+            assert!(is_stop_command(core, "minecraft:stop"), "{core:?}");
+            assert!(!is_stop_command(core, "restart"), "{core:?}");
+        }
+        // 原版、Forge、Fabric 没有命名空间写法，也没有 restart
+        for core in ["vanilla", "forge", "fabric"] {
+            let core = CoreKind::from_filename(core);
+            assert!(is_stop_command(core, "stop"), "{core:?}");
+            assert!(!is_stop_command(core, "minecraft:stop"), "{core:?}");
+            assert!(!is_stop_command(core, "restart"), "{core:?}");
+        }
+        assert!(!is_stop_command(paper, "restartnow"));
+        // 认不出的核心以上都算，但不是这些的照样不算
         let unknown = CoreKind::from_filename("");
         assert!(
-            ["stop", "end", "shutdown"]
+            ["stop", "end", "shutdown", "minecraft:stop", "restart", "spigot:restart"]
                 .iter()
                 .all(|c| is_stop_command(unknown, c))
         );
         assert!(!is_stop_command(unknown, "endgame"));
+    }
+
+    #[test]
+    fn the_app_stops_bungee_proxies_with_end() {
+        let stop = |core: &str| CoreKind::from_filename(core).stop_command();
+        assert_eq!(stop("BungeeCord-1.21.jar"), "end");
+        assert_eq!(stop("lightfall"), "end");
+        assert_eq!(stop("travertine"), "end");
+        assert_eq!(stop("paper"), "stop");
+        assert_eq!(stop("velocity"), "stop");
+        assert_eq!(stop(""), "stop");
     }
 }
