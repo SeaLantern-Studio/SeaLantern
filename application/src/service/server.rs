@@ -88,9 +88,12 @@ pub struct ServerLifecycleEvent {
 fn is_stop_command(core: CoreKind, command: &str) -> bool {
     let command = command.trim();
     let command = command.strip_prefix('/').unwrap_or(command);
-    core.stop_commands()
-        .iter()
-        .any(|stop| command.eq_ignore_ascii_case(stop))
+    let (name, rest) = command
+        .split_once(char::is_whitespace)
+        .unwrap_or((command, ""));
+    core.stop_commands().iter().any(|stop| {
+        name.eq_ignore_ascii_case(stop.name) && (rest.trim().is_empty() || stop.rest_allowed)
+    })
 }
 
 /// 软件自己停服务器时发的命令（见 [`CoreKind::stop_command`]）。
@@ -1335,6 +1338,20 @@ mod tests {
             assert!(!is_stop_command(core, "restart"), "{core:?}");
         }
         assert!(!is_stop_command(paper, "restartnow"));
+        // 带理由：BungeeCord 的 end、Velocity 的 shutdown 及别名都能带，restart 不管后面的内容；
+        // 游戏服的 stop 后面多写内容只会报参数错误
+        assert!(is_stop_command(bungee, "end 维护一下"));
+        assert!(is_stop_command(bungee, "/END  &c维护"));
+        assert!(!is_stop_command(bungee, "endless"));
+        assert!(
+            ["shutdown 维护", "end 维护", "stop <red>维护"]
+                .iter()
+                .all(|c| is_stop_command(velocity, c))
+        );
+        assert!(is_stop_command(paper, "restart now"));
+        assert!(is_stop_command(paper, "spigot:restart now"));
+        assert!(!is_stop_command(paper, "stop now"));
+        assert!(!is_stop_command(paper, "minecraft:stop now"));
         // 认不出的核心以上都算，但不是这些的照样不算
         let unknown = CoreKind::from_filename("");
         assert!(
@@ -1342,6 +1359,9 @@ mod tests {
                 .iter()
                 .all(|c| is_stop_command(unknown, c))
         );
+        assert!(is_stop_command(unknown, "end 维护"));
+        assert!(is_stop_command(unknown, "stop 维护"));
+        assert!(!is_stop_command(unknown, "minecraft:stop 维护"));
         assert!(!is_stop_command(unknown, "endgame"));
     }
 

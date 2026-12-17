@@ -14,7 +14,7 @@ pub mod startup_parsing;
 
 pub use copy::{CopyInstanceError, CopyInstancePlan, CopyInstanceRequest, plan_copy};
 pub use core_parsing::{
-    CoreFileInfo, CoreKind, CoreParseError, inspect_core_file, inspect_core_filename,
+    CoreFileInfo, CoreKind, CoreParseError, StopCommand, inspect_core_file, inspect_core_filename,
 };
 pub use create::{CreateInstanceError, CreateInstancePlan, plan_create};
 pub use existing::{
