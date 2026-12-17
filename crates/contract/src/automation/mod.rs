@@ -545,7 +545,7 @@ pub struct AutomationFileProblem {
     /// 能看出来的任务 id、名字（文件坏得厉害时没有）。
     pub task_id: Option<String>,
     pub task_name: Option<String>,
-    /// 出问题的位置（行列从 1 起）；内容检查的问题给出第几步。
+    /// 出问题的位置（行列从 1 起）；内容检查的问题给出第几步，并按步数在原文里找出行列。
     pub line: Option<u32>,
     pub column: Option<u32>,
     pub step: Option<u32>,

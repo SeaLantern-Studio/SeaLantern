@@ -279,6 +279,138 @@ pub fn parse_settings(text: &str) -> Result<AutomationFileSettings, FileProblem>
     })
 }
 
+/// 第几步（和编辑页、执行记录一样的数法：从上往下，进入分支接着数）在文件里的行和列
+/// （从 1 起）。内容检查只能给出第几步（读成任务以后不再有位置），卡片上要说清楚在哪一行，
+/// 就再用能记位置的解析器扫一遍原文。只在报错时用；找不到（不是读成功的文件）时为空。
+pub fn step_position(text: &str, step: u32) -> Option<(u32, u32)> {
+    let root = yaml_tree(text)?;
+    let YamlNode::Map(entries, _) = root else {
+        return None;
+    };
+    let steps = entries
+        .iter()
+        .find(|(key, _)| key.text() == Some("steps"))?;
+    let mut next = 0;
+    find_step(&steps.1, step, &mut next).map(|marker| {
+        let line = u32::try_from(marker.line()).unwrap_or(u32::MAX);
+        let column = u32::try_from(marker.col() + 1).unwrap_or(u32::MAX);
+        (line, column)
+    })
+}
+
+/// 解析出来的 YAML 节点，带开始位置（只够找步骤用：不管锚点、标签、注释）。
+enum YamlNode {
+    Scalar(String, granit_parser::Marker),
+    Seq(Vec<YamlNode>, granit_parser::Marker),
+    Map(Vec<(YamlNode, YamlNode)>, granit_parser::Marker),
+    Other(granit_parser::Marker),
+}
+
+impl YamlNode {
+    fn text(&self) -> Option<&str> {
+        match self {
+            Self::Scalar(text, _) => Some(text),
+            _ => None,
+        }
+    }
+
+    fn start(&self) -> granit_parser::Marker {
+        match self {
+            Self::Scalar(_, at) | Self::Seq(_, at) | Self::Map(_, at) | Self::Other(at) => *at,
+        }
+    }
+}
+
+/// 第一个文档的根节点；解析不了时为空。
+fn yaml_tree(text: &str) -> Option<YamlNode> {
+    use granit_parser::{Event, Parser};
+    let mut events = Parser::new_from_str(text).filter_map(|item| match item {
+        Ok((Event::Comment { .. } | Event::Anchor { .. }, _)) => None,
+        other => Some(other),
+    });
+    fn node<'a>(
+        first: (Event<'a>, granit_parser::Span),
+        events: &mut impl Iterator<
+            Item = Result<(Event<'a>, granit_parser::Span), granit_parser::ScanError>,
+        >,
+    ) -> Option<YamlNode> {
+        let (event, span) = first;
+        Some(match event {
+            Event::Scalar { value, .. } => YamlNode::Scalar(value.into_owned(), span.start),
+            Event::SequenceStart { .. } => {
+                let mut items = Vec::new();
+                loop {
+                    let next = events.next()?.ok()?;
+                    if matches!(next.0, Event::SequenceEnd { .. }) {
+                        break;
+                    }
+                    items.push(node(next, events)?);
+                }
+                YamlNode::Seq(items, span.start)
+            }
+            Event::MappingStart { .. } => {
+                let mut entries = Vec::new();
+                loop {
+                    let next = events.next()?.ok()?;
+                    if matches!(next.0, Event::MappingEnd { .. }) {
+                        break;
+                    }
+                    let key = node(next, events)?;
+                    let value = node(events.next()?.ok()?, events)?;
+                    entries.push((key, value));
+                }
+                YamlNode::Map(entries, span.start)
+            }
+            _ => YamlNode::Other(span.start),
+        })
+    }
+    loop {
+        let (event, span) = events.next()?.ok()?;
+        match event {
+            Event::StreamStart { .. } | Event::DocumentStart { .. } => continue,
+            Event::StreamEnd { .. } | Event::DocumentEnd { .. } => return None,
+            _ => return node((event, span), &mut events),
+        }
+    }
+}
+
+/// 在步骤列表里数到第 `target` 步，返回它的位置。分支按动作自己的顺序数（和
+/// `AutomationAction::branches` 一样），不按文件里键的先后。
+fn find_step(steps: &YamlNode, target: u32, next: &mut u32) -> Option<granit_parser::Marker> {
+    let YamlNode::Seq(items, _) = steps else {
+        return None;
+    };
+    for item in items {
+        *next += 1;
+        if *next == target {
+            return Some(item.start());
+        }
+        let YamlNode::Map(entries, _) = item else {
+            continue;
+        };
+        let has = |key: &str| entries.iter().any(|(name, _)| name.text() == Some(key));
+        let branches: &[&str] = if has("listen") {
+            &["then", "on_timeout"]
+        } else if has("if") {
+            &["then", "else"]
+        } else if has("loop") {
+            &["do", "else"]
+        } else {
+            &[]
+        };
+        for branch in branches {
+            if let Some((_, value)) = entries
+                .iter()
+                .find(|(name, _)| name.text() == Some(*branch))
+                && let Some(found) = find_step(value, target, next)
+            {
+                return Some(found);
+            }
+        }
+    }
+    None
+}
+
 /// 读不出来的文件里尽量找出 id 和名字（显示坏文件、判断任务是不是还在用）。
 pub fn lenient_identity(text: &str) -> (Option<String>, Option<String>) {
     let field = |name: &str| {
@@ -1724,6 +1856,45 @@ mod tests {
                 ..AutomationSettings::default()
             },
         }
+    }
+
+    #[test]
+    fn step_positions_follow_the_editor_numbering() {
+        // 编号：开始 1、循环 2、等待 3、里层循环 4、say 5、后来 6；判断 7（成立 8，不成立 9）
+        let text = "\
+version: 1
+id: t
+name: x
+trigger:
+  schedule: '0 0 4 * * *'
+steps:
+  - command: 'say 开始'
+  - loop: '3'
+    do:
+      - wait: 1m
+      - loop: '500'
+        do:
+          - command: 'say hi'
+  - command: 'say 后来'
+  - if: '{x} == 1'
+    # 文件里先写了 else：编号照样是成立分支在前
+    else:
+      - command: 'say 不成立'
+    then:
+      - command: 'say 成立'
+";
+        let line = |step| step_position(text, step).map(|(line, _)| line);
+        assert_eq!(line(1), Some(7));
+        assert_eq!(line(2), Some(8));
+        assert_eq!(line(4), Some(11));
+        assert_eq!(step_position(text, 4), Some((11, 9)));
+        assert_eq!(line(5), Some(13));
+        assert_eq!(line(6), Some(14));
+        assert_eq!(line(7), Some(15));
+        assert_eq!(line(8), Some(20));
+        assert_eq!(line(9), Some(18));
+        assert_eq!(line(10), None);
+        assert_eq!(step_position("steps: [", 1), None);
     }
 
     #[test]

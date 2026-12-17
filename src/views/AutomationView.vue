@@ -787,7 +787,12 @@ onDeactivated(() => {
     <template v-else-if="tab === 'tasks'">
       <!-- 写坏了的任务文件：改好之前不运行，改好后自动恢复 -->
       <ul v-if="fileProblems.length > 0" class="auto-list auto-broken-list">
-        <FileProblemCard v-for="problem in fileProblems" :key="problem.file" :problem="problem" />
+        <FileProblemCard
+          v-for="problem in fileProblems"
+          :key="problem.file"
+          :problem="problem"
+          :highlighted="highlightId !== null && problem.task_id === highlightId"
+        />
       </ul>
 
       <div v-if="tasks.length === 0 && fileProblems.length === 0" class="auto-empty">

@@ -62,6 +62,8 @@ pub struct TaskFile {
     /// 文件系统记的创建时间（读不到用修改时间），文件里没写 `created` 时用。
     pub file_created: DateTime<Utc>,
     pub parsed: Result<TaskDocument, FileProblem>,
+    /// 读成功时的原文：内容检查报错时用它找出第几步在哪一行（[`task_file::step_position`]）。
+    pub source: Option<String>,
     /// 读不出来时尽量找出的 id 和名字。
     pub fallback_id: Option<String>,
     pub fallback_name: Option<String>,
@@ -163,6 +165,7 @@ fn unreadable(path: PathBuf, error: &TaskStoreError) -> TaskFile {
             column: None,
             message: sealantern_contract::automation::RunMessage::new("file_unreadable"),
         }),
+        source: None,
         fallback_id: None,
         fallback_name: None,
         path,
@@ -188,6 +191,7 @@ pub async fn read_file(path: PathBuf) -> Result<TaskFile, TaskStoreError> {
                 column: None,
                 message: sealantern_contract::automation::RunMessage::new("file_too_large"),
             }),
+            source: None,
             fallback_id,
             fallback_name,
             path,
@@ -195,6 +199,7 @@ pub async fn read_file(path: PathBuf) -> Result<TaskFile, TaskStoreError> {
     }
     let bytes = tokio::fs::read(&path).await.map_err(io_error(&path))?;
     let revision = revision_of(&bytes);
+    let mut source = None;
     let (parsed, fallback_id, fallback_name) = match String::from_utf8(bytes) {
         Ok(text) => {
             let parsed = task_file::parse(&text);
@@ -203,6 +208,9 @@ pub async fn read_file(path: PathBuf) -> Result<TaskFile, TaskStoreError> {
             } else {
                 (None, None)
             };
+            if parsed.is_ok() {
+                source = Some(text);
+            }
             (parsed, id, name)
         }
         Err(error) => {
@@ -228,6 +236,7 @@ pub async fn read_file(path: PathBuf) -> Result<TaskFile, TaskStoreError> {
         revision,
         file_created,
         parsed,
+        source,
         fallback_id,
         fallback_name,
     })

@@ -53,6 +53,8 @@ pub enum AutomationServiceError {
     FileChanged,
     /// 正在执行的最后一步不能中途停止，取消已经没有作用。
     NotCancellable,
+    /// 任务文件有误（列表里是「文件有误」卡片），改好之前不能编辑。
+    FileInvalid,
 }
 
 impl std::fmt::Display for AutomationServiceError {
@@ -67,6 +69,7 @@ impl std::fmt::Display for AutomationServiceError {
             Self::StorageFailed => "automation storage failed",
             Self::FileChanged => "automation task file was changed outside the app",
             Self::NotCancellable => "the last step cannot be stopped midway",
+            Self::FileInvalid => "the automation task file has errors",
         };
         formatter.write_str(message)
     }

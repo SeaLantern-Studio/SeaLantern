@@ -3055,6 +3055,39 @@ async fn hand_edited_task_files() {
     assert_eq!(fixture.service.list(SERVER).await.unwrap().len(), 1);
 }
 
+/// 文件有误的任务打开编辑：说清楚是文件有误（不说「不存在」），卡片上的问题带出第几步在哪一行。
+#[tokio::test]
+async fn a_task_with_a_broken_file_cannot_be_opened_and_points_at_the_line() {
+    let fixture = Fixture::new(false).await;
+    let task = fixture
+        .service
+        .create(draft(vec![command("a1", "say hi", WhenUnmet::Skip)]))
+        .await
+        .unwrap();
+    let path = task_store::tasks_dir(&fixture.dir).join("每日公告.yaml");
+    let text = std::fs::read_to_string(&path).unwrap();
+    // 第 2 步的循环次数超过上限：格式没错，内容检查不过
+    let broken = text
+        .replace("steps:\n", "steps:\n  - wait: 1m\n  - loop: '500'\n    do:\n      - wait: 1m\n");
+    std::fs::write(&path, &broken).unwrap();
+
+    assert_eq!(
+        fixture.service.get(SERVER, &task.id).await,
+        Err(AutomationServiceError::FileInvalid)
+    );
+    let problems = fixture.service.file_problems(SERVER).await.unwrap();
+    assert_eq!(problems.len(), 1);
+    assert_eq!(problems[0].step, Some(2));
+    let line = broken
+        .lines()
+        .position(|line| line.contains("- loop:"))
+        .unwrap() as u32
+        + 1;
+    assert_eq!(problems[0].line, Some(line));
+    // 真的不存在的任务照旧是「没有」
+    assert_eq!(fixture.service.get(SERVER, "no-such-task").await, Ok(None));
+}
+
 /// 任务文件没了（手删）：记录标成已删除；放回来以后去掉标记，已执行次数接着算（同一个 id
 /// 就是同一个任务）。
 #[tokio::test]

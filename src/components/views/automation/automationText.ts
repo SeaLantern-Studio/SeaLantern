@@ -227,16 +227,25 @@ const SERVICE_ERRORS: [code: string, display: string][] = [
   ["storage_failed", "automation storage failed"],
   ["file_changed", "automation task file was changed outside the app"],
   ["not_cancellable", "the last step cannot be stopped midway"],
+  ["file_invalid", "the automation task file has errors"],
 ];
+
+/** 认得出的接口错误代码；认不出时为空（桌面端是代码，网页端是英文说明，两种都认）。 */
+export function serviceErrorCode(error: unknown): string | null {
+  const text = String(error)
+    .replace(/^Error:\s*/, "")
+    .trim();
+  return SERVICE_ERRORS.find(([code, display]) => text === code || text === display)?.[0] ?? null;
+}
 
 /**
  * 接口报错写成界面语言的一句话：认得的错误代码翻译，认不出的原样显示。
  * 桌面端收到的是代码（`task_running`），网页端是后端的英文说明，两种都认。
  */
 export function serviceErrorText(error: unknown): string {
-  const text = String(error)
+  const code = serviceErrorCode(error);
+  if (code) return i18n.t(`automation.service_error_${code}`);
+  return String(error)
     .replace(/^Error:\s*/, "")
     .trim();
-  const found = SERVICE_ERRORS.find(([code, display]) => text === code || text === display);
-  return found ? i18n.t(`automation.service_error_${found[0]}`) : text;
 }

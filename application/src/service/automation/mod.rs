@@ -1390,13 +1390,17 @@ fn load_files(server_id: &str, files: Vec<TaskFile>, now: DateTime<Utc>) -> Load
                 .action_id
                 .as_deref()
                 .and_then(|action_id| step_number(&draft.actions, action_id));
+            // 读成任务以后没有位置了：再扫一遍原文，找出这一步在第几行
+            let position = step.zip(file.source.as_deref()).and_then(|(step, text)| {
+                sealantern_feature::server::automation::task_file::step_position(text, step)
+            });
             problems.push(problem(
                 Some(id.clone()),
                 name_of_task,
                 step,
                 FileProblem {
-                    line: None,
-                    column: None,
+                    line: position.map(|(line, _)| line),
+                    column: position.map(|(_, column)| column),
                     message: issue.message,
                 },
             ));
@@ -1525,15 +1529,21 @@ impl<H: AutomationHost> AutomationService for CoreAutomationService<H> {
         };
         self.sync_server(server_id, &dir).await?;
         let key = TaskKey::new(server_id, task_id);
-        let exists = self
-            .runtime
-            .lock()
-            .await
-            .tasks
-            .get(&key)
-            .is_some_and(|slot| !slot.broken);
+        let (exists, broken_file) = {
+            let runtime = self.runtime.lock().await;
+            let exists = runtime.tasks.get(&key).is_some_and(|slot| !slot.broken);
+            // 任务还在，只是文件有误（列表里是一张「文件有误」卡片）：说清楚，不说「不存在」
+            let broken_file = runtime.problems.get(server_id).is_some_and(|problems| {
+                problems
+                    .iter()
+                    .any(|problem| problem.task_id.as_deref() == Some(task_id))
+            });
+            (exists, broken_file)
+        };
         if exists {
             self.task_view(&key).await.map(Some)
+        } else if broken_file {
+            Err(AutomationServiceError::FileInvalid)
         } else {
             Ok(None)
         }

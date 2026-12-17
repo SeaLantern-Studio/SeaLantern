@@ -13,7 +13,7 @@ import {
 import { i18n } from "@language";
 import { useServerStore } from "@stores/serverStore";
 import { TASK_SERVER } from "@components/views/automation/taskServer";
-import { serviceErrorText } from "@components/views/automation/automationText";
+import { serviceErrorCode, serviceErrorText } from "@components/views/automation/automationText";
 import {
   automationApi,
   type AutomationAction,
@@ -265,8 +265,17 @@ onMounted(async () => {
     takeSnapshot();
   } catch (error) {
     // 读不到任务时回列表，不留一张空表单（那时点保存会用空内容覆盖原任务）
-    toast.error(i18n.t("automation.load_task_failed", { error: serviceErrorText(error) }));
     saved.value = true;
+    if (serviceErrorCode(error) === "file_invalid") {
+      // 任务文件有误：原因写在列表里那张「文件有误」卡片上，回去定位到它
+      toast.error(i18n.t("automation.service_error_file_invalid"));
+      router.replace({
+        name: "automation",
+        query: { highlight: copyFrom.value ?? taskId.value! },
+      });
+      return;
+    }
+    toast.error(i18n.t("automation.load_task_failed", { error: serviceErrorText(error) }));
     router.replace({ name: "automation" });
   } finally {
     loading.value = false;

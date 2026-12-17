@@ -51,6 +51,7 @@ png = "0.17"
 mlua = { version = "0.10", features = ["lua54", "vendored", "serialize", "send"] }
 sculk = { version = "=0.6.1", default-features = false, features = ["persist"], optional = true }
 java-manager = { path = "../vendor/java-manager" }
+granit-parser = "3.1"
 
 [dev-dependencies]
 chrono-tz = "0.10"
