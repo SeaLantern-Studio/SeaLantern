@@ -395,6 +395,11 @@ export interface AutomationRun {
    * started_at、finished_at 是第一个和最后一个。
    */
   missed?: TimeSegment[];
+  /**
+   * 错过的太多（超过这么多次）时没有逐个列出：`missed` 为空，只有 started_at 到
+   * finished_at 这一段。
+   */
+  missed_over?: number | null;
 }
 
 /** 一段等间隔的时间点：从 start 起每隔 step_seconds 秒一次，共 count 次（只有一次时间隔为 0）。错过的记录、日程里计划中的时间都用它表示。 */

@@ -88,3 +88,25 @@ test("planned segments keep the part of each day", () => {
     { start: local(2, 0, 0).toISOString(), step_seconds: 3600, count: 3 },
   ]);
 });
+
+test("records with too many missed times only give each day's span", () => {
+  // 12-01 10:00 到 12-03 08:00，没有逐个列出
+  const over = {
+    status: "missed",
+    started_at: local(1, 10, 0).toISOString(),
+    finished_at: local(3, 8, 0).toISOString(),
+    missed: [],
+    missed_over: 100_000,
+  };
+  assert.equal(missedCount(over), 100_000);
+  const days = missedByDay(over, local(1, 0, 0), local(4, 0, 0));
+  assert.deepEqual(
+    days.map((day) => [day.first.getDate(), day.first.getHours(), day.last.getDate(), day.count]),
+    [
+      [1, 10, 1, 0],
+      [2, 0, 2, 0],
+      [3, 0, 3, 0],
+    ],
+  );
+  assert.equal(days[2].last.getTime(), local(3, 8, 0).getTime());
+});

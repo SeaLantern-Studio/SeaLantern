@@ -11,9 +11,14 @@ export function missedSegments(run: AutomationRun): TimeSegment[] {
   return [{ start: run.started_at, step_seconds: 0, count: 1 }];
 }
 
-/** 一共错过了几次。 */
+/** 错过的太多、没有逐个列出时，至少错过了几次（后端给的上限）；其他的为空。 */
+export function missedOver(run: AutomationRun): number | null {
+  return run.missed_over ?? null;
+}
+
+/** 一共错过了几次；没有逐个列出的，是「至少」的那个数。 */
 export function missedCount(run: AutomationRun): number {
-  return missedSegments(run).reduce((sum, segment) => sum + segment.count, 0);
+  return missedOver(run) ?? missedSegments(run).reduce((sum, segment) => sum + segment.count, 0);
 }
 
 /** 一天里的那部分：第一个、最后一个时间点和个数。 */
@@ -89,8 +94,12 @@ export function segmentsByDay(segments: TimeSegment[], from: Date, to: Date): Da
   return sorted;
 }
 
-/** 错过记录里落在 [from, to) 的时间点按本机日期分开，每天一份，从早到晚。 */
+/**
+ * 错过记录里落在 [from, to) 的时间点按本机日期分开，每天一份，从早到晚。
+ * 没有逐个列出的（`missed_over`），每天只有起止，个数为 0（不知道当天几次）。
+ */
 export function missedByDay(run: AutomationRun, from: Date, to: Date): MissedDay[] {
+  if (missedOver(run) !== null) return spanByDay(run, from, to);
   return segmentsByDay(missedSegments(run), from, to).map(({ first, last, count }) => ({
     first,
     last,
@@ -118,4 +127,17 @@ export function toSegments(times: Date[]): TimeSegment[] {
     segments.push({ start: time.toISOString(), step_seconds: 0, count: 1 });
   }
   return segments;
+}
+
+/** 没有逐个列出的一段错过：started_at 到 finished_at 落在 [from, to) 的部分，每天一份。 */
+function spanByDay(run: AutomationRun, from: Date, to: Date): MissedDay[] {
+  const low = Math.max(new Date(run.started_at).getTime(), from.getTime());
+  const high = Math.min(new Date(run.finished_at ?? run.started_at).getTime(), to.getTime() - 1);
+  const days: MissedDay[] = [];
+  for (let day = startOfDay(low); day <= high; day = startOfNextDay(day)) {
+    const first = Math.max(low, day);
+    const last = Math.min(high, startOfNextDay(day) - 1);
+    if (first <= last) days.push({ first: new Date(first), last: new Date(last), count: 0 });
+  }
+  return days;
 }

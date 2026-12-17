@@ -34,7 +34,7 @@ import {
   isPlanned,
   isSkip,
 } from "./runText";
-import { missedCount, missedRangeText } from "./missedTimes";
+import { missedCount, missedOver, missedRangeText } from "./missedTimes";
 
 const props = defineProps<{
   task: AutomationTask | null;
@@ -555,9 +555,12 @@ function missedMany(run: AutomationRun): number | null {
                     <span class="auto-runs-detail-text"
                       >{{ missedRangeText(run) }} {{ i18n.t("automation.status_missed")
                       }}<span class="auto-row-count">{{
-                        i18n.t("automation.row_times", {
-                          n: missedMany(run)?.toLocaleString(i18n.getLocale()),
-                        })
+                        i18n.t(
+                          missedOver(run) === null
+                            ? "automation.row_times"
+                            : "automation.row_times_over",
+                          { n: missedMany(run)?.toLocaleString(i18n.getLocale()) },
+                        )
                       }}</span></span
                     >
                   </span>

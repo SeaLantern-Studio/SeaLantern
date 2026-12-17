@@ -3,15 +3,18 @@
 //! 支持三种写法（编辑页由 `src/utils/cronSchedule.ts` 生成，任务文件里也可以手写）：
 //!
 //! - 5 段或 6 段 cron（5 段补秒位 `0`）；
-//! - 带年份的 7 段 cron。日期时间都是固定数字、星期为 `*` 的（编辑页“单次”生成的就是这种）
-//!   只会执行一次，算单次任务；其他带年份的只是限定年份，照常按规律执行。
+//! - 带年份的 7 段 cron。日期时间都是固定数字、星期为 `*` 或 `?` 的（编辑页“单次”生成的
+//!   就是这种）只会执行一次，算单次任务；其他带年份的只是限定年份，照常按规律执行。
 //! - `@every Nm`：每天从 0:00 起每 N 分钟（N 不超过 1440），cron 表达不了的间隔用它。
 //!
-//! 日和星期都限定时也按 crontab：满足其中一个就执行（cron 库是两个都要满足）。
+//! 写法和通用的 crontab（Linux 的定时任务，网上的例子几乎都是它）对齐：用户照着网上的例子
+//! 写就能用，不用另外弄懂这里为什么不一样。用的 cron 库在下面两处和 crontab 不同，交给它之前
+//! 先换算：
 //!
-//! 数字星期按通用的 crontab 写法（0 和 7 = 周日，1 = 周一 … 6 = 周六）。用的 cron 库沿用
-//! Java Quartz 的写法（1 = 周日），作者说不会改（zslayton/cron #89、#113），所以交给它之前
-//! 换成 SUN…SAT 英文缩写。
+//! - 日和星期都限定时，crontab 是满足其中一个就执行（每月 1 号或者每周一），cron 库是两个
+//!   都要满足：拆成两条规则，取较早的那个时间；
+//! - 数字星期 crontab 是 0 和 7 = 周日，1 = 周一 … 6 = 周六，cron 库沿用 Java Quartz 的写法
+//!   （1 = 周日），作者说不会改（zslayton/cron #89、#113）：换成 SUN…SAT 英文缩写。
 //!
 //! 夏令时照 Linux cron（cronie 的 cron(8)）的规则：
 //! - 固定时刻的任务（秒、分、时都是具体数字，如每天 2:30）：往回拨时重复的那段时间里只执行一次
@@ -68,7 +71,8 @@ impl std::fmt::Display for InvalidSchedule {
 
 impl std::error::Error for InvalidSchedule {}
 
-/// 7 段表达式只指向一个时刻：秒、分、时、日、月、年都是一个数字，星期为 `*`。
+/// 7 段表达式只指向一个时刻：秒、分、时、日、月、年都是一个数字，星期为 `*` 或 `?`
+/// （照 Quartz 习惯写的人会写 `?`）。
 /// 不能只看段数：`0 0 4 * * * 2027` 是 2027 年每天 4 点，不是单次。
 fn is_fixed_moment(expression: &str) -> bool {
     let fields: Vec<&str> = expression.split_whitespace().collect();
@@ -212,8 +216,15 @@ fn earliest_after<Tz: TimeZone>(
     fixed_time: bool,
 ) -> Option<DateTime<Utc>> {
     let mut best: Option<(DateTime<Utc>, NaiveDateTime)> = None;
+    // 找到一个以后，附近没有调钟就不用再往后看：本地时间越晚，实际时刻也越晚，第一个就是
+    // 最早的。只有附近调钟时才要多看几个（回拨时后面的本地时间可能对应更早的时刻）。
+    // 不这样的话，每秒执行的任务每算一次要换算几万个本地时间
+    let mut settled = false;
     // 只看有限个候选：表达式永远不会触发时（2 月 31 日）cron 库自己会停
     for naive in candidates.take(100_000) {
+        if settled {
+            break;
+        }
         if let Some((_, found)) = best
             && naive > found + SHIFT_MARGIN * 2
         {
@@ -233,6 +244,13 @@ fn earliest_after<Tz: TimeZone>(
             if best.is_none_or(|(current, _)| at < current) {
                 best = Some((at, naive));
             }
+        }
+        if let Some((at, _)) = best
+            && !settled
+        {
+            let offset = |at: DateTime<Utc>| zone.offset_from_utc_datetime(&at.naive_utc()).fix();
+            settled = offset(at - SHIFT_MARGIN * 2) == offset(at + SHIFT_MARGIN * 2)
+                && offset(after - SHIFT_MARGIN * 2) == offset(after + SHIFT_MARGIN * 2);
         }
     }
     best.map(|(at, _)| at)

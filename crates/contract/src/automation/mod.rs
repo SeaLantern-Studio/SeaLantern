@@ -717,6 +717,10 @@ pub struct AutomationRun {
     /// `started_at`、`finished_at` 是第一个和最后一个。其他状态为空。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub missed: Vec<TimeSegment>,
+    /// 错过的太多（超过这么多个）时没有逐个列出：`missed` 为空，只看 `started_at` 到
+    /// `finished_at` 这一段。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub missed_over: Option<u32>,
 }
 
 /// 一段等间隔的时间点：从 `start` 起每隔 `step_seconds` 秒一次，共 `count` 次。

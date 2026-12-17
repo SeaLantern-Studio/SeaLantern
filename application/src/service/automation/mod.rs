@@ -21,6 +21,7 @@ mod tests;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
@@ -111,11 +112,21 @@ struct Slot {
     deleting: bool,
     /// 文件写坏了：不再接受触发，正在执行的那次跑完后移出内存（文件改好后重新读入）。
     broken: bool,
-    /// 很长一段错过分几次处理时，已经处理过、还没记下的错过时间点（见 [`due::MAX_PER_PASS`]）。
-    pending_missed: MissedTimes,
+    /// 正在后台推算错过的时间点（见 [`CoreAutomationService::fire_due`]）：推算期间不再
+    /// 发起新的推算；设成真就让推算中途停下（定义变了、任务没了）。
+    computing: Option<Arc<AtomicBool>>,
+    /// 定时相关的定义（触发方式、启停）每变一次加一：后台推算回来时对一下，变过就不用了。
+    schedule_version: u64,
     /// 已经开始执行的自动触发次数（和数据库里的一样，第一次用到时读入）。总执行次数只记它，
     /// 排队中的不计数但占名额（[`Self::quota_used`]）。
     started: Option<u32>,
+}
+
+/// 任务移出内存（删除、文件没了、服务器不在了）时，还在后台推算的错过时间点也停下。
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.stop_computing();
+    }
 }
 
 impl Slot {
@@ -144,7 +155,8 @@ impl Slot {
             deleting: false,
             broken: false,
             started: None,
-            pending_missed: MissedTimes::default(),
+            computing: None,
+            schedule_version: 0,
         };
         slot.reschedule(now);
         // 时钟往回调过时记下的时间会比现在晚，这时从现在算
@@ -179,7 +191,15 @@ impl Slot {
         // 停用、改成事件触发也要写：把记着的时间点清掉，之后（哪怕是软件关着时在文件里）
         // 重新启用，都从那时算起，停用期间的时间点不算错过
         self.checked_dirty = true;
-        self.pending_missed = MissedTimes::default();
+        self.stop_computing();
+        self.schedule_version += 1;
+    }
+
+    /// 让正在后台推算的错过时间点停下（结果也不会再用）。
+    fn stop_computing(&mut self) {
+        if let Some(abort) = self.computing.take() {
+            abort.store(true, Ordering::Relaxed);
+        }
     }
 
     /// 启用中的定时任务。
@@ -202,6 +222,7 @@ impl Slot {
         self.broken = true;
         self.drop_queue();
         self.next_due = None;
+        self.stop_computing();
     }
 
     /// 正在执行时，现在手动执行能不能排到后面：设成排队等待、队列没满。
@@ -270,6 +291,11 @@ pub struct CoreAutomationService<H: AutomationHost = ServerHost> {
     me: Weak<Self>,
     instance: Arc<CoreInstanceService>,
     host: Arc<H>,
+    /// 所有服务器的所有任务的运行状态，一把锁管全部。
+    ///
+    /// 规矩：拿着它的时候不做 IO（读写文件、数据库、发命令，以及任何要 `.await` 别的东西的事），
+    /// 也不做大量计算（比如逐个推算定时时间点）；锁里只读写内存，要用的先复制出来，放开锁再做。
+    /// 不然别的任务的触发、页面刷新、保存都要等它。推算错过的时间点见 [`Self::fire_due`]。
     runtime: Mutex<Runtime>,
     /// 要告诉用户的事（执行失败、未执行、“桌面通知”动作），怎么显示由宿主决定。
     notices: notice::Notices,
@@ -553,7 +579,7 @@ impl<H: AutomationHost> CoreAutomationService<H> {
             Err(_) => return,
         };
         for task_id in vanished {
-            if let Err(error) = store::mark_task_deleted(&database, task_id).await {
+            if let Err(error) = store::mark_task_vanished(&database, task_id).await {
                 tracing::warn!(target: TARGET, task_id, error = %error, "failed to mark runs of a vanished task");
             }
         }
@@ -1004,12 +1030,17 @@ impl<H: AutomationHost> CoreAutomationService<H> {
 
     /// 处理到期的定时任务：晚不到一分钟的照常触发，更晚的补跑或记为错过（见 [`due`]）。
     /// 处理完记下检查到的时间点。
+    ///
+    /// 只有准点的（晚不到一分钟，最多几十个时间点）在锁里直接算；有错过的可能要推很多个
+    /// 时间点，锁里只取好要用的、标上「推算中」，放到后台线程推算，推完再拿锁对一下定义
+    /// 没变才用（见 [`Self::finish_due`]）。推算期间别的任务、页面、事件都不用等。
     async fn fire_due(&self, now: DateTime<Utc>) {
         let mut work = Vec::new();
+        let mut jobs = Vec::new();
         {
             let mut runtime = self.runtime.lock().await;
             for (key, slot) in runtime.tasks.iter_mut() {
-                if !slot.entry.enabled || !slot.accepts_triggers() {
+                if !slot.entry.enabled || !slot.accepts_triggers() || slot.computing.is_some() {
                     continue;
                 }
                 let (Some(schedule), Some(first)) = (&slot.schedule, slot.next_due) else {
@@ -1034,25 +1065,43 @@ impl<H: AutomationHost> CoreAutomationService<H> {
                 } else {
                     0
                 };
-                let earlier = std::mem::take(&mut slot.pending_missed);
-                let times = due::collect(schedule, first, now, catch_up, earlier);
-                slot.next_due = schedule.next_after(times.until);
-                if !times.complete {
-                    // 没处理完：错过的先存着，下一秒接着累计，全部处理完再记成一条。
-                    // 检查到的时间点也先不往前挪，中途退出时重新算
-                    slot.pending_missed = times.missed;
+                if now - first < due::MISSED_AFTER {
+                    // 都是准点的：没几个，直接算
+                    let Some(times) =
+                        due::collect(schedule, first, now, catch_up, &AtomicBool::new(false))
+                    else {
+                        continue;
+                    };
+                    slot.next_due = schedule.next_after(times.until);
+                    slot.checked_until = times.until;
+                    slot.checked_dirty = true;
+                    work.push(DueWork {
+                        key: key.clone(),
+                        task_name: slot.entry.name.clone(),
+                        dir: slot.dir.clone(),
+                        keep_runs: settings.keep_runs,
+                        times,
+                    });
                     continue;
                 }
-                slot.checked_until = times.until;
-                slot.checked_dirty = true;
-                work.push(DueWork {
+                let abort = Arc::new(AtomicBool::new(false));
+                slot.computing = Some(abort.clone());
+                jobs.push(DueJob {
                     key: key.clone(),
-                    task_name: slot.entry.name.clone(),
-                    dir: slot.dir.clone(),
-                    keep_runs: settings.keep_runs,
-                    times,
+                    schedule: schedule.clone(),
+                    first,
+                    now,
+                    catch_up,
+                    version: slot.schedule_version,
+                    abort,
                 });
             }
+        }
+        for job in jobs {
+            let Some(service) = self.me.upgrade() else {
+                break;
+            };
+            tokio::spawn(async move { service.compute_due(job).await });
         }
         for item in work {
             self.handle_due(item).await;
@@ -1060,26 +1109,100 @@ impl<H: AutomationHost> CoreAutomationService<H> {
         self.save_checkpoints().await;
     }
 
+    /// 在后台线程推算一段错过的时间点，推完交给 [`Self::finish_due`]。
+    async fn compute_due(&self, job: DueJob) {
+        let DueJob {
+            key,
+            schedule,
+            first,
+            now,
+            catch_up,
+            version,
+            abort,
+        } = job;
+        let flag = abort.clone();
+        let times = tokio::task::spawn_blocking(move || {
+            due::collect(&schedule, first, now, catch_up, &flag).map(|times| (schedule, times))
+        })
+        .await
+        .ok()
+        .flatten();
+        self.finish_due(&key, version, &abort, times).await;
+    }
+
+    /// 后台推算回来：任务还在、定义没变（版本号对得上）才用，然后照常补跑、记错过、触发；
+    /// 变过的不用，下一秒按新的定义重新算。处理完才去掉「推算中」，这期间调度不再碰这个任务。
+    async fn finish_due(
+        &self,
+        key: &TaskKey,
+        version: u64,
+        abort: &Arc<AtomicBool>,
+        computed: Option<(Schedule, due::DueTimes)>,
+    ) {
+        let work = {
+            let mut runtime = self.runtime.lock().await;
+            let Some(slot) = runtime.tasks.get_mut(key) else {
+                return;
+            };
+            let usable = slot.schedule_version == version
+                && slot.entry.enabled
+                && slot.accepts_triggers()
+                && !abort.load(Ordering::Relaxed);
+            match computed.filter(|_| usable) {
+                Some((schedule, times)) => {
+                    slot.next_due = schedule.next_after(times.until);
+                    slot.checked_until = times.until;
+                    slot.checked_dirty = true;
+                    Some(DueWork {
+                        key: key.clone(),
+                        task_name: slot.entry.name.clone(),
+                        dir: slot.dir.clone(),
+                        keep_runs: slot.entry.settings.keep_runs,
+                        times,
+                    })
+                }
+                None => None,
+            }
+        };
+        if let Some(work) = work {
+            self.handle_due(work).await;
+            self.save_checkpoints().await;
+        }
+        // 只清自己标的「推算中」：中途被停下、又标了新一轮的，不动别人的
+        if let Some(slot) = self.runtime.lock().await.tasks.get_mut(key)
+            && slot
+                .computing
+                .as_ref()
+                .is_some_and(|mine| Arc::ptr_eq(mine, abort))
+        {
+            slot.computing = None;
+        }
+    }
+
     async fn handle_due(&self, work: DueWork) {
         let DueWork { key, task_name, dir, keep_runs, times } = work;
         let task_id = key.task_id.as_str();
         let mut missed = times.missed;
+        let mut over = times.missed_over;
         // 补跑；任务这期间被停用了（比如总执行次数用完）的，补不了就记为错过
         for at in times.catch_up {
             match self
                 .trigger(&key, engine::catch_up_trigger(at), TriggerMode::CatchUp)
                 .await
             {
-                Ok(engine::Accepted::Ignored) => missed.push(at),
+                Ok(engine::Accepted::Ignored) => match over.as_mut() {
+                    Some(range) => range.last = range.last.max(at),
+                    None => missed.push(at),
+                },
                 Ok(_) => {}
                 Err(error) => {
                     tracing::warn!(target: TARGET, task_id, error = %error, "catch-up trigger failed");
                 }
             }
         }
-        if !missed.is_empty()
+        if (!missed.is_empty() || over.is_some())
             && let Err(error) = self
-                .record_missed(&key.server_id, task_id, &task_name, &dir, keep_runs, missed)
+                .record_missed(&key, &task_name, &dir, keep_runs, missed, over)
                 .await
         {
             tracing::warn!(target: TARGET, task_id, error = %error, "failed to record missed runs");
@@ -1095,26 +1218,31 @@ impl<H: AutomationHost> CoreAutomationService<H> {
         self.changed(&key.server_id, task_id);
     }
 
-    /// 一段错过合成一条记录。错过不发提醒。
+    /// 一段错过合成一条记录。错过不发提醒。错过太多（`over`）时不逐个列出，只记头尾。
     async fn record_missed(
         &self,
-        server_id: &str,
-        task_id: &str,
+        key: &TaskKey,
         task_name: &str,
         dir: &Path,
         keep_runs: Option<u32>,
-        missed: sealantern_feature::server::automation::MissedTimes,
+        missed: MissedTimes,
+        over: Option<due::MissedRange>,
     ) -> Result<(), AutomationServiceError> {
-        let (Some(first), Some(last)) = (missed.first(), missed.last()) else {
-            return Ok(());
+        let (first, last) = match over {
+            Some(range) => (range.first, range.last),
+            None => match (missed.first(), missed.last()) {
+                (Some(first), Some(last)) => (first, last),
+                _ => return Ok(()),
+            },
         };
+        let task_id = key.task_id.as_str();
         // 这期间任务被删了（或正在删）：不再记
         let alive = self
             .runtime
             .lock()
             .await
             .tasks
-            .get(&TaskKey::new(server_id, task_id))
+            .get(key)
             .is_some_and(|slot| !slot.deleting);
         if !alive {
             return Ok(());
@@ -1122,7 +1250,11 @@ impl<H: AutomationHost> CoreAutomationService<H> {
         let mut run = engine::new_run(task_id, task_name, engine::schedule_trigger(), first, false);
         run.status = RunStatus::Missed;
         run.finished_at = Some(last);
-        run.missed = missed.into_segments();
+        if over.is_some() {
+            run.missed_over = Some(due::MISSED_MAX);
+        } else {
+            run.missed = missed.into_segments();
+        }
         let database = self.database(dir).await?;
         store::save_run(&database, &run)
             .await
@@ -1301,6 +1433,18 @@ fn step_number(actions: &[AutomationAction], id: &str) -> Option<u32> {
         None
     }
     walk(actions, id, &mut 1)
+}
+
+/// 放到后台推算的一段到期时间点（见 [`CoreAutomationService::fire_due`]）。
+struct DueJob {
+    key: TaskKey,
+    schedule: Schedule,
+    first: DateTime<Utc>,
+    now: DateTime<Utc>,
+    catch_up: u32,
+    /// 发起时任务的定时定义版本（[`Slot::schedule_version`]）。
+    version: u64,
+    abort: Arc<AtomicBool>,
 }
 
 /// 一个任务这次要处理的到期时间点。

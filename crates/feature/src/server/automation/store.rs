@@ -118,8 +118,12 @@ fn parse_enum<T: DeserializeOwned>(row: &Row<'_>, index: usize) -> rusqlite::Res
 const RUN_COLUMNS: &str = "id, task_id, task_name, task_deleted, trigger, queued_at, started_at, \
                            finished_at, status, error, steps, recordings, missed";
 
-/// 错过的时间点存成 `[[起点（秒）, 间隔（秒）, 个数], …]`，比逐个写时间短得多。
-fn missed_json(segments: &[TimeSegment]) -> SqlValue {
+/// 错过的时间点存成 `[[起点（秒）, 间隔（秒）, 个数], …]`，比逐个写时间短得多；
+/// 错过太多、没有逐个列出时存成 `{"over": 个数}`（见 [`AutomationRun::missed_over`]）。
+fn missed_json(segments: &[TimeSegment], over: Option<u32>) -> SqlValue {
+    if let Some(over) = over {
+        return json(&serde_json::json!({ "over": over }));
+    }
     if segments.is_empty() {
         return SqlValue::Null;
     }
@@ -136,12 +140,16 @@ fn missed_json(segments: &[TimeSegment]) -> SqlValue {
     json(&packed)
 }
 
-fn parse_missed(raw: Option<String>) -> Vec<TimeSegment> {
+fn parse_missed(raw: Option<String>) -> (Vec<TimeSegment>, Option<u32>) {
     let Some(raw) = raw else {
-        return Vec::new();
+        return (Vec::new(), None);
     };
-    let packed: Vec<[i64; 3]> = serde_json::from_str(&raw).unwrap_or_default();
-    packed
+    let value: serde_json::Value = serde_json::from_str(&raw).unwrap_or_default();
+    if let Some(over) = value.get("over").and_then(serde_json::Value::as_u64) {
+        return (Vec::new(), u32::try_from(over).ok());
+    }
+    let packed: Vec<[i64; 3]> = serde_json::from_value(value).unwrap_or_default();
+    let segments = packed
         .into_iter()
         .filter_map(|[start, step, count]| {
             Some(TimeSegment {
@@ -150,11 +158,13 @@ fn parse_missed(raw: Option<String>) -> Vec<TimeSegment> {
                 count: u32::try_from(count).ok()?,
             })
         })
-        .collect()
+        .collect();
+    (segments, None)
 }
 
 fn map_run(row: &Row<'_>) -> rusqlite::Result<AutomationRun> {
     let error: Option<String> = row.get(9)?;
+    let (missed, missed_over) = parse_missed(row.get(12)?);
     Ok(AutomationRun {
         id: row.get(0)?,
         task_id: row.get(1)?,
@@ -171,7 +181,8 @@ fn map_run(row: &Row<'_>) -> rusqlite::Result<AutomationRun> {
         },
         steps: parse_json(row, 10)?,
         recordings: parse_json(row, 11)?,
-        missed: parse_missed(row.get(12)?),
+        missed,
+        missed_over,
     })
 }
 
@@ -189,7 +200,7 @@ fn run_values(run: &AutomationRun) -> Vec<SqlValue> {
         run.error.as_ref().map_or(SqlValue::Null, json),
         json(&run.steps),
         json(&run.recordings),
-        missed_json(&run.missed),
+        missed_json(&run.missed, run.missed_over),
     ]
 }
 
@@ -588,6 +599,33 @@ pub async fn mark_task_deleted(
         .await
 }
 
+/// 任务文件在软件外面不见了（手删、移走）：记录标成已删除，但计数（已执行次数、没看过的
+/// 未执行条数）留着——文件放回来时 id 一样，就是同一个任务，次数接着算，不能当新任务。
+/// 只清掉「检查到的时间点」：不见的这段时间不算错过。在软件里删除任务用 [`mark_task_deleted`]。
+pub async fn mark_task_vanished(
+    database: &SqliteDatabase,
+    task_id: &str,
+) -> Result<(), PersistenceError> {
+    let task_id = task_id.to_owned();
+    database
+        .write("mark vanished automation task", move |transaction| {
+            transaction.execute(
+                "UPDATE automation_runs SET task_deleted = 1 WHERE task_id = ?1",
+                [&task_id],
+            )?;
+            transaction.execute(
+                "UPDATE automation_skips SET task_deleted = 1 WHERE task_id = ?1",
+                [&task_id],
+            )?;
+            transaction.execute(
+                "UPDATE automation_task_state SET checked_until = NULL WHERE task_id = ?1",
+                [&task_id],
+            )?;
+            Ok(())
+        })
+        .await
+}
+
 /// 标成已删除的任务又出现了（任务文件被放回来、恢复了备份）：记录去掉已删除标记。
 pub async fn unmark_task_deleted(
     database: &SqliteDatabase,
@@ -662,6 +700,7 @@ mod tests {
             steps: vec![],
             recordings: vec![],
             missed: vec![],
+            missed_over: None,
         }
     }
 

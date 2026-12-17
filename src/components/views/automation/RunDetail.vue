@@ -20,7 +20,14 @@ import {
   type RunRecord,
 } from "./runText";
 import RunStepList from "./RunStepList.vue";
-import { MISSED_SEGMENTS_SHOWN, missedCount, missedSegments, segmentText } from "./missedTimes";
+import {
+  MISSED_SEGMENTS_SHOWN,
+  missedCount,
+  missedOver,
+  missedRangeText,
+  missedSegments,
+  segmentText,
+} from "./missedTimes";
 import type { TimeSegment } from "@api/automation";
 
 const props = defineProps<{ record: RunRecord | null }>();
@@ -144,6 +151,20 @@ const timeList = computed(() => {
   let heading: string;
   let segments: TimeSegment[];
   const current = run.value;
+  const over = current ? missedOver(current) : null;
+  if (current && over !== null) {
+    // 太多了没有逐个列出：只写起止和「超过几次」
+    return {
+      heading: i18n.t("automation.run_detail_missed_times"),
+      lines: [
+        i18n.t("automation.missed_over_detail", {
+          range: missedRangeText(current),
+          n: over.toLocaleString(i18n.getLocale()),
+        }),
+      ],
+      more: 0,
+    };
+  }
   if (current && current.status === "missed" && missedCount(current) > 1) {
     heading = i18n.t("automation.run_detail_missed_times");
     segments = missedSegments(current);

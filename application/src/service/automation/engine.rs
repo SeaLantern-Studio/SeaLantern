@@ -182,6 +182,7 @@ pub(super) fn new_run(
         steps: Vec::new(),
         recordings: Vec::new(),
         missed: Vec::new(),
+        missed_over: None,
     }
 }
 

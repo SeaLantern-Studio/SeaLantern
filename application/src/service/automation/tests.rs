@@ -24,7 +24,7 @@ use sealantern_feature::server::automation::task_store;
 use tokio::sync::broadcast;
 
 use super::engine::{Accepted, TriggerMode, schedule_trigger};
-use super::{AutomationHost, CoreAutomationService, HostError, TaskKey};
+use super::{AutomationHost, CoreAutomationService, HostError, TaskKey, due};
 use crate::port::{AutomationService, DequeueTarget, InstanceService};
 use crate::service::{
     CoreInstanceService, CoreSettingsService, LogEvent, ServerLifecycleEvent, ServerLifecycleKind,
@@ -298,6 +298,25 @@ impl Fixture {
         if let Some(run) = active.first() {
             self.service.cancel(SERVER, task_id, &run.id).await.unwrap();
         }
+    }
+
+    /// 等后台推算错过时间点的都算完、处理完（见 `fire_due`：处理完才去掉「推算中」）。
+    async fn due_settled(&self) {
+        for _ in 0..500 {
+            let computing = self
+                .service
+                .runtime
+                .lock()
+                .await
+                .tasks
+                .values()
+                .any(|slot| slot.computing.is_some());
+            if !computing {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("missed times never finished computing");
     }
 
     /// 等这个任务没有正在执行和排队的。
@@ -1970,6 +1989,52 @@ async fn restart_after_gap(
     (task.id, base)
 }
 
+/// 每秒执行的任务停了两天：错过的超过上限，不逐个列出，记成一段「超过这么多次」；
+/// 补跑照样找得到最近的一次。
+#[tokio::test]
+async fn too_many_missed_times_become_one_unlisted_record() {
+    let fixture = Fixture::new(false).await;
+    let mut every_second = draft(vec![command("a1", "say hi", WhenUnmet::Skip)]);
+    every_second.trigger = AutomationTrigger::Schedule { cron_expression: "* * * * * *".into() };
+    every_second.settings.catch_up = true;
+    every_second.settings.catch_up_limit = 1;
+    let task = fixture.service.create(every_second).await.unwrap();
+    let now = chrono::DateTime::from_timestamp(chrono::Utc::now().timestamp(), 0).unwrap();
+    let base = now - chrono::Duration::days(2);
+    let database = sealantern_feature::server::open_instance_database(&fixture.dir)
+        .await
+        .unwrap();
+    sealantern_feature::server::automation::store::set_checked_until(
+        &database,
+        &task.id,
+        Some(base),
+    )
+    .await
+    .unwrap();
+    fixture.service.runtime.lock().await.tasks.clear();
+    fixture.service.reload_all().await.unwrap();
+
+    fixture.service.fire_due(now).await;
+    fixture.due_settled().await;
+    fixture.settle(&task.id).await;
+    let runs = fixture
+        .service
+        .task_runs(SERVER, &task.id, None, 500)
+        .await
+        .unwrap()
+        .runs;
+    let missed = runs
+        .iter()
+        .find(|run| run.status == RunStatus::Missed)
+        .unwrap();
+    assert!(missed.missed.is_empty());
+    assert_eq!(missed.missed_over, Some(due::MISSED_MAX));
+    assert_eq!(missed.started_at, base + chrono::Duration::seconds(1));
+    assert!(missed.finished_at.unwrap() > now - chrono::Duration::minutes(2));
+    // 补跑了最近的一次（服务器没开，那一步跳过），接着照常从现在往后算
+    assert!(runs.iter().any(|run| run.trigger.scheduled_at.is_some()));
+}
+
 #[tokio::test]
 async fn times_missed_while_not_running_become_one_record() {
     let fixture = Fixture::new(false).await;
@@ -1977,6 +2042,7 @@ async fn times_missed_while_not_running_become_one_record() {
     // base 之后第 1–10 分钟到期；第 10 分钟只晚了 30 秒，照常执行
     let now = base + chrono::Duration::minutes(10) + chrono::Duration::seconds(30);
     fixture.service.fire_due(now).await;
+    fixture.due_settled().await;
     fixture.settle(&task_id).await;
 
     let runs = fixture
@@ -2037,6 +2103,7 @@ async fn catch_up_runs_the_most_recent_missed_times() {
     let now = base + chrono::Duration::minutes(10) + chrono::Duration::seconds(90);
     let mut notices = fixture.notices();
     fixture.service.fire_due(now).await;
+    fixture.due_settled().await;
     fixture.settle(&task_id).await;
 
     let runs = fixture
@@ -2085,6 +2152,7 @@ async fn new_and_re_enabled_tasks_do_not_count_earlier_times_as_missed() {
         .await
         .unwrap();
     fixture.service.fire_due(chrono::Utc::now()).await;
+    fixture.due_settled().await;
     let runs = fixture
         .service
         .task_runs(SERVER, &task.id, None, 10)
@@ -2977,7 +3045,8 @@ async fn hand_edited_task_files() {
     assert_eq!(fixture.service.list(SERVER).await.unwrap().len(), 1);
 }
 
-/// 任务文件没了（手删）：记录标成已删除；放回来以后去掉标记。
+/// 任务文件没了（手删）：记录标成已删除；放回来以后去掉标记，已执行次数接着算（同一个 id
+/// 就是同一个任务）。
 #[tokio::test]
 async fn vanished_task_files_mark_their_runs() {
     let fixture = Fixture::new(false).await;
@@ -2987,7 +3056,12 @@ async fn vanished_task_files_mark_their_runs() {
         .create(draft(vec![command("a1", "say hi", WhenUnmet::Skip)]))
         .await
         .unwrap();
-    fixture.service.run_now(SERVER, &task.id).await.unwrap();
+    let task_key = key(&task.id);
+    fixture
+        .service
+        .trigger(&task_key, schedule_trigger(), TriggerMode::Auto)
+        .await
+        .unwrap();
     fixture.settle(&task.id).await;
     let path = task_store::tasks_dir(&fixture.dir).join("每日公告.yaml");
     let text = std::fs::read_to_string(&path).unwrap();
@@ -3002,7 +3076,9 @@ async fn vanished_task_files_mark_their_runs() {
     assert!(page.runs[0].task_deleted);
 
     std::fs::write(&path, text).unwrap();
-    assert_eq!(fixture.service.list(SERVER).await.unwrap().len(), 1);
+    let tasks = fixture.service.list(SERVER).await.unwrap();
+    assert_eq!(tasks.len(), 1);
+    assert_eq!(tasks[0].run_count, 1, "放回来的是同一个任务，次数不清零");
     let page = fixture
         .service
         .task_runs(SERVER, &task.id, None, 10)
