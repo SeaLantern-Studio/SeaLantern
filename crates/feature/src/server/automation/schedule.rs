@@ -219,8 +219,10 @@ fn follow_clock<Tz: TimeZone>(
     let mut from = after;
     // 从调钟那一刻接着找时，那一刻本身也算
     let mut inclusive = false;
-    // 每一轮跨过一次调钟；有限次数防止时区数据异常时一直找
-    for _ in 0..16 {
+    // 每一轮跨过一次调钟，直到找到或者表达式没有下一次（带年份的到头了）。远的（比如限定在
+    // 十几年后的某一年）要跨几十次调钟，不能按轮数截断。每一轮都往后推进，不会原地打转；
+    // 时区数据异常（调钟没有往后推进）时停下
+    loop {
         let offset = offset_at(from);
         let local = from.naive_utc() + offset;
         let probe = if inclusive {
@@ -231,13 +233,13 @@ fn follow_clock<Tz: TimeZone>(
         let candidate = Utc.from_utc_datetime(&(next_local(probe)? - offset));
         match offset_change(&offset_at, from, candidate, offset) {
             None => return Some(candidate),
-            Some(change) => {
+            Some(change) if change > from => {
                 from = change;
                 inclusive = true;
             }
+            Some(_) => return None,
         }
     }
-    None
 }
 
 /// `from` 之后、`to`（含）之前时差第一次和 `offset` 不同的时刻；没变过为空。
@@ -761,6 +763,32 @@ mod tests {
         assert_eq!(second, at(&zone, "2026-12-01 04:00:00"), "1 号");
         let third = schedule.next_after_in(&zone, second).unwrap();
         assert_eq!(third, at(&zone, "2026-12-07 04:00:00"), "下一个周一");
+    }
+
+    /// 限定在十几年后某一年的、跟着时钟走的计划：中间要跨几十次调钟，照样找得到第一次，
+    /// 那一年的调钟前后也照常；那一年过完就没有下一次了。
+    #[test]
+    fn far_future_years_across_many_clock_changes_are_found() {
+        let every_five = Schedule::parse("0 */5 * * * * 2040").unwrap();
+        let from = berlin("2026-01-15 12:00:00");
+        let started = std::time::Instant::now();
+        let first = every_five.next_after_in(&LinuxLikeBerlin, from);
+        assert_eq!(first, Some(berlin("2040-01-01 00:00:00")));
+        // 2040 年春天往前拨：01:55 之后是 03:00
+        let spring = every_five.next_after_in(&LinuxLikeBerlin, berlin("2040-03-25 01:55:00"));
+        assert_eq!(spring, Some(berlin("2040-03-25 03:00:00")));
+        let last = berlin("2040-12-31 23:55:00");
+        assert_eq!(every_five.next_after_in(&LinuxLikeBerlin, last), None);
+        // 不为了这个逐个换算：几十次调钟也只是毫秒级
+        assert!(started.elapsed() < std::time::Duration::from_secs(1), "{:?}", started.elapsed());
+
+        let hourly = Schedule::parse("0 0 * * * * 2045").unwrap();
+        assert_eq!(
+            hourly.next_after_in(&LinuxLikeBerlin, from),
+            Some(berlin("2045-01-01 00:00:00"))
+        );
+        let every = Schedule::parse("@every 30m").unwrap();
+        assert!(every.next_after_in(&LinuxLikeBerlin, from).is_some());
     }
 
     #[test]

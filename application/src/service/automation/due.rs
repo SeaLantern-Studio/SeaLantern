@@ -169,6 +169,56 @@ fn skip_ahead(
     Some(result)
 }
 
+/// 上次退出时还在排队、没开始的计划时间（`carried`，从早到晚，都比 `times` 里的早）按同样的
+/// 规则并进这一段：晚不到一分钟的照常触发；更晚的和这一段错过的放在一起，最近的几个补跑
+/// （补跑的总数还是不超过 `catch_up`），其余的记为错过。
+pub(super) fn merge_carried(
+    times: &mut DueTimes,
+    carried: &[DateTime<Utc>],
+    catch_up: u32,
+    now: DateTime<Utc>,
+) {
+    if carried.is_empty() {
+        return;
+    }
+    let missed_before = now - MISSED_AFTER;
+    let (late, on_time): (Vec<DateTime<Utc>>, Vec<DateTime<Utc>>) =
+        carried.iter().partition(|at| **at <= missed_before);
+    if !on_time.is_empty() {
+        let mut all = on_time;
+        all.append(&mut times.on_time);
+        times.on_time = all;
+    }
+    if late.is_empty() {
+        return;
+    }
+    // 这一段里已经有错过的（比它们晚）：补跑轮不到它们
+    let room = if times.missed.is_empty() && times.missed_over.is_none() {
+        (catch_up as usize).saturating_sub(times.catch_up.len())
+    } else {
+        0
+    };
+    let split = late.len().saturating_sub(room);
+    let (to_miss, to_catch) = late.split_at(split);
+    if !to_catch.is_empty() {
+        let mut all = to_catch.to_vec();
+        all.append(&mut times.catch_up);
+        times.catch_up = all;
+    }
+    if let Some(&earliest) = to_miss.first() {
+        match times.missed_over.as_mut() {
+            Some(range) => range.first = range.first.min(earliest),
+            None => {
+                let mut missed = MissedTimes::default();
+                for at in to_miss.iter().copied().chain(times.missed.iter()) {
+                    missed.push(at);
+                }
+                times.missed = missed;
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use chrono::{Duration, TimeZone};
@@ -276,6 +326,44 @@ mod tests {
     fn stops_when_the_task_changes_midway() {
         let stop = AtomicBool::new(true);
         assert!(collect_with(every_minute, at(0), at(100_000), 0, MISSED_MAX, &stop).is_none());
+    }
+
+    /// 上次退出时排队的：和这次错过的放在一起，最近的补跑，补跑总数不超过设置。
+    #[test]
+    fn carried_queue_joins_the_catch_up_rules() {
+        // 没有新到期的：两个都晚了一分钟以上，补跑 1 次时只补最近的，另一个记错过
+        let now = at(30);
+        let mut due = DueTimes { until: now, ..DueTimes::default() };
+        merge_carried(&mut due, &[at(10), at(11)], 1, now);
+        assert_eq!(due.catch_up, vec![at(11)]);
+        assert_eq!(due.missed.iter().collect::<Vec<_>>(), vec![at(10)]);
+
+        // 新到期的已经占满补跑名额：排队的都记错过，排在这段错过的前面
+        let mut due = collect_with(every_minute, at(20), at(25), 2, MISSED_MAX, &go()).unwrap();
+        merge_carried(&mut due, &[at(10)], 2, at(25));
+        assert_eq!(due.catch_up, vec![at(23), at(24)]);
+        assert_eq!(due.missed.first(), Some(at(10)));
+        assert_eq!(due.missed.count(), 4);
+
+        // 新到期的不够补跑名额：排队的补上，顺序从早到晚
+        let mut due = collect_with(every_minute, at(20), at(21), 3, MISSED_MAX, &go()).unwrap();
+        merge_carried(&mut due, &[at(10), at(11)], 3, at(21));
+        assert_eq!(due.catch_up, vec![at(10), at(11), at(20)]);
+        assert!(due.missed.is_empty());
+        assert_eq!(due.on_time, vec![at(21)]);
+
+        // 刚退出又打开（晚不到一分钟）：照常触发
+        let now = at(10) + Duration::seconds(20);
+        let mut due = DueTimes { until: now, ..DueTimes::default() };
+        merge_carried(&mut due, &[at(10)], 0, now);
+        assert_eq!(due.on_time, vec![at(10)]);
+        assert!(due.missed.is_empty() && due.catch_up.is_empty());
+
+        // 错过太多没有逐个列出时：这一段从排队的那个开始算
+        let mut due = collect_with(every_minute, at(20), at(1000), 1, 100, &go()).unwrap();
+        merge_carried(&mut due, &[at(10)], 1, at(1000));
+        assert_eq!(due.missed_over.unwrap().first, at(10));
+        assert_eq!(due.catch_up, vec![at(999)]);
     }
 
     #[test]

@@ -73,6 +73,12 @@ struct FakeHost {
     backup_release: tokio::sync::Notify,
     /// 软件语言。
     language: std::sync::Mutex<String>,
+    /// 发命令时一直不返回（像命令发出去之前软件就退出了）；命令照样记下（记的是「要发」）。
+    command_hangs: std::sync::atomic::AtomicBool,
+    /// 用这个宿主的服务（查发命令时是哪一次执行在发）。
+    service: std::sync::OnceLock<std::sync::Weak<CoreAutomationService<FakeHost>>>,
+    /// 每条命令是哪个任务的哪个计划时间的执行发的（[`RunTrigger::planned_at`]，不是定时的为空）。
+    sent: std::sync::Mutex<Vec<(String, Option<chrono::DateTime<chrono::Utc>>)>>,
 }
 
 fn log_event(line: &str) -> LogEvent {
@@ -106,7 +112,21 @@ impl FakeHost {
             backup_waits: std::sync::atomic::AtomicBool::new(false),
             backup_release: tokio::sync::Notify::new(),
             language: std::sync::Mutex::new("zh-CN".into()),
+            command_hangs: std::sync::atomic::AtomicBool::new(false),
+            service: std::sync::OnceLock::new(),
+            sent: std::sync::Mutex::new(Vec::new()),
         }
+    }
+
+    /// 命令按（任务、计划时间）数：每个计划时间实际发了几次。
+    fn sent_per_planned(&self) -> HashMap<(String, chrono::DateTime<chrono::Utc>), usize> {
+        let mut counts = HashMap::new();
+        for (task_id, at) in self.sent.lock().unwrap().iter() {
+            if let Some(at) = at {
+                *counts.entry((task_id.clone(), *at)).or_default() += 1;
+            }
+        }
+        counts
     }
 
     /// 像服务器进程拉起或退出：拉起时是新的一次启动。
@@ -240,8 +260,29 @@ impl AutomationHost for FakeHost {
     }
 
     async fn send_command(&self, server_id: &str, command: &str) -> Result<(), HostError> {
+        // 哪一次执行在发：这台服务器上正在执行、动作里有这条命令的那个任务
+        if let Some(service) = self.service.get().and_then(std::sync::Weak::upgrade) {
+            let runtime = service.runtime.lock().await;
+            let sender = runtime.tasks.iter().find_map(|(key, slot)| {
+                let active = slot.active.as_ref()?;
+                let has = slot.entry.actions.iter().any(|action| {
+                    matches!(action, AutomationAction::Command { text, .. } if text.trim() == command)
+                });
+                (key.server_id == server_id && has)
+                    .then(|| (key.task_id.clone(), active.run.trigger.planned_at))
+            });
+            if let Some(sender) = sender {
+                self.sent.lock().unwrap().push(sender);
+            }
+        }
         self.commands.lock().unwrap().push(command.into());
         self.command_servers.lock().unwrap().push(server_id.into());
+        if self
+            .command_hangs
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            std::future::pending::<()>().await;
+        }
         let reply = self.replies.lock().unwrap().get(command).cloned();
         if let Some(line) = reply {
             self.print(&line);
@@ -341,6 +382,7 @@ impl Fixture {
             .unwrap();
         let service =
             CoreAutomationService::new(instance, FakeHost::new(print_ready), capabilities);
+        let _ = service.host.service.set(Arc::downgrade(&service));
         Self { service, dir, _root: TempRoot(root) }
     }
 
@@ -361,6 +403,7 @@ impl Fixture {
         }
         let service =
             CoreAutomationService::new(instance, FakeHost::new(false), HostCapabilities::DESKTOP);
+        let _ = service.host.service.set(Arc::downgrade(&service));
         Self {
             service,
             dir,
@@ -927,7 +970,7 @@ async fn automatic_triggers_while_running_are_skipped_and_noticed_once() {
     assert_eq!(
         fixture
             .service
-            .trigger(&key(&task.id), schedule_trigger(), TriggerMode::Auto)
+            .trigger(&key(&task.id), schedule_trigger(), TriggerMode::Auto, None)
             .await
             .unwrap(),
         Accepted::Started
@@ -935,7 +978,7 @@ async fn automatic_triggers_while_running_are_skipped_and_noticed_once() {
     assert_eq!(
         fixture
             .service
-            .trigger(&key(&task.id), schedule_trigger(), TriggerMode::Auto)
+            .trigger(&key(&task.id), schedule_trigger(), TriggerMode::Auto, None)
             .await
             .unwrap(),
         Accepted::Skipped
@@ -943,7 +986,7 @@ async fn automatic_triggers_while_running_are_skipped_and_noticed_once() {
     assert_eq!(
         fixture
             .service
-            .trigger(&key(&task.id), schedule_trigger(), TriggerMode::Auto)
+            .trigger(&key(&task.id), schedule_trigger(), TriggerMode::Auto, None)
             .await
             .unwrap(),
         Accepted::Skipped
@@ -1000,7 +1043,7 @@ async fn queue_limit_and_rate_limit_apply_to_automatic_triggers() {
         results.push(
             fixture
                 .service
-                .trigger(&key(&task.id), schedule_trigger(), TriggerMode::Auto)
+                .trigger(&key(&task.id), schedule_trigger(), TriggerMode::Auto, None)
                 .await
                 .unwrap(),
         );
@@ -1045,7 +1088,7 @@ async fn queue_limit_and_rate_limit_apply_to_automatic_triggers() {
     assert_eq!(
         fixture
             .service
-            .trigger(&key(&task.id), schedule_trigger(), TriggerMode::Auto)
+            .trigger(&key(&task.id), schedule_trigger(), TriggerMode::Auto, None)
             .await
             .unwrap(),
         Accepted::Ignored
@@ -1065,7 +1108,7 @@ async fn rate_limit_skips_triggers_beyond_the_per_minute_limit() {
         assert_eq!(
             fixture
                 .service
-                .trigger(&key(&task.id), schedule_trigger(), TriggerMode::Auto)
+                .trigger(&key(&task.id), schedule_trigger(), TriggerMode::Auto, None)
                 .await
                 .unwrap(),
             expected
@@ -1095,7 +1138,7 @@ async fn reaching_max_runs_disables_the_task() {
     for _ in 0..2 {
         fixture
             .service
-            .trigger(&key(&task.id), schedule_trigger(), TriggerMode::Auto)
+            .trigger(&key(&task.id), schedule_trigger(), TriggerMode::Auto, None)
             .await
             .unwrap();
         fixture.settle(&task.id).await;
@@ -1128,7 +1171,7 @@ async fn re_enabling_the_file_while_the_app_is_closed_recounts() {
     let task = fixture.service.create(limited).await.unwrap();
     fixture
         .service
-        .trigger(&key(&task.id), schedule_trigger(), TriggerMode::Auto)
+        .trigger(&key(&task.id), schedule_trigger(), TriggerMode::Auto, None)
         .await
         .unwrap();
     fixture.settle(&task.id).await;
@@ -1144,7 +1187,7 @@ async fn re_enabling_the_file_while_the_app_is_closed_recounts() {
     assert_eq!(
         fixture
             .service
-            .trigger(&key(&task.id), schedule_trigger(), TriggerMode::Auto)
+            .trigger(&key(&task.id), schedule_trigger(), TriggerMode::Auto, None)
             .await
             .unwrap(),
         Accepted::Started
@@ -1207,6 +1250,36 @@ async fn disabling_after_max_runs_respects_later_changes() {
     assert_eq!(entries[0].name, "外面改的");
 }
 
+/// 按开始执行的方式记一次（执行记录和次数一起写，见 `commit_start`），`epoch` 是开始时的清零代号。
+async fn count_started(
+    fixture: &Fixture,
+    task_id: &str,
+    counter: &Arc<super::RunCounter>,
+    epoch: u64,
+) {
+    let database = sealantern_feature::server::open_instance_database(&fixture.dir)
+        .await
+        .unwrap();
+    let run = super::engine::new_run(
+        task_id,
+        "任务",
+        schedule_trigger(),
+        super::engine::record_time(),
+        false,
+    );
+    let count = super::engine::StartCount {
+        counter: counter.clone(),
+        epoch,
+        done: None,
+    };
+    assert!(
+        fixture
+            .service
+            .commit_start(&database, &run, Some(&count))
+            .await
+    );
+}
+
 /// 开始执行时内存里先加，数据库里的 +1 后到：中间清零过的话，这一次算清零之前的，不加到
 /// 清零之后（不然重启后次数多一次，少跑一次）。
 #[tokio::test]
@@ -1227,17 +1300,11 @@ async fn a_count_from_before_a_reset_is_not_added_after_it() {
         .update(SERVER, &task.id, limited, None)
         .await
         .unwrap();
-    fixture
-        .service
-        .count_started(&fixture.dir, &task.id, &counter, started_at)
-        .await;
+    count_started(&fixture, &task.id, &counter, started_at).await;
     assert_eq!(fixture.run_count(&task.id).await, 0);
 
     // 清零之后开始的照常算
-    fixture
-        .service
-        .count_started(&fixture.dir, &task.id, &counter, counter.epoch())
-        .await;
+    count_started(&fixture, &task.id, &counter, counter.epoch()).await;
     assert_eq!(fixture.run_count(&task.id).await, 1);
 }
 
@@ -1253,7 +1320,7 @@ async fn a_late_count_does_not_bring_back_a_deleted_task() {
         .unwrap();
     fixture
         .service
-        .trigger(&key(&task.id), schedule_trigger(), TriggerMode::Auto)
+        .trigger(&key(&task.id), schedule_trigger(), TriggerMode::Auto, None)
         .await
         .unwrap();
     // 触发返回时这一次已经记上了
@@ -1275,10 +1342,7 @@ async fn a_late_count_does_not_bring_back_a_deleted_task() {
             .unwrap()
             .contains_key(&key(&task.id))
     );
-    fixture
-        .service
-        .count_started(&fixture.dir, &task.id, &counter, started_at)
-        .await;
+    count_started(&fixture, &task.id, &counter, started_at).await;
     let database = sealantern_feature::server::open_instance_database(&fixture.dir)
         .await
         .unwrap();
@@ -1298,7 +1362,7 @@ async fn a_task_file_put_back_keeps_its_count_unless_it_was_re_enabled() {
     let task = fixture.service.create(limited).await.unwrap();
     fixture
         .service
-        .trigger(&key(&task.id), schedule_trigger(), TriggerMode::Auto)
+        .trigger(&key(&task.id), schedule_trigger(), TriggerMode::Auto, None)
         .await
         .unwrap();
     fixture.settle(&task.id).await;
@@ -1528,7 +1592,7 @@ async fn a_task_being_deleted_accepts_no_triggers() {
     assert_eq!(
         fixture
             .service
-            .trigger(&key(&task.id), schedule_trigger(), TriggerMode::Auto)
+            .trigger(&key(&task.id), schedule_trigger(), TriggerMode::Auto, None)
             .await,
         Err(AutomationServiceError::TaskNotFound)
     );
@@ -1684,7 +1748,8 @@ async fn deleting_checks_the_version_seen_when_confirming() {
     );
 }
 
-/// 删除前重读：确定文件已经没了才照常删；读不出来（没权限）时不知道文件现在是什么，不删。
+/// 删除时文件已经不在原来的地方了（删了、移走了）：什么都不删，重新读一遍，告诉页面任务
+/// 已经不在了；读不出来（没权限）时不知道文件现在是什么，不删。
 #[tokio::test]
 async fn deleting_checks_why_the_file_cannot_be_read() {
     let fixture = Fixture::new(false).await;
@@ -1712,8 +1777,23 @@ async fn deleting_checks_why_the_file_cannot_be_read() {
 
     let gone = create(&fixture).await;
     std::fs::remove_file(path_of(&fixture, &gone).await).unwrap();
-    fixture.service.delete(SERVER, &gone, None).await.unwrap();
+    assert_eq!(
+        fixture.service.delete(SERVER, &gone, None).await,
+        Err(AutomationServiceError::TaskNotFound)
+    );
     assert_eq!(fixture.service.get(SERVER, &gone).await.unwrap(), None);
+
+    // 移走（改了名字）：新的位置上的文件不删，任务还在，让页面刷新后重新确认
+    let moved = create(&fixture).await;
+    let from = path_of(&fixture, &moved).await;
+    let to = from.with_file_name("移走了.yaml");
+    std::fs::rename(&from, &to).unwrap();
+    assert_eq!(
+        fixture.service.delete(SERVER, &moved, None).await,
+        Err(AutomationServiceError::FileChanged)
+    );
+    assert!(to.exists());
+    assert!(fixture.service.get(SERVER, &moved).await.unwrap().is_some());
 
     #[cfg(unix)]
     {
@@ -1806,7 +1886,7 @@ async fn rewriting_a_file_beyond_the_size_limit_keeps_the_original() {
     let task_key = key(&task.id);
     let accepted = fixture
         .service
-        .trigger(&task_key, schedule_trigger(), TriggerMode::Auto)
+        .trigger(&task_key, schedule_trigger(), TriggerMode::Auto, None)
         .await;
     assert_eq!(accepted.unwrap(), Accepted::Started);
     fixture.settle(&task.id).await;
@@ -1815,7 +1895,7 @@ async fn rewriting_a_file_beyond_the_size_limit_keeps_the_original() {
     assert_eq!(fixture.run_count(&task.id).await, 1);
     let accepted = fixture
         .service
-        .trigger(&task_key, schedule_trigger(), TriggerMode::Auto)
+        .trigger(&task_key, schedule_trigger(), TriggerMode::Auto, None)
         .await;
     assert_eq!(accepted.unwrap(), Accepted::Ignored);
 }
@@ -2416,6 +2496,77 @@ async fn output_of_the_previous_process_is_not_this_start() {
     assert_eq!(fixture.service.ready_state(SERVER).as_deref(), Some("3.0"));
 }
 
+/// 连着启动两次、事件处理积压：新进程的启动完成先处理到，前一次启动的「已启动」后处理到，
+/// 不清掉新进程的启动完成（不会让监听超时，也不会让新进程的第二行 Done 再触发一次）。
+#[tokio::test]
+async fn a_late_started_event_of_an_earlier_launch_keeps_the_new_ready_state() {
+    let fixture = Fixture::new(false).await;
+    fixture.host().set_running(true);
+    let earlier = fixture.host().last_run();
+    let newer = fixture.host().new_run(SERVER);
+    assert!(
+        fixture
+            .service
+            .note_ready(SERVER, newer, "2.0".into())
+            .await
+    );
+    // 积压的：前一次启动的「已启动」现在才处理
+    fixture.service.note_lifecycle(SERVER, earlier, true);
+    assert_eq!(fixture.service.ready_state(SERVER).as_deref(), Some("2.0"));
+    // 新进程又输出一行 Done：不算新的启动完成
+    assert!(
+        !fixture
+            .service
+            .note_ready(SERVER, newer, "2.0".into())
+            .await
+    );
+    // 这一次自己的「已启动」晚到也不清
+    fixture.service.note_lifecycle(SERVER, newer, true);
+    assert_eq!(fixture.service.ready_state(SERVER).as_deref(), Some("2.0"));
+    // 之后又启动了一次：清掉
+    let third = fixture.host().new_run(SERVER);
+    fixture.service.note_lifecycle(SERVER, third, true);
+    assert_eq!(fixture.service.ready_state(SERVER), None);
+}
+
+/// 「启动并等待启动完成」等的期间进程被换掉（停了又被别的地方启动）：等的那个进程晚到的
+/// Done 不算，这一步失败，后面的命令不发给新进程。
+#[tokio::test]
+async fn waiting_for_startup_fails_when_the_process_is_replaced() {
+    let fixture = Fixture::new(false).await;
+    let task = fixture
+        .service
+        .create(draft(vec![
+            AutomationAction::Start {
+                id: "s".into(),
+                wait_ready: true,
+                timeout_seconds: 30,
+                when_unmet: WhenUnmet::Fail,
+            },
+            say("a", "after"),
+        ]))
+        .await
+        .unwrap();
+    fixture.service.run_now(SERVER, &task.id).await.unwrap();
+    while !fixture.host().calls().contains(&"start") {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let waited = fixture.host().last_run();
+    // 换了进程，原来那个的 Done 晚到
+    fixture.host().new_run(SERVER);
+    fixture
+        .host()
+        .print_from(waited, "[12:00:00 INFO]: Done (1.0s)! For help, type \"help\"");
+    let started = std::time::Instant::now();
+    fixture.settle(&task.id).await;
+    assert!(started.elapsed() < Duration::from_secs(5));
+    let run = fixture.only_run(&task.id).await;
+    assert_eq!(run.status, RunStatus::Failed, "{run:?}");
+    assert_eq!(run.error.as_ref().unwrap().message.code, "server_exited");
+    assert!(fixture.host().commands().is_empty());
+}
+
 /// 「重启并等待启动完成」：旧进程关闭前输出的 Done 不算，等到新进程自己的才往下执行。
 #[tokio::test]
 async fn restart_and_wait_ignores_the_previous_process() {
@@ -2481,7 +2632,7 @@ async fn variables_cannot_add_extra_commands() {
     );
     fixture
         .service
-        .trigger(&key(&task.id), trigger, TriggerMode::Auto)
+        .trigger(&key(&task.id), trigger, TriggerMode::Auto, None)
         .await
         .unwrap();
     fixture.settle(&task.id).await;
@@ -2876,7 +3027,16 @@ async fn restart_after_gap(
     fixture: &Fixture,
     settings: AutomationSettings,
 ) -> (String, chrono::DateTime<chrono::Utc>) {
-    let mut every_minute = draft(vec![command("a1", "say hi", WhenUnmet::Skip)]);
+    restart_after_gap_with(fixture, settings, vec![command("a1", "say hi", WhenUnmet::Skip)]).await
+}
+
+/// [`restart_after_gap`]，任务的动作是 `actions`。
+async fn restart_after_gap_with(
+    fixture: &Fixture,
+    settings: AutomationSettings,
+    actions: Vec<AutomationAction>,
+) -> (String, chrono::DateTime<chrono::Utc>) {
+    let mut every_minute = draft(actions);
     every_minute.trigger = AutomationTrigger::Schedule { cron_expression: "0 * * * * *".into() };
     every_minute.settings = settings;
     let task = fixture.service.create(every_minute).await.unwrap();
@@ -3085,7 +3245,7 @@ async fn times_already_started_before_an_exit_are_not_repeated_or_counted_missed
     };
     let (task_id, base) = restart_after_gap(&fixture, settings).await;
     let minute = |m: i64| base + chrono::Duration::minutes(m);
-    // 退出前第 9 分钟的补跑已经开始了，没执行完
+    // 退出前第 9 分钟的补跑已经开始了（和开始时一样记下），没执行完
     let mut started = super::engine::new_run(
         &task_id,
         "每日公告",
@@ -3097,7 +3257,7 @@ async fn times_already_started_before_an_exit_are_not_repeated_or_counted_missed
     let database = sealantern_feature::server::open_instance_database(&fixture.dir)
         .await
         .unwrap();
-    sealantern_feature::server::automation::store::save_run(&database, &started)
+    sealantern_feature::server::automation::store::start_run(&database, &started, true)
         .await
         .unwrap();
 
@@ -3137,8 +3297,8 @@ async fn times_already_started_before_an_exit_are_not_repeated_or_counted_missed
 }
 
 /// 补跑处理到一半时软件退出（整个运行时直接停掉，停在不同的地方），重新启动后再到期一次：
-/// 每个计划时间都有着落（执行过、中断或记成错过），而且只有一次；实际发出的命令不比
-/// 执行记录多（同一个计划时间不会执行两遍）。
+/// 每个计划时间都有着落（执行过、中断或记成错过），而且只有一次；按任务和计划时间逐个核对
+/// 实际发出的命令：每个计划时间最多发一次，执行成功的正好一次。
 #[test]
 fn exiting_in_the_middle_of_catch_up_neither_repeats_nor_loses_times() {
     for iteration in 0..16u64 {
@@ -3198,7 +3358,7 @@ fn exiting_in_the_middle_of_catch_up_neither_repeats_nor_loses_times() {
             (ids, base, now, service)
         });
         first.shutdown_timeout(Duration::from_millis(0));
-        let commands_before = service.host.commands().len();
+        let sent_before = service.host.sent_per_planned();
         std::mem::forget(service);
 
         let second = tokio::runtime::Builder::new_multi_thread()
@@ -3217,7 +3377,10 @@ fn exiting_in_the_middle_of_catch_up_neither_repeats_nor_loses_times() {
             for id in &ids {
                 fixture.settle(id).await;
             }
-            let mut executed = 0;
+            let mut sent = sent_before.clone();
+            for (key, count) in fixture.host().sent_per_planned() {
+                *sent.entry(key).or_default() += count;
+            }
             for id in &ids {
                 let runs = fixture
                     .service
@@ -3243,7 +3406,10 @@ fn exiting_in_the_middle_of_catch_up_neither_repeats_nor_loses_times() {
                             .planned_at
                             .expect("scheduled runs know their time");
                         *seen.entry(at).or_default() += 1;
-                        executed += 1;
+                        let commands = sent.get(&(id.clone(), at)).copied().unwrap_or(0);
+                        if run.status == RunStatus::Succeeded {
+                            assert_eq!(commands, 1, "iteration {iteration}, {id} at {at}");
+                        }
                     }
                 }
                 // 空档里的 10 个、第一次到期时准点的第 11 分钟、重启后到期的第 12 分钟
@@ -3257,11 +3423,601 @@ fn exiting_in_the_middle_of_catch_up_neither_repeats_nor_loses_times() {
                 }
                 assert_eq!(seen.len(), 12, "iteration {iteration}: {seen:?}");
             }
-            let commands = commands_before + fixture.host().commands().len();
-            assert!(commands <= executed, "iteration {iteration}: {commands} > {executed}");
+            // 同一个计划时间的命令不会发两遍
+            for ((id, at), count) in &sent {
+                assert_eq!(*count, 1, "iteration {iteration}: {id} at {at} sent {count} times");
+            }
         });
         second.shutdown_timeout(Duration::from_millis(100));
     }
+}
+
+// ---------------------------------------------------------------- 计划时间的状态
+
+/// 直接在实例数据库上执行一条语句（模拟数据库出错：把表改名，之后改回来）。
+async fn sql(fixture: &Fixture, statement: &str) {
+    let database = sealantern_feature::server::open_instance_database(&fixture.dir)
+        .await
+        .unwrap();
+    database
+        .execute(statement, Vec::<sealantern_infra::persistence::SqlValue>::new())
+        .await
+        .unwrap();
+}
+
+const PLANNED_AWAY: &str = "ALTER TABLE automation_planned RENAME TO automation_planned_away";
+const PLANNED_BACK: &str = "ALTER TABLE automation_planned_away RENAME TO automation_planned";
+
+/// 像软件重新启动那样：内存里的任务清掉，从任务文件和数据库重新读。
+async fn reopen(fixture: &Fixture) {
+    fixture.service.runtime.lock().await.tasks.clear();
+    fixture.service.reload_all().await.unwrap();
+}
+
+async fn saved_checkpoint(
+    fixture: &Fixture,
+    task_id: &str,
+) -> Option<chrono::DateTime<chrono::Utc>> {
+    let database = sealantern_feature::server::open_instance_database(&fixture.dir)
+        .await
+        .unwrap();
+    sealantern_feature::server::automation::store::checked_until(&database, task_id)
+        .await
+        .unwrap()
+}
+
+async fn all_runs(fixture: &Fixture, task_id: &str) -> Vec<AutomationRun> {
+    fixture
+        .service
+        .task_runs(SERVER, task_id, None, 200)
+        .await
+        .unwrap()
+        .runs
+}
+
+/// 一条错过记录里的所有时间点。
+fn missed_times(run: &AutomationRun) -> Vec<chrono::DateTime<chrono::Utc>> {
+    let mut times = Vec::new();
+    for segment in &run.missed {
+        for index in 0..segment.count {
+            times.push(
+                segment.start
+                    + chrono::Duration::seconds(i64::from(segment.step_seconds) * i64::from(index)),
+            );
+        }
+    }
+    times
+}
+
+/// 等这台假服务器至少收到 `count` 条命令。
+async fn commands_reach(fixture: &Fixture, count: usize) {
+    for _ in 0..500 {
+        if fixture.host().commands().len() >= count {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("expected {count} commands, got {:?}", fixture.host().commands());
+}
+
+/// 在 `root` 下建好测试服务器，像软件上次检查到 `base` 后就没再运行；返回任务和 `base`。
+/// 用两个服务（同一个目录）模拟退出前后：前一个丢掉不管，像软件突然退出。
+async fn exit_scenario(
+    root: &Path,
+    settings: AutomationSettings,
+    actions: Vec<AutomationAction>,
+) -> (Fixture, String, chrono::DateTime<chrono::Utc>) {
+    let fixture = Fixture::at(root, true).await;
+    fixture.host().set_running(true);
+    let (task_id, base) = restart_after_gap_with(&fixture, settings, actions).await;
+    (fixture, task_id, base)
+}
+
+/// 退出后重新启动：新的服务读同一个目录，先把上次没跑完的记成中断。
+async fn restarted(root: &Path) -> Fixture {
+    let fixture = Fixture::at(root, false).await;
+    fixture.host().set_running(true);
+    fixture.service.recover().await;
+    fixture
+}
+
+fn temp_root(name: &str) -> PathBuf {
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let root = std::env::temp_dir()
+        .join(format!("sealantern-automation-{name}-{}-{stamp}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    root
+}
+
+/// 补跑用完总执行次数、自动停用：同一批错过的照样记下，检查到的时间点清掉。软件关着时在
+/// 文件里重新启用（哪怕检查到的时间点还没来得及清掉），从那时算起：停用期间的不补跑、
+/// 不记错过，次数重新算。
+#[tokio::test]
+async fn auto_disabling_during_catch_up_keeps_the_missed_and_starts_over_when_re_enabled() {
+    let fixture = Fixture::new(false).await;
+    let settings = AutomationSettings {
+        catch_up: true,
+        catch_up_limit: 1,
+        max_runs: Some(1),
+        ..AutomationSettings::default()
+    };
+    let (task_id, base) = restart_after_gap(&fixture, settings).await;
+    let minute = |m: i64| base + chrono::Duration::minutes(m);
+    // 第 1–5 分钟都晚了一分钟以上：补跑第 5 分钟（用完次数，停用），1–4 记错过
+    fixture
+        .service
+        .fire_due(minute(5) + chrono::Duration::seconds(70))
+        .await;
+    fixture.due_settled().await;
+    fixture.settle(&task_id).await;
+    let runs = all_runs(&fixture, &task_id).await;
+    let missed: Vec<_> = runs
+        .iter()
+        .filter(|run| run.status == RunStatus::Missed)
+        .collect();
+    assert_eq!(missed.len(), 1, "{runs:#?}");
+    assert_eq!(missed_times(missed[0]), (1..=4).map(minute).collect::<Vec<_>>());
+    let executed: Vec<_> = runs
+        .iter()
+        .filter_map(|run| (run.status != RunStatus::Missed).then_some(run.trigger.planned_at))
+        .collect();
+    assert_eq!(executed, vec![Some(minute(5))]);
+    assert!(!task_entries(&fixture.dir).await[0].enabled);
+    assert_eq!(saved_checkpoint(&fixture, &task_id).await, None);
+
+    // 停用后、检查到的时间点清掉之前软件就退出了的样子；关着时在文件里改回启用
+    let database = sealantern_feature::server::open_instance_database(&fixture.dir)
+        .await
+        .unwrap();
+    sealantern_feature::server::automation::store::set_checked_until(
+        &database,
+        &task_id,
+        Some(minute(5) + chrono::Duration::seconds(70)),
+    )
+    .await
+    .unwrap();
+    fixture
+        .edit_file(&task_id, |entry| entry.enabled = true)
+        .await;
+    reopen(&fixture).await;
+    assert_eq!(fixture.run_count(&task_id).await, 0);
+    fixture
+        .service
+        .fire_due(chrono::Utc::now() + chrono::Duration::seconds(2))
+        .await;
+    fixture.due_settled().await;
+    fixture.settle(&task_id).await;
+    let after = all_runs(&fixture, &task_id).await;
+    assert_eq!(
+        after
+            .iter()
+            .filter(|run| run.status == RunStatus::Missed)
+            .count(),
+        1,
+        "停用期间的不记错过：{after:#?}"
+    );
+    assert!(
+        after
+            .iter()
+            .all(|run| run.trigger.scheduled_at.is_none_or(|at| at == minute(5))),
+        "停用期间的不补跑：{after:#?}"
+    );
+}
+
+/// 只保留最近 1 条记录：排队补跑的都执行完、记录被裁掉，在下一次到期前重新启动，已经执行过的
+/// 计划时间不会再执行（逐个计划时间核对实际发出的命令）。
+#[tokio::test]
+async fn trimmed_history_does_not_bring_back_finished_queue_runs() {
+    let fixture = Fixture::new(false).await;
+    fixture.host().set_running(true);
+    let settings = AutomationSettings {
+        catch_up: true,
+        catch_up_limit: 3,
+        when_running: WhenRunning::Queue,
+        keep_runs: Some(1),
+        ..AutomationSettings::default()
+    };
+    let (task_id, base) = restart_after_gap_with(
+        &fixture,
+        settings,
+        vec![command("a1", "say hi", WhenUnmet::Skip), wait("w", 1)],
+    )
+    .await;
+    let minute = |m: i64| base + chrono::Duration::minutes(m);
+    let now = minute(3) + chrono::Duration::seconds(70);
+    fixture.service.fire_due(now).await;
+    fixture.due_settled().await;
+    fixture.settle(&task_id).await;
+    assert_eq!(all_runs(&fixture, &task_id).await.len(), 1);
+    // 第 1–3 分钟补跑，第 4 分钟晚 10 秒照常触发，都排在第一次后面
+    let sent = fixture.host().sent_per_planned();
+    for m in 1..=4 {
+        assert_eq!(sent.get(&(task_id.clone(), minute(m))), Some(&1), "minute {m}: {sent:?}");
+    }
+
+    reopen(&fixture).await;
+    fixture
+        .service
+        .fire_due(now + chrono::Duration::seconds(10))
+        .await;
+    fixture.due_settled().await;
+    fixture.settle(&task_id).await;
+    assert_eq!(fixture.host().sent_per_planned(), sent);
+    assert_eq!(fixture.host().commands().len(), 4);
+}
+
+/// 队列满时没执行的（已经记了未执行）：前面还有排队的时候软件退出，重新启动后它不会再执行、
+/// 也不会再记一次；退出时还在排队、没开始的按规则重算（这里不补跑，记成错过）。
+#[tokio::test]
+async fn a_skipped_time_is_not_redone_when_an_earlier_one_was_still_queued() {
+    let root = temp_root("queue-full");
+    let _cleanup = TempRoot(root.clone());
+    let settings = AutomationSettings {
+        when_running: WhenRunning::Queue,
+        queue_limit: 1,
+        ..AutomationSettings::default()
+    };
+    let actions = vec![command("a1", "say hi", WhenUnmet::Skip), wait("w", 30)];
+    let (first, task_id, base) = exit_scenario(&root, settings, actions).await;
+    let minute = |m: i64| base + chrono::Duration::minutes(m);
+    let five = chrono::Duration::seconds(5);
+    first.service.fire_due(minute(1) + five).await;
+    first.service.fire_due(minute(2) + five).await;
+    first.service.fire_due(minute(3) + five).await;
+    let skips = first
+        .service
+        .skipped_triggers(SERVER, &task_id, None, 10)
+        .await
+        .unwrap()
+        .items;
+    assert_eq!(skips.len(), 1);
+    assert_eq!(skips[0].reason, SkipReason::QueueFull);
+    assert_eq!(skips[0].trigger.planned_at, Some(minute(3)));
+    // 突然退出：第 1 分钟还在执行，第 2 分钟在排队
+    let first_sent = first.host().sent_per_planned();
+    std::mem::forget(first);
+
+    // 第 4 分钟之前重新启动：第 2 分钟晚了一分钟以上
+    let second = restarted(&root).await;
+    second
+        .service
+        .fire_due(minute(3) + chrono::Duration::seconds(30))
+        .await;
+    second.due_settled().await;
+    second.settle(&task_id).await;
+    assert!(second.host().commands().is_empty());
+    assert_eq!(first_sent.get(&(task_id.clone(), minute(1))), Some(&1));
+    let runs = all_runs(&second, &task_id).await;
+    let missed: Vec<_> = runs
+        .iter()
+        .filter(|run| run.status == RunStatus::Missed)
+        .collect();
+    assert_eq!(missed.len(), 1, "{runs:#?}");
+    assert_eq!(missed_times(missed[0]), vec![minute(2)]);
+    assert!(
+        runs.iter()
+            .all(|run| run.trigger.planned_at != Some(minute(3)))
+    );
+    assert_eq!(
+        second
+            .service
+            .skipped_triggers(SERVER, &task_id, None, 10)
+            .await
+            .unwrap()
+            .items
+            .len(),
+        1
+    );
+    let database = sealantern_feature::server::open_instance_database(&second.dir)
+        .await
+        .unwrap();
+    assert!(
+        sealantern_feature::server::automation::store::pending_planned(
+            &database,
+            &task_id,
+            chrono::Utc::now()
+        )
+        .await
+        .unwrap()
+        .is_empty()
+    );
+}
+
+/// 用户从队列里移出的：永久取消，移出后马上退出、重新启动也不会再执行；没被移出、随退出丢掉
+/// 的排队按规则重算（这里补跑）。
+#[tokio::test]
+async fn a_removed_queue_run_stays_removed_after_a_restart() {
+    let root = temp_root("dequeue");
+    let _cleanup = TempRoot(root.clone());
+    let settings = AutomationSettings {
+        when_running: WhenRunning::Queue,
+        queue_limit: 5,
+        catch_up: true,
+        catch_up_limit: 5,
+        ..AutomationSettings::default()
+    };
+    let actions = vec![command("a1", "say hi", WhenUnmet::Skip), wait("w", 30)];
+    let (first, task_id, base) = exit_scenario(&root, settings, actions).await;
+    let minute = |m: i64| base + chrono::Duration::minutes(m);
+    let five = chrono::Duration::seconds(5);
+    for m in 1..=3 {
+        first.service.fire_due(minute(m) + five).await;
+    }
+    let queued = first.service.active_runs(SERVER, &task_id).await.unwrap();
+    assert_eq!(queued.len(), 3);
+    let second_minute = queued
+        .iter()
+        .find(|run| run.trigger.planned_at == Some(minute(2)))
+        .unwrap()
+        .id
+        .clone();
+    first
+        .service
+        .dequeue(SERVER, &task_id, DequeueTarget::Runs(vec![second_minute]))
+        .await
+        .unwrap();
+    let first_sent = first.host().sent_per_planned();
+    std::mem::forget(first);
+
+    // 第 4 分钟之前重新启动：第 3 分钟晚不到一分钟，照常触发
+    let second = restarted(&root).await;
+    second
+        .service
+        .fire_due(minute(3) + chrono::Duration::seconds(30))
+        .await;
+    second.due_settled().await;
+    commands_reach(&second, 1).await;
+    second.cancel_current(&task_id).await;
+    second.settle(&task_id).await;
+    let sent = second.host().sent_per_planned();
+    assert_eq!(first_sent.get(&(task_id.clone(), minute(1))), Some(&1));
+    assert_eq!(sent.get(&(task_id.clone(), minute(3))), Some(&1), "{sent:?}");
+    assert_eq!(sent.get(&(task_id.clone(), minute(2))), None, "{sent:?}");
+    assert_eq!(second.host().commands().len(), 1);
+    let runs = all_runs(&second, &task_id).await;
+    assert!(runs.iter().all(|run| run.status != RunStatus::Missed), "{runs:#?}");
+}
+
+/// 总执行次数 1 次：开始执行时执行记录、次数、计划时间一起记下，记下之后才发命令。发命令前后
+/// 软件退出（处理进度还没写）：重新启动后这次记成中断、次数已经用了，不会再发（用户定：结果
+/// 不确定的不重来），也不会当成错过。
+#[tokio::test]
+async fn a_start_is_recorded_before_its_command_and_is_not_redone() {
+    let root = temp_root("start-window");
+    let _cleanup = TempRoot(root.clone());
+    let settings = AutomationSettings {
+        catch_up: true,
+        catch_up_limit: 1,
+        max_runs: Some(1),
+        ..AutomationSettings::default()
+    };
+    let (first, task_id, base) =
+        exit_scenario(&root, settings, vec![command("a1", "say hi", WhenUnmet::Skip)]).await;
+    let minute = |m: i64| base + chrono::Duration::minutes(m);
+    first
+        .host()
+        .command_hangs
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    // 拿着 `sync_lock`：用完次数后的自动停用、处理进度都卡在后面，像在这时退出
+    let hold = first.service.sync_lock.lock().await;
+    let service = first.service.clone();
+    let at = minute(1) + chrono::Duration::seconds(5);
+    let due = tokio::spawn(async move { service.fire_due(at).await });
+    commands_reach(&first, 1).await;
+    let database = sealantern_feature::server::open_instance_database(&first.dir)
+        .await
+        .unwrap();
+    let started = all_runs(&first, &task_id).await;
+    assert_eq!(started.len(), 1);
+    assert_eq!(started[0].trigger.planned_at, Some(minute(1)));
+    assert_eq!(
+        sealantern_feature::server::automation::store::counters(&database, &task_id)
+            .await
+            .unwrap()
+            .run_count,
+        1
+    );
+    assert_eq!(saved_checkpoint(&first, &task_id).await, Some(base));
+    due.abort();
+    drop(hold);
+    std::mem::forget(first);
+
+    let second = restarted(&root).await;
+    second
+        .service
+        .fire_due(minute(2) + chrono::Duration::seconds(70))
+        .await;
+    second.due_settled().await;
+    second.settle(&task_id).await;
+    assert!(second.host().commands().is_empty());
+    let runs = all_runs(&second, &task_id).await;
+    let interrupted: Vec<_> = runs
+        .iter()
+        .filter(|run| run.status == RunStatus::Interrupted)
+        .collect();
+    assert_eq!(interrupted.len(), 1, "{runs:#?}");
+    assert_eq!(interrupted[0].trigger.planned_at, Some(minute(1)));
+    // 第 1 分钟开始过：不算错过；第 2 分钟次数已经用完，补不了，记错过
+    let missed: Vec<_> = runs
+        .iter()
+        .filter(|run| run.status == RunStatus::Missed)
+        .collect();
+    assert_eq!(missed.len(), 1, "{runs:#?}");
+    assert_eq!(missed_times(missed[0]), vec![minute(2)]);
+    assert_eq!(second.run_count(&task_id).await, 1);
+}
+
+/// 数据库出错时：读不出哪些计划时间处理过，这一段先不处理（不当成都没处理过），进度留着，
+/// 好了以后接着处理；开始执行记不进数据库的不执行（不发命令），记成失败；排队的转成执行时
+/// 记不下，仍算没开始，重新启动后按规则重算，只发一次。
+#[tokio::test]
+async fn database_failures_neither_repeat_nor_lose_planned_times() {
+    let fixture = Fixture::new(false).await;
+    fixture.host().set_running(true);
+    let settings = AutomationSettings {
+        catch_up: true,
+        catch_up_limit: 2,
+        when_running: WhenRunning::Queue,
+        ..AutomationSettings::default()
+    };
+    let (task_id, base) = restart_after_gap_with(
+        &fixture,
+        settings,
+        vec![command("a1", "say hi", WhenUnmet::Skip), wait("w", 1)],
+    )
+    .await;
+    let minute = |m: i64| base + chrono::Duration::minutes(m);
+    let now = minute(2) + chrono::Duration::seconds(70);
+
+    // 读不出处理过哪些：不处理，进度退回去
+    sql(&fixture, PLANNED_AWAY).await;
+    fixture.service.fire_due(now).await;
+    fixture.due_settled().await;
+    assert!(fixture.host().commands().is_empty());
+    assert!(all_runs(&fixture, &task_id).await.is_empty());
+    assert_eq!(
+        fixture
+            .service
+            .runtime
+            .lock()
+            .await
+            .tasks
+            .get(&key(&task_id))
+            .unwrap()
+            .next_due,
+        Some(minute(1))
+    );
+    assert_eq!(saved_checkpoint(&fixture, &task_id).await, Some(base));
+
+    // 好了以后接着处理：第 1 分钟开始，第 2 分钟排队；排队的转成执行时又记不下
+    sql(&fixture, PLANNED_BACK).await;
+    fixture.service.fire_due(now).await;
+    fixture.due_settled().await;
+    sql(&fixture, PLANNED_AWAY).await;
+    fixture.settle(&task_id).await;
+    let sent = fixture.host().sent_per_planned();
+    assert_eq!(sent.get(&(task_id.clone(), minute(1))), Some(&1));
+    assert_eq!(sent.get(&(task_id.clone(), minute(2))), None, "记不下的不执行：{sent:?}");
+    let runs = all_runs(&fixture, &task_id).await;
+    let failed = runs
+        .iter()
+        .find(|run| run.trigger.planned_at == Some(minute(2)))
+        .unwrap();
+    assert_eq!(failed.status, RunStatus::Failed);
+    assert_eq!(failed.error.as_ref().unwrap().message.code, "record_failed");
+    assert!(failed.steps.is_empty());
+    assert_eq!(fixture.run_count(&task_id).await, 1);
+
+    // 准点触发时记不下：返回出错，不发命令
+    assert_eq!(
+        fixture
+            .service
+            .trigger(
+                &key(&task_id),
+                super::engine::planned_trigger(minute(3)),
+                TriggerMode::Auto,
+                None
+            )
+            .await,
+        Err(AutomationServiceError::StorageFailed)
+    );
+    fixture.settle(&task_id).await;
+    assert_eq!(fixture.host().commands().len(), 1);
+
+    // 重新启动：第 2、3 分钟（第 3 分钟在第一次处理时晚 10 秒、照常排队）还记着「待开始」，
+    // 按规则补跑、照常触发，各只发这一次
+    sql(&fixture, PLANNED_BACK).await;
+    reopen(&fixture).await;
+    fixture
+        .service
+        .fire_due(now + chrono::Duration::seconds(5))
+        .await;
+    fixture.due_settled().await;
+    fixture.settle(&task_id).await;
+    let sent = fixture.host().sent_per_planned();
+    assert_eq!(sent.get(&(task_id.clone(), minute(1))), Some(&1), "{sent:?}");
+    assert_eq!(sent.get(&(task_id.clone(), minute(2))), Some(&1), "{sent:?}");
+    assert_eq!(sent.get(&(task_id.clone(), minute(3))), Some(&1), "{sent:?}");
+    assert_eq!(fixture.host().commands().len(), 3);
+}
+
+/// 一台服务器正在恢复备份（或者恢复在等着开始）时，别的服务器的定时照常准点，调度不等它；
+/// 这台服务器到期的先不处理，进度留着，恢复完再算。
+#[tokio::test]
+async fn a_restore_on_one_server_does_not_hold_up_other_servers() {
+    const OTHER: &str = "other";
+    let fixture = Fixture::new(false).await;
+    fixture.host().set_running(true);
+    fixture
+        .host()
+        .running
+        .lock()
+        .unwrap()
+        .insert(OTHER.into(), true);
+    let other_dir = fixture.dir.parent().unwrap().join(OTHER);
+    std::fs::create_dir_all(&other_dir).unwrap();
+    InstanceService::create(fixture.service.instance.as_ref(), spec_for(OTHER, other_dir))
+        .await
+        .unwrap();
+    let every_minute = |server: &str, text: &str| {
+        let mut task = draft(vec![command("a1", text, WhenUnmet::Skip)]);
+        task.server_id = server.into();
+        task.trigger = AutomationTrigger::Schedule { cron_expression: "0 * * * * *".into() };
+        task
+    };
+    let here = fixture
+        .service
+        .create(every_minute(SERVER, "say here"))
+        .await
+        .unwrap();
+    let there = fixture
+        .service
+        .create(every_minute(OTHER, "say there"))
+        .await
+        .unwrap();
+    let due_at = |task_id: &str| {
+        let service = fixture.service.clone();
+        let key = TaskKey::new(if task_id == here.id { SERVER } else { OTHER }, task_id);
+        async move {
+            service
+                .runtime
+                .lock()
+                .await
+                .tasks
+                .get(&key)
+                .unwrap()
+                .next_due
+                .unwrap()
+        }
+    };
+    let first = due_at(&here.id).await.max(due_at(&there.id).await);
+    let now = first + chrono::Duration::seconds(5);
+
+    // 这台服务器的恢复已经开始（拿着门），调度到它时拿不到
+    let gate = fixture.service.restore_gate(SERVER).write_owned().await;
+    tokio::time::timeout(Duration::from_secs(2), fixture.service.fire_due(now))
+        .await
+        .expect("另一台服务器的恢复不该挡住调度");
+    commands_reach(&fixture, 1).await;
+    assert_eq!(fixture.host().commands(), vec!["say there"]);
+    assert!(due_at(&here.id).await <= now, "进度留着，没有跳过");
+
+    // 恢复完再处理（和调度一样每次检查都看一遍：两个任务建在整分钟两边时，这台的上一个
+    // 时间点晚了一分钟以上，在后台推算，推完才轮到它）
+    drop(gate);
+    for _ in 0..100 {
+        fixture.service.fire_due(now).await;
+        fixture.due_settled().await;
+        if fixture.host().commands().len() >= 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    commands_reach(&fixture, 2).await;
+    assert_eq!(fixture.host().commands(), vec!["say there", "say here"]);
 }
 
 // ---------------------------------------------------------------- 恢复备份
@@ -3336,7 +4092,7 @@ async fn restoring_a_backup_stops_this_servers_tasks_first() {
     assert_eq!(
         fixture
             .service
-            .trigger(&key(&task.id), schedule_trigger(), TriggerMode::Auto)
+            .trigger(&key(&task.id), schedule_trigger(), TriggerMode::Auto, None)
             .await
             .unwrap(),
         Accepted::Ignored
@@ -3362,6 +4118,8 @@ async fn restoring_a_backup_stops_this_servers_tasks_first() {
 
     let run = fixture.only_run(&task.id).await;
     assert_eq!(run.status, RunStatus::Cancelled, "{run:?}");
+    // 写明是因为恢复备份取消的，和手动取消区分
+    assert_eq!(run.error.as_ref().unwrap().message.code, "cancelled_for_restore");
     assert_eq!(fixture.host().commands(), vec!["say one"]);
 
     // 恢复完照常执行
@@ -3376,6 +4134,69 @@ async fn restoring_a_backup_stops_this_servers_tasks_first() {
         .runs;
     assert_eq!(runs.len(), 2);
     assert!(runs.iter().all(|run| run.status != RunStatus::Running));
+}
+
+/// 「先停服务器、备份、再启动」正在备份时要恢复这台服务器的备份：备份照常写完，但不再把服务器
+/// 启动回来（恢复优先，不然恢复会因为服务器在运行而做不成）；这次记成因恢复备份取消。
+/// 手动取消的照旧只是「已取消」，不带原因。
+#[tokio::test]
+async fn a_restore_waits_for_an_ongoing_backup_but_the_server_is_not_started_again() {
+    let fixture = Fixture::new(false).await;
+    fixture.host().set_running(true);
+    fixture
+        .host()
+        .backup_waits
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    let task = fixture
+        .service
+        .create(draft(vec![backup(BackupWhenRunning::StopAndResume)]))
+        .await
+        .unwrap();
+    fixture.service.run_now(SERVER, &task.id).await.unwrap();
+    wait_cancellable(&fixture, &task.id, false).await;
+    assert_eq!(fixture.host().calls(), vec!["stop"]);
+
+    let service = fixture.service.clone();
+    let pausing = tokio::spawn(async move { service.pause_for_restore(SERVER).await });
+    while !fixture.service.is_restoring(SERVER) {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    // 恢复在等这次执行结束；备份写完
+    fixture.host().backup_release.notify_one();
+    let pause = tokio::time::timeout(Duration::from_secs(5), pausing)
+        .await
+        .expect("恢复等到备份写完就能开始")
+        .unwrap();
+    assert_eq!(fixture.host().calls(), vec!["stop", "backup"]);
+    assert!(!fixture.host().is_running(SERVER).await.unwrap(), "不再启动服务器");
+    fixture.service.reload_after_restore(SERVER).await;
+    drop(pause);
+
+    let run = fixture.only_run(&task.id).await;
+    assert_eq!(run.status, RunStatus::Cancelled, "{run:?}");
+    assert_eq!(run.error.as_ref().unwrap().message.code, "cancelled_for_restore");
+    let step = &run.steps[0];
+    assert_eq!(step.status, StepStatus::Succeeded);
+    assert_eq!(step.message.as_ref().unwrap().code, "backup_done_not_resumed");
+    assert!(fixture.host().commands().is_empty());
+
+    // 手动取消：还是只有「已取消」
+    fixture
+        .host()
+        .backup_waits
+        .store(false, std::sync::atomic::Ordering::Relaxed);
+    let waiting = fixture
+        .service
+        .create(draft(vec![wait("w", 30)]))
+        .await
+        .unwrap();
+    fixture.service.run_now(SERVER, &waiting.id).await.unwrap();
+    fixture.first_step_started(&waiting.id).await;
+    fixture.cancel_current(&waiting.id).await;
+    fixture.settle(&waiting.id).await;
+    let cancelled = fixture.only_run(&waiting.id).await;
+    assert_eq!(cancelled.status, RunStatus::Cancelled);
+    assert_eq!(cancelled.error, None);
 }
 
 /// 恢复失败也要放开，之后照常执行。
@@ -3457,7 +4278,7 @@ async fn notify_action_sends_a_message_notice() {
     trigger.kind = RunTriggerKind::Event;
     fixture
         .service
-        .trigger(&key(&task.id), trigger, TriggerMode::Auto)
+        .trigger(&key(&task.id), trigger, TriggerMode::Auto, None)
         .await
         .unwrap();
     fixture.settle(&task.id).await;
@@ -3594,7 +4415,7 @@ async fn planned_times_stop_at_the_remaining_run_count() {
     let task = fixture.service.create(limited).await.unwrap();
     fixture
         .service
-        .trigger(&key(&task.id), schedule_trigger(), TriggerMode::Auto)
+        .trigger(&key(&task.id), schedule_trigger(), TriggerMode::Auto, None)
         .await
         .unwrap();
     fixture.settle(&task.id).await;
@@ -4345,7 +5166,7 @@ async fn vanished_task_files_mark_their_runs() {
     let task_key = key(&task.id);
     fixture
         .service
-        .trigger(&task_key, schedule_trigger(), TriggerMode::Auto)
+        .trigger(&task_key, schedule_trigger(), TriggerMode::Auto, None)
         .await
         .unwrap();
     fixture.settle(&task.id).await;
@@ -4411,7 +5232,7 @@ async fn re_enabling_in_the_file_restarts_the_count() {
     let auto = || {
         fixture
             .service
-            .trigger(&task_key, schedule_trigger(), TriggerMode::Auto)
+            .trigger(&task_key, schedule_trigger(), TriggerMode::Auto, None)
     };
     assert_eq!(auto().await.unwrap(), Accepted::Started);
     fixture.settle(&task.id).await;
@@ -4443,7 +5264,7 @@ async fn a_running_task_whose_file_vanishes_stops_taking_triggers() {
     let auto = || {
         fixture
             .service
-            .trigger(&task_key, schedule_trigger(), TriggerMode::Auto)
+            .trigger(&task_key, schedule_trigger(), TriggerMode::Auto, None)
     };
     assert_eq!(auto().await.unwrap(), Accepted::Started);
     fixture.first_step_started(&task.id).await;
@@ -4469,7 +5290,7 @@ async fn queued_runs_hold_quota_until_they_start_or_leave() {
     let auto = || {
         fixture
             .service
-            .trigger(&task_key, schedule_trigger(), TriggerMode::Auto)
+            .trigger(&task_key, schedule_trigger(), TriggerMode::Auto, None)
     };
 
     assert_eq!(auto().await.unwrap(), Accepted::Started);

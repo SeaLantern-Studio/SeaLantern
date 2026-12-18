@@ -172,14 +172,16 @@ impl BackupService for CoreBackupService {
             move |_server_id: &str| server.server_stopped(&instance)
         };
 
-        // 先确认这个备份在、是这台服务器的，再停自动任务：无效的请求不打断它们
-        let known =
-            sealantern_feature::backup::get_backup_list(server_id.to_owned(), layout.clone())
-                .await
-                .map_err(BackupError::from)?;
-        if !known.iter().any(|item| item.id == backup_id) {
-            return Err(BackupError::NotFound.into());
-        }
+        // 先确认这个备份在、是这台服务器的，压缩包在、解得开、内容齐，解到临时目录，再停自动
+        // 任务：无效的请求、缺包损坏的备份不打断它们（停下来的那段时间也只剩替换文件）
+        let prepared = sealantern_feature::backup::prepare_restore(
+            backup_id.to_owned(),
+            server_id.to_owned(),
+            directory,
+            layout.clone(),
+        )
+        .await
+        .map_err(BackupError::from)?;
         let hook = self.restore_hook.get().and_then(Weak::upgrade);
         let pause = match &hook {
             Some(hook) => Some(hook.before_restore(server_id).await),
@@ -187,16 +189,11 @@ impl BackupService for CoreBackupService {
         };
 
         // 等自动任务停下期间服务器可能又被启动了：恢复里面会再查一次，那时在运行就不恢复
-        let restored = sealantern_feature::backup::restore_backup(
-            backup_id.to_owned(),
-            server_id.to_owned(),
-            directory,
-            layout,
-            check_server_stopped,
-        )
-        .await
-        .map_err(BackupError::from)
-        .map_err(Into::into);
+        let restored =
+            sealantern_feature::backup::apply_restore(prepared, layout, check_server_stopped)
+                .await
+                .map_err(BackupError::from)
+                .map_err(Into::into);
         if let Some(hook) = &hook {
             hook.after_restore(server_id).await;
         }
@@ -246,6 +243,108 @@ mod tests {
         let instance = Arc::new(CoreInstanceService::new(settings.clone()));
         let server = Arc::new(CoreServerService::new(instance.clone(), settings.clone()));
         CoreBackupService::new(instance, server, settings)
+    }
+
+    /// 数恢复前停自动任务的次数。
+    #[derive(Default)]
+    struct CountingHook(std::sync::atomic::AtomicUsize);
+
+    #[async_trait]
+    impl RestoreHook for CountingHook {
+        async fn before_restore(&self, _server_id: &str) -> Box<dyn Send> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Box::new(())
+        }
+
+        async fn after_restore(&self, _server_id: &str) {}
+    }
+
+    /// 备份清单还在、压缩包丢了或坏了：在停下自动任务之前就发现，不打断它们；好的备份才停。
+    #[tokio::test]
+    async fn broken_backups_are_found_before_tasks_are_stopped() {
+        use sealantern_contract::backup::{BackupContentType, BackupFormat, CompressionLevel};
+        use sealantern_core::instance::{InstanceSpec, LocalLaunch, StartupMode};
+
+        let root = tempdir().expect("create temp dir");
+        let manager =
+            sealantern_feature::config::SettingsManager::load(root.path().join("settings.json"))
+                .await
+                .expect("create settings manager");
+        let settings = Arc::new(crate::service::CoreSettingsService::with_manager(manager));
+        let instance = Arc::new(CoreInstanceService::new(settings.clone()));
+        let server = Arc::new(CoreServerService::new(instance.clone(), settings.clone()));
+        let directory = root.path().join("instances").join("srv");
+        std::fs::create_dir_all(directory.join("world")).unwrap();
+        std::fs::write(directory.join("world/level.dat"), b"old").unwrap();
+        InstanceService::create(
+            instance.as_ref(),
+            InstanceSpec {
+                id: InstanceId::new("srv").unwrap(),
+                name: "测试服".into(),
+                aliases: Vec::new(),
+                core_type: "paper".into(),
+                core_version: "1.20.4".into(),
+                game_version: "1.20.4".into(),
+                required_java: None,
+                directory: directory.clone(),
+                port: 25565,
+                max_memory_mib: 1024,
+                min_memory_mib: 512,
+                created_at_unix_secs: 0,
+                last_started_at_unix_secs: None,
+                server_metadata: None,
+                launch: LocalLaunch {
+                    startup_mode: StartupMode::Jar,
+                    startup_target: Some(directory.join("server.jar")),
+                    custom_command: None,
+                    custom_executable: None,
+                    custom_arguments: Vec::new(),
+                    java_executable: None,
+                    jvm_arguments: Vec::new(),
+                },
+            },
+        )
+        .await
+        .unwrap();
+        let service = CoreBackupService::new(instance, server, settings);
+        let hook = Arc::new(CountingHook::default());
+        let as_hook: Arc<dyn RestoreHook> = hook.clone();
+        service.set_restore_hook(Arc::downgrade(&as_hook));
+        let stopped = || hook.0.load(std::sync::atomic::Ordering::SeqCst);
+
+        let backup = service
+            .create(CreateBackupRequest {
+                server_id: "srv".into(),
+                contents: vec![BackupContentType::World],
+                format: BackupFormat::Zip,
+                compression_level: CompressionLevel::Low,
+                name: None,
+            })
+            .await
+            .unwrap();
+        let archive = service
+            .directory(Some("srv"))
+            .await
+            .unwrap()
+            .server_dir
+            .map(std::path::PathBuf::from)
+            .unwrap()
+            .join(format!("{}.zip", backup.id));
+        let good = std::fs::read(&archive).unwrap();
+
+        std::fs::remove_file(&archive).unwrap();
+        assert!(service.restore(&backup.id, "srv").await.is_err());
+        assert_eq!(stopped(), 0, "缺包时不停自动任务");
+
+        std::fs::write(&archive, b"not a zip").unwrap();
+        assert!(service.restore(&backup.id, "srv").await.is_err());
+        assert_eq!(stopped(), 0, "损坏时不停自动任务");
+
+        std::fs::write(&archive, &good).unwrap();
+        std::fs::write(directory.join("world/level.dat"), b"new").unwrap();
+        service.restore(&backup.id, "srv").await.unwrap();
+        assert_eq!(stopped(), 1);
+        assert_eq!(std::fs::read(directory.join("world/level.dat")).unwrap(), b"old");
     }
 
     #[tokio::test]

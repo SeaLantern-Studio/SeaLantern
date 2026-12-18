@@ -202,6 +202,15 @@ const problem = computed(() => {
     };
   }
   if (!current.error) return null;
+  // 取消不是执行出错：带原因的（因恢复备份取消）写成原因，用警告色
+  if (current.status === "cancelled") {
+    return {
+      heading: i18n.t("automation.run_detail_reason"),
+      text: errorText(current.error),
+      hint: "",
+      warning: true,
+    };
+  }
   return {
     heading: i18n.t("automation.run_detail_error"),
     text: errorText(current.error),

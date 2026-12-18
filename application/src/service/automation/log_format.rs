@@ -292,13 +292,14 @@ impl<H: AutomationHost> CoreAutomationService<H> {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// 服务器启动或停止：上一次运行的校准结果和启动完成作废。晚到的旧消息不动新的：
-    /// 「已启动」晚于这次的启动完成到时不清掉它，旧进程的停止晚于新进程启动到时也不清。
+    /// 服务器启动或停止：上一次运行的校准结果和启动完成作废。晚到的旧消息不动新的
+    /// （启动编号只增不减）：「已启动」晚于这次的启动完成到时不清掉它，更早那次启动的
+    /// 「已启动」积压到新进程启动完成之后才处理到也不清，旧进程的停止晚于新进程启动到时也不清。
     pub(super) fn note_lifecycle(&self, server_id: &str, run: u64, started: bool) {
         let mut logs = self.lock_logs();
         if logs.get(server_id).is_some_and(|entry| {
             if started {
-                entry.run != run
+                entry.run < run
             } else {
                 entry.run <= run
             }

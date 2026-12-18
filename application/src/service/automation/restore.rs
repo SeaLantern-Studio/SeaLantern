@@ -6,7 +6,10 @@
 //!   等这些执行和处理进度的写入都结束（它们拿着这台服务器的「门」的读锁，恢复拿写锁），
 //!   恢复才替换文件，旧执行不会把记录写进被换掉的旧数据库。
 //! - 恢复结束（成功或失败）后：按现在的文件和数据库重新读这台服务器的任务和次数，
-//!   再放开。之后到期的照常按错过、补跑的规则处理。
+//!   处理进度按软件现在的写回去（备份里记着的不算），再放开。之后到期的照常按错过、补跑的
+//!   规则处理。
+//! - 已经开始、不能中途停的「停服务器、备份、再启动」：备份照常写完，但不再启动服务器，
+//!   恢复照样在服务器停着时才做（见 `engine` 的备份动作）。
 //! - 恢复期间这台服务器的任务不能新建、修改、删除、启用停用：文件所在的目录马上要被换掉，
 //!   改了也会丢。
 //!
@@ -110,6 +113,10 @@ impl<H: AutomationHost> CoreAutomationService<H> {
                 if let Some(active) = &slot.active
                     && !*active.cancel.borrow()
                 {
+                    // 记录上写明是因为恢复备份取消的，和手动取消区分
+                    active
+                        .for_restore
+                        .store(true, std::sync::atomic::Ordering::SeqCst);
                     let _ = active.cancel.send(true);
                     changed = true;
                 }
@@ -130,6 +137,10 @@ impl<H: AutomationHost> CoreAutomationService<H> {
             for (key, slot) in runtime.tasks.iter_mut() {
                 if key.server_id == server_id {
                     slot.started = None;
+                    // 数据库可能换成了备份里的：处理进度按软件现在的写进去，备份里记着的
+                    // 计划时间状态（那时排队的等）不再算数，免得重新启动后补跑早就处理过的
+                    slot.checked_dirty = true;
+                    slot.carried.clear();
                 }
             }
         }
@@ -143,6 +154,7 @@ impl<H: AutomationHost> CoreAutomationService<H> {
                 tracing::warn!(target: TARGET, server_id, error = %error, "server not found after restore");
             }
         }
+        self.save_checkpoints().await;
         self.changed(server_id, "");
     }
 }
