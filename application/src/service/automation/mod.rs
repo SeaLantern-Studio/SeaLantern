@@ -199,7 +199,18 @@ impl Slot {
                 (Some(schedule), true) => schedule.next_after(saved.checked_until),
                 _ => None,
             };
-            slot.carried = saved.pending;
+            // 启用着的从检查到的时间点往后重新推算，晚于它的排队会再算到，只带上之前的；
+            // 因次数用完停用的不再推算，排着的都带上
+            slot.carried = if slot.entry.enabled {
+                let checked = saved.checked_until;
+                saved
+                    .pending
+                    .into_iter()
+                    .filter(|at| *at <= checked)
+                    .collect()
+            } else {
+                saved.pending
+            };
         }
         slot
     }

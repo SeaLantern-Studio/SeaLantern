@@ -539,7 +539,7 @@ impl<H: AutomationHost> CoreAutomationService<H> {
         }
     }
 
-    /// 总执行次数用完后自动停用（[`store::record_quota_stop`]，和用户停用区分）。这一次照常执行，
+    /// 总执行次数用完后自动停用（[`store::mark_quota_stop`]，和用户停用区分）。这一次照常执行，
     /// 排队的也不移出：它们入队时就占了名额，退出后重新启动也照样按规则处理（`Slot::quota_stopped`）；
     /// 只是不再接受新的自动触发。`epoch` 是用完次数时的清零代号（见 [`RunCounter`]）。
     pub(super) async fn auto_disable(&self, key: &TaskKey, epoch: u64) {
@@ -547,6 +547,7 @@ impl<H: AutomationHost> CoreAutomationService<H> {
         let counter = self.run_counter(key);
         // 内存里知道的文件版本和磁盘上的对不上（外面改过、还没读到）时，先读一遍再判断，只读一次
         let mut reloaded = false;
+        let mut marked = false;
         let result = loop {
             // 用完次数之后、拿到 `sync_lock` 之前，可能保存过、重新读过文件：改了次数、改成不限、
             // 重新启用都会清零（代号变了），停用了就不用再停。这些情况都不再停用
@@ -563,6 +564,21 @@ impl<H: AutomationHost> CoreAutomationService<H> {
                     _ => return,
                 }
             };
+            // 先在库里标上「因次数用完停用」再改文件：改完文件、记下停用之前退出，重新启动时也
+            // 认得出不是用户停用的，已经占了名额的照样处理。标不上就不停用（和文件写不进去一样）
+            if !marked {
+                let result = match self.database(&dir).await {
+                    Ok(database) => store::mark_quota_stop(&database, &key.task_id)
+                        .await
+                        .map_err(storage_error),
+                    Err(error) => Err(error),
+                };
+                if let Err(error) = result {
+                    tracing::warn!(target: TARGET, task_id = key.task_id, error = %error, "failed to mark the task as stopped by max runs; it stays enabled with no runs left");
+                    return;
+                }
+                marked = true;
+            }
             // 按内存里知道的版本改：磁盘上是外面刚改的新规则时，不拿旧的决定去改它
             match self
                 .rewrite_task(key, Some(revision.as_str()), |entry| entry.enabled = false)
@@ -598,11 +614,11 @@ impl<H: AutomationHost> CoreAutomationService<H> {
                 (None, Ok(_)) => None,
             }
         };
-        // 马上记下「因次数用完停用」：软件关着时任务文件被改回启用，下次读到时照样重新计数；
-        // 没被改的，重新启动后接着处理已经占了名额的
+        // 马上记下看到的停用（留着上面的标记）：软件关着时任务文件被改回启用，下次读到时照样
+        // 重新计数；没被改的，重新启动后接着处理已经占了名额的
         if let Some((dir, seen)) = stopped {
             let recorded = match self.database(&dir).await {
-                Ok(database) => store::record_quota_stop(&database, &key.task_id, seen)
+                Ok(database) => store::record_seen(&database, &key.task_id, seen, false)
                     .await
                     .map_err(storage_error),
                 Err(error) => Err(error),

@@ -22,7 +22,7 @@ use serde::de::DeserializeOwned;
 /// `seen_enabled`、`seen_max_runs` 是软件上次看到的任务定义里的启用状态和总执行次数
 /// （见 [`SeenLimits`]）：软件关着时任务文件被改成启用、改了次数，下次读到时照样重新计数。
 /// `seen_enabled` 为空表示还没记过（`seen_max_runs` 为空表示不限次数）。`quota_stopped` 是
-/// 因总执行次数用完自动停用（[`record_quota_stop`]），和用户停用区分。
+/// 因总执行次数用完自动停用（[`mark_quota_stop`]），和用户停用区分。
 pub(crate) const MIGRATION: Migration = Migration {
     version: 2,
     name: "automation",
@@ -625,7 +625,7 @@ pub async fn seen_limits(
 
 /// 记下这次看到的启用状态和总执行次数；`reset_count` 时同时把已执行次数清零（同一次写入，
 /// 不会只做一半）。重新启用了、重新计数了，就不再是「因次数用完自动停用」
-/// （见 [`record_quota_stop`]）；只改了别的（名字、补跑设置）的照旧。
+/// （见 [`mark_quota_stop`]）；只改了别的（名字、补跑设置）的照旧。
 pub async fn record_seen(
     database: &SqliteDatabase,
     task_id: &str,
@@ -640,21 +640,27 @@ pub async fn record_seen(
     write_seen(database, task_id, seen, reset_count, quota).await
 }
 
-/// 总执行次数用完、自动停用了：记下停用，并标上「因次数用完停用」。和用户停用不同，已经占了
-/// 名额、还没开始的定时计划时间照样处理（重新启动后也是，见 [`saved_progress`]），只是不再接受
-/// 新的自动触发。
-pub async fn record_quota_stop(
+/// 总执行次数用完、要自动停用：先标上「因次数用完停用」，再改任务文件、记下看到的停用
+/// （[`record_seen`] 会留着这个标记）。和用户停用不同，已经占了名额、还没开始的定时计划时间
+/// 照样处理（重新启动后也是，见 [`saved_progress`]），只是不再接受新的自动触发。先标上：改了
+/// 文件之后、记下之前退出，重新启动时也认得出不是用户停用的。标记只在任务停用时才起作用。
+pub async fn mark_quota_stop(
     database: &SqliteDatabase,
     task_id: &str,
-    seen: SeenLimits,
 ) -> Result<(), PersistenceError> {
-    write_seen(database, task_id, seen, false, QuotaStop::Mark).await
+    database
+        .execute(
+            "INSERT INTO automation_task_state (task_id, quota_stopped) VALUES (?1, 1) \
+             ON CONFLICT (task_id) DO UPDATE SET quota_stopped = 1",
+            [text(task_id)],
+        )
+        .await
+        .map(|_| ())
 }
 
 /// 「因次数用完停用」的标记怎么改。
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum QuotaStop {
-    Mark,
     Keep,
     Clear,
 }
@@ -668,21 +674,14 @@ async fn write_seen(
 ) -> Result<(), PersistenceError> {
     let task_id = task_id.to_owned();
     let keep = i64::from(quota == QuotaStop::Keep);
-    let mark = i64::from(quota == QuotaStop::Mark);
     database
         .write("record automation task limits", move |transaction| {
             transaction.execute(
                 "INSERT INTO automation_task_state (task_id, seen_enabled, seen_max_runs, quota_stopped) \
-                 VALUES (?1, ?2, ?3, ?4) ON CONFLICT (task_id) DO UPDATE SET \
+                 VALUES (?1, ?2, ?3, 0) ON CONFLICT (task_id) DO UPDATE SET \
                  seen_enabled = excluded.seen_enabled, seen_max_runs = excluded.seen_max_runs, \
-                 quota_stopped = CASE WHEN ?5 = 1 THEN quota_stopped ELSE excluded.quota_stopped END",
-                rusqlite::params![
-                    task_id,
-                    i64::from(seen.enabled),
-                    seen.max_runs.map(i64::from),
-                    mark,
-                    keep
-                ],
+                 quota_stopped = CASE WHEN ?4 = 1 THEN quota_stopped ELSE 0 END",
+                rusqlite::params![task_id, i64::from(seen.enabled), seen.max_runs.map(i64::from), keep],
             )?;
             if reset_count {
                 transaction.execute(
@@ -715,10 +714,11 @@ pub async fn checked_until(
 pub struct SavedProgress {
     /// 检查到的时间点，之后的从这里接着算。
     pub checked_until: DateTime<Utc>,
-    /// 因总执行次数用完自动停用（[`record_quota_stop`]）。
+    /// 因总执行次数用完自动停用（[`mark_quota_stop`]）。
     pub quota_stopped: bool,
-    /// 上次退出时还在排队、没开始的计划时间（不晚于 `checked_until`），从早到晚：
-    /// 重新启动后按补跑、错过的规则重算。
+    /// 上次退出时还在排队、没开始（没移出）的计划时间，从早到晚：重新启动后按补跑、错过的规则
+    /// 重算。可能晚于 `checked_until`（排上之后、这一段的进度写下之前退出了）：启用着的任务从
+    /// `checked_until` 往后重新推算时本来就会算到它们，因次数用完停用的不再推算，要靠这里。
     pub pending: Vec<DateTime<Utc>>,
 }
 
@@ -741,8 +741,8 @@ pub async fn saved_progress(
     let pending: Vec<i64> = database
         .query(
             "SELECT planned_at FROM automation_planned \
-             WHERE task_id = ?1 AND planned_at <= ?2 AND state = ?3 ORDER BY planned_at",
-            [text(task_id), SqlValue::Integer(checked), text(PlannedState::Pending.as_str())],
+             WHERE task_id = ?1 AND state = ?2 ORDER BY planned_at",
+            [text(task_id), text(PlannedState::Pending.as_str())],
             |row| row.get(0),
         )
         .await?;
@@ -1413,11 +1413,13 @@ mod tests {
         let saved = saved_progress(&database, "t1").await.unwrap().unwrap();
         assert_eq!(saved.checked_until, from_millis(10_000));
         assert!(!saved.quota_stopped);
-        assert_eq!(saved.pending, vec![from_millis(5_000), from_millis(6_000)]);
+        // 排着的都在，包括晚于检查到的时间点的（排上之后、进度写下之前退出）
+        assert_eq!(
+            saved.pending,
+            vec![from_millis(5_000), from_millis(6_000), from_millis(20_000)]
+        );
 
-        record_quota_stop(&database, "t1", SeenLimits { enabled: false, max_runs: Some(1) })
-            .await
-            .unwrap();
+        mark_quota_stop(&database, "t1").await.unwrap();
         assert!(
             saved_progress(&database, "t1")
                 .await
@@ -1450,9 +1452,7 @@ mod tests {
         assert_eq!(saved.pending, vec![from_millis(6_000)]);
 
         // 用户停用（不再接着算）：标记也去掉
-        record_quota_stop(&database, "t1", SeenLimits { enabled: false, max_runs: Some(1) })
-            .await
-            .unwrap();
+        mark_quota_stop(&database, "t1").await.unwrap();
         reset_progress(&database, "t1", None, &[]).await.unwrap();
         assert_eq!(saved_progress(&database, "t1").await.unwrap(), None);
         reset_progress(&database, "t1", Some(from_millis(40_000)), &[])

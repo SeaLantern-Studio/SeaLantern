@@ -4590,6 +4590,288 @@ async fn queued_runs_holding_the_last_runs_survive_a_restart() {
     }
 }
 
+/// 最后的名额刚排上、自动停用已经写下（任务文件停用、标上因次数用完停用），这一段的进度却没
+/// 写下（突然退出、写失败）：库里检查到的时间点还在这些计划时间之前。重新启动后，已经入队、
+/// 没移出、没开始的照样处理（多个也一样），各一次；保持停用、不重新计数、没有新的自动触发。
+#[tokio::test]
+async fn last_runs_queued_after_the_saved_checkpoint_survive_a_restart() {
+    for max_runs in [2u32, 3] {
+        let root = temp_root("quota-gap");
+        let _cleanup = TempRoot(root.clone());
+        let settings = AutomationSettings {
+            when_running: WhenRunning::Queue,
+            queue_limit: 5,
+            catch_up: true,
+            catch_up_limit: 5,
+            max_runs: Some(max_runs),
+            ..AutomationSettings::default()
+        };
+        let actions = vec![command("a1", "say hi", WhenUnmet::Skip), wait("w", 30)];
+        let (first, task_id, base) = exit_scenario(&root, settings, actions).await;
+        let minute = |m: i64| base + chrono::Duration::minutes(m);
+        let last = i64::from(max_runs);
+        first
+            .service
+            .fire_due(minute(1) + chrono::Duration::seconds(1))
+            .await;
+        let saved = saved_checkpoint(&first, &task_id).await.unwrap();
+        assert!(saved < minute(2));
+        // 之后的进度都写不下（检查到的时间点不变），别的照常写
+        let database = sealantern_feature::server::open_instance_database(&first.dir)
+            .await
+            .unwrap();
+        database
+            .execute(
+                "CREATE TEMP TRIGGER no_progress BEFORE UPDATE OF checked_until \
+                 ON automation_task_state BEGIN SELECT RAISE(ABORT, 'refused by test'); END",
+                Vec::<sealantern_infra::persistence::SqlValue>::new(),
+            )
+            .await
+            .unwrap();
+        for m in 2..=last {
+            first
+                .service
+                .fire_due(minute(m) + chrono::Duration::seconds(1))
+                .await;
+            first.due_settled().await;
+        }
+        // 最后的名额都排上了，自动停用写下了，进度没写下
+        assert!(!task_entries(&first.dir).await[0].enabled);
+        assert_eq!(saved_checkpoint(&first, &task_id).await, Some(saved));
+        let queued: Vec<_> = (2..=last).map(minute).collect();
+        let pending: Vec<_> = database
+            .query(
+                "SELECT planned_at FROM automation_planned WHERE state = 'pending' ORDER BY planned_at",
+                Vec::<sealantern_infra::persistence::SqlValue>::new(),
+                |row| row.get::<_, i64>(0),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            pending,
+            queued
+                .iter()
+                .map(|at| at.timestamp_millis())
+                .collect::<Vec<_>>()
+        );
+        // 退出（同一个进程里测试共用数据库连接：拒绝写进度的临时触发器去掉，像重新打开一样）
+        database
+            .execute(
+                "DROP TRIGGER no_progress",
+                Vec::<sealantern_infra::persistence::SqlValue>::new(),
+            )
+            .await
+            .unwrap();
+        drop(database);
+        std::mem::forget(first);
+
+        let second = restarted(&root).await;
+        second.service.reload_all().await.unwrap();
+        let now = minute(last) + chrono::Duration::seconds(30);
+        second.service.fire_due(now).await;
+        second.due_settled().await;
+        commands_reach(&second, 1).await;
+        // 一个一个执行完（每次等 30 秒太久：发了命令就取消，接着下一个）
+        let mut cancelled = std::collections::HashSet::new();
+        for _ in 0..1000 {
+            let active = second.service.active_runs(SERVER, &task_id).await.unwrap();
+            if active.is_empty() {
+                break;
+            }
+            let sent = second.host().sent_per_planned();
+            for run in active.iter().filter(|run| run.status == RunStatus::Running) {
+                let at = run.trigger.planned_at.unwrap();
+                if sent.contains_key(&(task_id.clone(), at)) && cancelled.insert(run.id.clone()) {
+                    second
+                        .service
+                        .cancel(SERVER, &task_id, &run.id)
+                        .await
+                        .unwrap();
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        second.settle(&task_id).await;
+        // 再到期几次：不会再执行
+        second
+            .service
+            .fire_due(now + chrono::Duration::minutes(3))
+            .await;
+        second.settle(&task_id).await;
+        let sent = second.host().sent_per_planned();
+        for at in &queued {
+            assert_eq!(sent.get(&(task_id.clone(), *at)), Some(&1), "max {max_runs}: {sent:?}");
+        }
+        assert_eq!(sent.len(), queued.len(), "max {max_runs}: {sent:?}");
+        let view = second.service.get(SERVER, &task_id).await.unwrap().unwrap();
+        assert!(!view.draft.enabled);
+        assert_eq!(view.run_count, max_runs, "不多不少，用的是原来占的名额");
+    }
+}
+
+/// 「因次数用完停用」的标记写不进去：不改任务文件、不停用（和文件写不进去一样，次数已满，
+/// 自动触发照样被忽略）。不会出现文件停用了、库里却当成用户停用的样子；退出后重新启动，
+/// 占了名额的照样处理，只执行一次。
+#[tokio::test]
+async fn an_auto_disable_whose_mark_cannot_be_written_leaves_the_task_enabled() {
+    let root = temp_root("quota-mark");
+    let _cleanup = TempRoot(root.clone());
+    let settings = AutomationSettings {
+        when_running: WhenRunning::Queue,
+        queue_limit: 5,
+        catch_up: true,
+        catch_up_limit: 5,
+        max_runs: Some(2),
+        ..AutomationSettings::default()
+    };
+    let actions = vec![command("a1", "say hi", WhenUnmet::Skip), wait("w", 30)];
+    let (first, task_id, base) = exit_scenario(&root, settings, actions).await;
+    let minute = |m: i64| base + chrono::Duration::minutes(m);
+    first
+        .service
+        .fire_due(minute(1) + chrono::Duration::seconds(1))
+        .await;
+    let database = sealantern_feature::server::open_instance_database(&first.dir)
+        .await
+        .unwrap();
+    database
+        .execute(
+            "CREATE TEMP TRIGGER no_mark BEFORE UPDATE OF quota_stopped ON automation_task_state \
+             WHEN NEW.quota_stopped = 1 BEGIN SELECT RAISE(ABORT, 'refused by test'); END",
+            Vec::<sealantern_infra::persistence::SqlValue>::new(),
+        )
+        .await
+        .unwrap();
+    first
+        .service
+        .fire_due(minute(2) + chrono::Duration::seconds(1))
+        .await;
+    first.due_settled().await;
+    assert!(task_entries(&first.dir).await[0].enabled, "标不上就不停用");
+    database
+        .execute("DROP TRIGGER no_mark", Vec::<sealantern_infra::persistence::SqlValue>::new())
+        .await
+        .unwrap();
+    drop(database);
+    std::mem::forget(first);
+
+    let second = restarted(&root).await;
+    second.service.reload_all().await.unwrap();
+    second
+        .service
+        .fire_due(minute(2) + chrono::Duration::seconds(30))
+        .await;
+    second.due_settled().await;
+    commands_reach(&second, 1).await;
+    let sent = second.host().sent_per_planned();
+    assert_eq!(sent.get(&(task_id.clone(), minute(2))), Some(&1), "{sent:?}");
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    if let Some(run) = second
+        .service
+        .active_runs(SERVER, &task_id)
+        .await
+        .unwrap()
+        .first()
+    {
+        second.service.cancel(SERVER, &task_id, &run.id).await.ok();
+    }
+    second.settle(&task_id).await;
+    // 用完了名额：这次照常自动停用
+    assert!(!task_entries(&second.dir).await[0].enabled);
+    assert_eq!(second.run_count(&task_id).await, 2);
+}
+
+/// 自动停用先标上「因次数用完停用」，再改任务文件，最后记下看到的停用。中途退出的各个样子，
+/// 重新启动后都不丢已经占了名额的；而用户在软件关着时自己停用的，排着的照旧不处理。
+#[tokio::test]
+async fn every_step_of_an_auto_disable_survives_an_exit_but_a_user_stop_does_not() {
+    // (标记, 任务文件启用着, 上次看到启用着, 期望执行)
+    let cases = [
+        // 标记写了、文件也改成停用，还没记下看到的停用
+        (true, false, true, true),
+        // 只写了标记，文件还是启用：照普通启用的任务算
+        (true, true, true, true),
+        // 用户在软件关着时自己停用（没有标记）：不处理
+        (false, false, true, false),
+    ];
+    for (index, (marked, file_enabled, seen_enabled, runs)) in cases.into_iter().enumerate() {
+        let root = temp_root("quota-steps");
+        let _cleanup = TempRoot(root.clone());
+        let settings = AutomationSettings {
+            when_running: WhenRunning::Queue,
+            queue_limit: 5,
+            catch_up: true,
+            catch_up_limit: 5,
+            max_runs: Some(2),
+            ..AutomationSettings::default()
+        };
+        let actions = vec![command("a1", "say hi", WhenUnmet::Skip), wait("w", 30)];
+        let (first, task_id, base) = exit_scenario(&root, settings, actions).await;
+        let minute = |m: i64| base + chrono::Duration::minutes(m);
+        first
+            .service
+            .fire_due(minute(1) + chrono::Duration::seconds(1))
+            .await;
+        first
+            .service
+            .fire_due(minute(2) + chrono::Duration::seconds(1))
+            .await;
+        assert!(!task_entries(&first.dir).await[0].enabled);
+        // 退回到中途退出时的样子
+        sql(
+            &first,
+            &format!(
+                "UPDATE automation_task_state SET quota_stopped = {}, seen_enabled = {}",
+                i64::from(marked),
+                i64::from(seen_enabled)
+            ),
+        )
+        .await;
+        if file_enabled {
+            first
+                .edit_file(&task_id, |entry| entry.enabled = true)
+                .await;
+        }
+        std::mem::forget(first);
+
+        let second = restarted(&root).await;
+        second.service.reload_all().await.unwrap();
+        second
+            .service
+            .fire_due(minute(2) + chrono::Duration::seconds(30))
+            .await;
+        second.due_settled().await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let sent = second.host().sent_per_planned();
+        assert_eq!(
+            sent.get(&(task_id.clone(), minute(2))).copied(),
+            runs.then_some(1),
+            "case {index}: {sent:?}"
+        );
+        assert_eq!(sent.len(), usize::from(runs), "case {index}: {sent:?}");
+        if let Some(run) = second
+            .service
+            .active_runs(SERVER, &task_id)
+            .await
+            .unwrap()
+            .first()
+        {
+            second.service.cancel(SERVER, &task_id, &run.id).await.ok();
+        }
+        second.settle(&task_id).await;
+        assert!(
+            !second
+                .service
+                .get(SERVER, &task_id)
+                .await
+                .unwrap()
+                .unwrap()
+                .draft
+                .enabled
+        );
+    }
+}
+
 // ---------------------------------------------------------------- 恢复备份
 
 /// 恢复备份前停下这台服务器的自动任务：正在执行的取消（记录写完、不再发后面的命令）、排队的
