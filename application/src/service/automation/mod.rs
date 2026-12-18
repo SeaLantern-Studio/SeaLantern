@@ -129,8 +129,9 @@ struct Slot {
     /// 已经开始执行的自动触发次数（和数据库里的一样，第一次用到时读入）。总执行次数只记它，
     /// 排队中的不计数但占名额（[`Self::quota_used`]）。
     started: Option<u32>,
-    /// 软件上次退出时还在排队、没开始的计划时间（[`store::SavedProgress::pending`]，都在检查
-    /// 到的时间点之前）：下一次处理到期时间时一起按补跑、错过的规则重算，算完清空。
+    /// 软件上次退出时还在排队、没开始的计划时间（[`store::SavedProgress::pending`]）：下一次
+    /// 处理到期时间时一起按补跑、错过的规则重算，算完清空。启用着的只带不晚于检查到的时间点的，
+    /// 因次数用完停用的全部带上（见 [`Slot::new`]）。
     carried: Vec<DateTime<Utc>>,
 }
 
@@ -199,7 +200,7 @@ impl Slot {
                 (Some(schedule), true) => schedule.next_after(saved.checked_until),
                 _ => None,
             };
-            // 启用着的从检查到的时间点往后重新推算，晚于它的排队会再算到，只带上之前的；
+            // 启用着的从检查到的时间点往后重新推算，晚于它的排队会再算到，只带上不晚于它的；
             // 因次数用完停用的不再推算，排着的都带上
             slot.carried = if slot.entry.enabled {
                 let checked = saved.checked_until;
@@ -1562,31 +1563,31 @@ impl<H: AutomationHost> CoreAutomationService<H> {
         // 错过的照样记（哪怕这期间因次数用完停用了）；进度按现在的定义写，定时定义变了、
         // 重设过就不动（已经按新定义重设过）。上次在排队、这次处理完了（开始了、记成错过或
         // 未执行、被忽略）的不再是「待开始」，还在队列里的留着。已经删了（或正在删）的什么都不写
-        let (checkpoint, resolved) = {
+        // `write` 为空：不写库。不为空时，`advance_to` 是检查到的时间点推进到哪（为空时进度不动，
+        // 只记错过），`resolved` 是处理完、不再是「待开始」的
+        let write = {
             let runtime = self.runtime.lock().await;
             match runtime.tasks.get(&key) {
                 Some(slot) if !slot.deleting => {
                     let current = slot.schedule_version == version && !slot.reset_pending;
+                    let advance_to = slot
+                        .progress_point()
+                        .filter(|_| current)
+                        .map(|_| times.until);
                     let queued: HashSet<DateTime<Utc>> = slot.planned_in_memory().collect();
-                    (
-                        Some(
-                            slot.progress_point()
-                                .filter(|_| current)
-                                .map(|_| times.until),
-                        ),
-                        carried
-                            .iter()
-                            .copied()
-                            .filter(|at| !queued.contains(at))
-                            .collect::<Vec<_>>(),
-                    )
+                    let resolved = carried
+                        .iter()
+                        .copied()
+                        .filter(|at| !queued.contains(at))
+                        .collect::<Vec<_>>();
+                    Some((advance_to, resolved))
                 }
-                _ => (None, Vec::new()),
+                _ => None,
             }
         };
-        if let Some(checkpoint) = checkpoint {
+        if let Some((advance_to, resolved)) = write {
             let written =
-                store::finish_due(&database, task_id, missed_run.as_ref(), checkpoint, &resolved)
+                store::finish_due(&database, task_id, missed_run.as_ref(), advance_to, &resolved)
                     .await;
             match written {
                 Ok(()) => {

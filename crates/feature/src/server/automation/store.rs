@@ -1,8 +1,9 @@
 //! 自动任务的执行记录、未执行记录和计数，存在实例数据库（[`crate::server::database`]）里。
 //!
 //! 任务定义在任务文件里（见 [`super::task_file`]）；这里只存会频繁变化的东西。
-//! 任务删除后记录保留，标上 `task_deleted`。排队中的执行只在内存里，不落库。时间列存 Unix
-//! 毫秒；错过的时间点分段另有格式（按秒，见 `missed_json`）。
+//! 任务删除后记录保留，标上 `task_deleted`。排队中的执行（队列本身）只在内存里，不落库；但定时
+//! 触发的计划时间和它处理到哪一步（[`PlannedState`]，包括「待开始」）会落库，软件重新启动后据此
+//! 重算还没开始的。时间列存 Unix 毫秒；错过的时间点分段另有格式（按秒，见 `missed_json`）。
 
 use chrono::{DateTime, TimeZone, Utc};
 use rusqlite::{OptionalExtension, Row};
@@ -72,12 +73,16 @@ pub(crate) const MIGRATION: Migration = Migration {
      );",
 };
 
-/// 一个定时计划时间（[`RunTrigger::planned_at`]）处理到哪一步了，存在 `automation_planned`，
+/// 一个定时计划时间（[`sealantern_contract::automation::RunTrigger::planned_at`]）处理到哪一步了，存在 `automation_planned`，
 /// 和可以裁掉的执行记录、未执行记录分开：软件在处理到一半时退出，重新启动后靠它分清哪些
 /// 计划时间已经处理过（不再执行、不再记成错过），哪些还要按规则重算。
 ///
-/// 只在还可能用到的时候留着：检查到的时间点（`checked_until`）越过它、又不是「待开始」的就删掉；
-/// 检查到的时间点被重设（停用、改定时、恢复备份等）时整个任务的都删掉。
+/// 只在还可能用到的时候留着：
+/// - 计划时间不晚于检查到的时间点（`planned_at <= checked_until`）、又不是「待开始」的删掉
+///   （[`finish_due`]）；
+/// - 检查到的时间点被重设（新建、启停、改定时、恢复备份等，[`reset_progress`]）时，除了还在
+///   内存队列里、照样会执行的「待开始」，这个任务的都删掉；
+/// - 任务删除、文件不见时整个任务的都删掉。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlannedState {
     /// 在排队、还没开始：软件退出时排队就没了，重新启动后按补跑、错过的规则重算。
