@@ -107,7 +107,10 @@ pub(crate) fn normalize_dir(path: &Path) -> PathBuf {
 /// 目录比较键：词法规范化 + 统一分隔符，Windows 下再折叠大小写。
 /// 用于目录去重与 `ignored_dirs`/`extra_server_dirs` 匹配——比较必须在
 /// 两侧使用同一函数，否则同一目录的不同写法会被当成不同条目。
-pub(crate) fn dir_key(path: &Path) -> String {
+///
+/// 导出给应用层：判定「目录是否被忽略」必须与名单写入时使用同一套键，
+/// 否则 `C:\Srv\A` 与 `c:\srv\a` 会在 Windows 上判成两个目录。
+pub fn dir_key(path: &Path) -> String {
     let normalized = normalize_dir(path).to_string_lossy().replace('\\', "/");
     if cfg!(windows) {
         normalized.to_lowercase()

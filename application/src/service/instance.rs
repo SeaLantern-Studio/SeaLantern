@@ -32,7 +32,7 @@ use sealantern_feature::config::instance::{
     ClassifiedInstance, DiscoveryOrigin, DiscoveryProblem, DocumentError, DocumentStore,
     InstanceDocument, TrustReport, TrustState, apply_ignore_dir, apply_register_extra_dir,
     apply_trust_and_unignore, apply_unignore_dir, apply_unregister_extra_dir, apply_untrust,
-    classify, discover, orphan_trusted_ids, probe_dir,
+    classify, dir_key, discover, orphan_trusted_ids, probe_dir,
 };
 use sealantern_infra::archive::{
     ArchiveFormat, detect_archive_format, extract_tar_gz, extract_zip,
@@ -162,9 +162,18 @@ impl CoreInstanceService {
 
     /// 内部创建实例：校验 → 冲突检查 → 写 `sl.json` → 名单登记，返回应用层主错误。
     ///
-    /// 同目录冲突按信任状态区分：受信任实例占用、目录存在不可用文档或重复 id 组
-    /// 时拒绝；裸目录与未标记/已忽略条目允许接管。接管沿用原文档的 id、别名、
-    /// 时间戳、定时任务与元数据，避免备份/日志等按 id 归属的资产变成孤儿。
+    /// 同目录处置只有三种结果：
+    /// - 占用者受信任（含「目录被忽略但 id 仍在信任名单」的中间态）→ 拒绝；
+    /// - 目录在本机忽略名单中（即本应用删除/忽略过）→ 接管，沿用原文档的 id、
+    ///   别名、创建时间、定时任务与元数据，其余字段取本次规格；
+    /// - 其余（含目录里有未标记 `sl.json`）→ 拒绝。
+    ///
+    /// 第三条是刻意收紧的：`Unmarked` 只代表「从未登记信任」，不是「本应用
+    /// 删除过的目录」。把外来实例文档当成重建目标会静默覆盖它的名称、内存、
+    /// 端口与启动配置，用户没有任何撤销入口。这类目录应走
+    /// `import_existing_server`（保留原文档）或实例管理页的显式信任。
+    ///
+    /// 目录归属以 [`dir_key`] 比较，与忽略名单的写入语义保持一致。
     async fn create_inner(&self, spec: InstanceSpec) -> Result<Instance, InstanceError> {
         // 全局互斥：接管分支用 update 覆盖既有文档，没有 create 的存在性检查兜底。
         let _ops = self.instance_ops.lock().await;
@@ -172,21 +181,27 @@ impl CoreInstanceService {
         let instance = Instance::new(spec)?;
         let scan = self.scan().await?;
 
-        // 同目录处置：受信任实例（即使目录被忽略）是真冲突；其余成为接管对象。
+        // 同目录处置：受信任实例（即使目录被忽略）是真冲突；只有本机忽略过的
+        // 目录才是接管对象——`Unmarked` 是外来文档，覆盖它等于丢失用户配置。
         let occupant = scan
             .classified
             .instances
             .iter()
             .find(|item| source_directories_equal(&item.instance.dir, &instance.directory));
-        if occupant.is_some_and(|item| {
-            item.state == TrustState::Trusted
-                || scan
-                    .registry
-                    .trusted_instances
-                    .iter()
-                    .any(|id| id == item.instance.document.id.as_str())
-        }) {
-            return Err(InstanceError::AlreadyExists);
+        if let Some(item) = occupant {
+            let id_trusted = scan
+                .registry
+                .trusted_instances
+                .iter()
+                .any(|id| id == item.instance.document.id.as_str());
+            let dir_ignored = scan
+                .registry
+                .ignored_dirs
+                .iter()
+                .any(|dir| dir_key(dir) == dir_key(&item.instance.dir));
+            if item.state == TrustState::Trusted || id_trusted || !dir_ignored {
+                return Err(InstanceError::AlreadyExists);
+            }
         }
         let occupied_dir = occupant.map(|item| item.instance.dir.clone());
         let previous = occupant.map(|item| item.instance.document.clone());
@@ -1365,6 +1380,53 @@ mod tests {
         assert_eq!(discovery.trusted.len(), 1);
         assert!(discovery.pending.is_empty());
         assert!(discovery.orphan_trusted_ids.is_empty());
+    }
+
+    #[tokio::test]
+    async fn create_rejects_an_unmarked_directory_instead_of_overwriting_it() {
+        // 外来实例文档（合法 sl.json、从未登记信任）：创建不得接管。
+        // 接管会把名称/内存/端口/启动配置全部换成新规格，用户无从撤销。
+        let root = tempfile::tempdir().expect("temp dir");
+        let service = test_service(root.path()).await;
+        let dir = root.path().join("instances").join("foreign");
+
+        let mut spec = sample_spec(root.path(), "foreign");
+        spec.directory = dir.clone();
+        spec.launch.startup_target = Some(dir.join("server.jar"));
+        let created = service.create(spec).await.expect("create");
+
+        // 撤销信任：文档保留、目录不在忽略名单 → Unmarked。
+        service.untrust(&created.id).await.expect("untrust");
+        let mut store = DocumentStore::load(DocumentStore::path_for(&dir))
+            .await
+            .expect("load document");
+        store
+            .update(|document| {
+                document.name = "keep-this-name".into();
+                Ok(true)
+            })
+            .await
+            .expect("rename document");
+        let before = store.get().clone();
+
+        // 同目录、新规格再创建一次：应拒绝，而不是覆盖文档。
+        let mut spec = sample_spec(root.path(), "fresh-id");
+        spec.directory = dir.clone();
+        spec.launch.startup_target = Some(dir.join("server.jar"));
+        spec.name = "overwritten".into();
+        spec.max_memory_mib = 4096;
+
+        assert_eq!(service.create(spec).await, Err(InstanceServiceError::AlreadyExists));
+
+        let after = DocumentStore::load(DocumentStore::path_for(&dir))
+            .await
+            .expect("reload document");
+        assert_eq!(after.get(), &before, "Unmarked 目录不能被创建静默覆盖");
+        assert_eq!(after.get().name, "keep-this-name");
+        assert!(service.list().await.expect("list").is_empty());
+        let discovery = service.discovery().await.expect("discovery");
+        assert!(discovery.trusted.is_empty());
+        assert_eq!(discovery.pending.len(), 1);
     }
 
     #[tokio::test]
