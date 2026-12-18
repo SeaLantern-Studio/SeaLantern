@@ -5,7 +5,7 @@
 //! 毫秒；错过的时间点分段另有格式（按秒，见 `missed_json`）。
 
 use chrono::{DateTime, TimeZone, Utc};
-use rusqlite::Row;
+use rusqlite::{OptionalExtension, Row};
 use sealantern_contract::automation::{
     AutomationRun, LastRun, PageCursor, RunStatus, RunStep, SkipReason, SkippedTrigger, StepStatus,
     TimeSegment,
@@ -21,7 +21,8 @@ use serde::de::DeserializeOwned;
 ///
 /// `seen_enabled`、`seen_max_runs` 是软件上次看到的任务定义里的启用状态和总执行次数
 /// （见 [`SeenLimits`]）：软件关着时任务文件被改成启用、改了次数，下次读到时照样重新计数。
-/// `seen_enabled` 为空表示还没记过（`seen_max_runs` 为空表示不限次数）。
+/// `seen_enabled` 为空表示还没记过（`seen_max_runs` 为空表示不限次数）。`quota_stopped` 是
+/// 因总执行次数用完自动停用（[`record_quota_stop`]），和用户停用区分。
 pub(crate) const MIGRATION: Migration = Migration {
     version: 2,
     name: "automation",
@@ -60,7 +61,8 @@ pub(crate) const MIGRATION: Migration = Migration {
          skipped_unseen INTEGER NOT NULL DEFAULT 0,\
          checked_until INTEGER,\
          seen_enabled INTEGER,\
-         seen_max_runs INTEGER\
+         seen_max_runs INTEGER,\
+         quota_stopped INTEGER NOT NULL DEFAULT 0\
      );\
      CREATE TABLE automation_planned (\
          task_id TEXT NOT NULL,\
@@ -97,17 +99,6 @@ impl PlannedState {
             Self::Removed => "removed",
         }
     }
-}
-
-/// 一段到期时间处理完后，检查到的时间点怎么写（见 [`finish_due`]）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DueCheckpoint {
-    /// 处理到了这里，下次从它之后接着算。
-    Advance(DateTime<Utc>),
-    /// 任务这期间停用了（比如用完总执行次数）：清掉，之后启用从那时算起。
-    Clear,
-    /// 这期间定时的定义变了：检查到的时间点已经按新定义重设过，不动它。
-    Keep,
 }
 
 /// 卡片上的计数。
@@ -633,21 +624,65 @@ pub async fn seen_limits(
 }
 
 /// 记下这次看到的启用状态和总执行次数；`reset_count` 时同时把已执行次数清零（同一次写入，
-/// 不会只做一半）。
+/// 不会只做一半）。重新启用了、重新计数了，就不再是「因次数用完自动停用」
+/// （见 [`record_quota_stop`]）；只改了别的（名字、补跑设置）的照旧。
 pub async fn record_seen(
     database: &SqliteDatabase,
     task_id: &str,
     seen: SeenLimits,
     reset_count: bool,
 ) -> Result<(), PersistenceError> {
+    let quota = if seen.enabled || reset_count {
+        QuotaStop::Clear
+    } else {
+        QuotaStop::Keep
+    };
+    write_seen(database, task_id, seen, reset_count, quota).await
+}
+
+/// 总执行次数用完、自动停用了：记下停用，并标上「因次数用完停用」。和用户停用不同，已经占了
+/// 名额、还没开始的定时计划时间照样处理（重新启动后也是，见 [`saved_progress`]），只是不再接受
+/// 新的自动触发。
+pub async fn record_quota_stop(
+    database: &SqliteDatabase,
+    task_id: &str,
+    seen: SeenLimits,
+) -> Result<(), PersistenceError> {
+    write_seen(database, task_id, seen, false, QuotaStop::Mark).await
+}
+
+/// 「因次数用完停用」的标记怎么改。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum QuotaStop {
+    Mark,
+    Keep,
+    Clear,
+}
+
+async fn write_seen(
+    database: &SqliteDatabase,
+    task_id: &str,
+    seen: SeenLimits,
+    reset_count: bool,
+    quota: QuotaStop,
+) -> Result<(), PersistenceError> {
     let task_id = task_id.to_owned();
+    let keep = i64::from(quota == QuotaStop::Keep);
+    let mark = i64::from(quota == QuotaStop::Mark);
     database
         .write("record automation task limits", move |transaction| {
             transaction.execute(
-                "INSERT INTO automation_task_state (task_id, seen_enabled, seen_max_runs) \
-                 VALUES (?1, ?2, ?3) ON CONFLICT (task_id) DO UPDATE SET \
-                 seen_enabled = excluded.seen_enabled, seen_max_runs = excluded.seen_max_runs",
-                rusqlite::params![task_id, i64::from(seen.enabled), seen.max_runs.map(i64::from)],
+                "INSERT INTO automation_task_state (task_id, seen_enabled, seen_max_runs, quota_stopped) \
+                 VALUES (?1, ?2, ?3, ?4) ON CONFLICT (task_id) DO UPDATE SET \
+                 seen_enabled = excluded.seen_enabled, seen_max_runs = excluded.seen_max_runs, \
+                 quota_stopped = CASE WHEN ?5 = 1 THEN quota_stopped ELSE excluded.quota_stopped END",
+                rusqlite::params![
+                    task_id,
+                    i64::from(seen.enabled),
+                    seen.max_runs.map(i64::from),
+                    mark,
+                    keep
+                ],
             )?;
             if reset_count {
                 transaction.execute(
@@ -675,24 +710,91 @@ pub async fn checked_until(
     Ok(found.flatten().map(from_millis))
 }
 
-/// 重设调度检查到的时间点（停用、改定时、时钟往回调、恢复备份之后等）。空表示不用接着算
-/// （停用了、不是定时任务）：之后启用时从那时算起，停用期间的时间点不算错过。
-/// 重设之前的计划时间不再算数，记着的状态（[`PlannedState`]）一起清掉。
-pub async fn set_checked_until(
+/// 数据库里记的一个定时任务的处理进度（软件启动、任务文件放回来时读）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SavedProgress {
+    /// 检查到的时间点，之后的从这里接着算。
+    pub checked_until: DateTime<Utc>,
+    /// 因总执行次数用完自动停用（[`record_quota_stop`]）。
+    pub quota_stopped: bool,
+    /// 上次退出时还在排队、没开始的计划时间（不晚于 `checked_until`），从早到晚：
+    /// 重新启动后按补跑、错过的规则重算。
+    pub pending: Vec<DateTime<Utc>>,
+}
+
+/// 读一个任务的处理进度；没记过检查到的时间点时为空（从现在算起）。读不出来返回错误，
+/// 不当成没记过：当成没记过会从现在算起，把还在排队的、错过的都丢掉。
+pub async fn saved_progress(
+    database: &SqliteDatabase,
+    task_id: &str,
+) -> Result<Option<SavedProgress>, PersistenceError> {
+    let found = database
+        .query_one(
+            "SELECT checked_until, quota_stopped FROM automation_task_state WHERE task_id = ?1",
+            [text(task_id)],
+            |row| Ok((row.get::<_, Option<i64>>(0)?, row.get::<_, i64>(1)? != 0)),
+        )
+        .await?;
+    let Some((Some(checked), quota_stopped)) = found else {
+        return Ok(None);
+    };
+    let pending: Vec<i64> = database
+        .query(
+            "SELECT planned_at FROM automation_planned \
+             WHERE task_id = ?1 AND planned_at <= ?2 AND state = ?3 ORDER BY planned_at",
+            [text(task_id), SqlValue::Integer(checked), text(PlannedState::Pending.as_str())],
+            |row| row.get(0),
+        )
+        .await?;
+    Ok(Some(SavedProgress {
+        checked_until: from_millis(checked),
+        quota_stopped,
+        pending: pending.into_iter().map(from_millis).collect(),
+    }))
+}
+
+/// 重设检查到的时间点（新建、停用、启用、改定时、时钟往回调、恢复备份之后等）。空表示不用
+/// 接着算（停用了、不是定时任务）：之后启用时从那时算起，停用期间的时间点不算错过。
+/// 重设之前的计划时间状态不再算数，一起清掉；`queued` 是现在还在队列里、照样会执行的计划
+/// 时间，它们的「待开始」留着（软件退出后照样按规则重算）。
+pub async fn reset_progress(
     database: &SqliteDatabase,
     task_id: &str,
     at: Option<DateTime<Utc>>,
+    queued: &[DateTime<Utc>],
 ) -> Result<(), PersistenceError> {
     let task_id = task_id.to_owned();
     let at = at.map(|at| at.timestamp_millis());
+    let queued: Vec<i64> = queued.iter().map(|at| at.timestamp_millis()).collect();
     database
-        .write("reset automation schedule checkpoint", move |transaction| {
+        .write("reset automation schedule progress", move |transaction| {
+            // 不再接着算（停用了）：也不再是因次数用完停用，没有要接着处理的了
             transaction.execute(
                 "INSERT INTO automation_task_state (task_id, checked_until) VALUES (?1, ?2) \
-                 ON CONFLICT (task_id) DO UPDATE SET checked_until = excluded.checked_until",
+                 ON CONFLICT (task_id) DO UPDATE SET checked_until = excluded.checked_until, \
+                 quota_stopped = CASE WHEN excluded.checked_until IS NULL THEN 0 \
+                 ELSE quota_stopped END",
                 rusqlite::params![task_id, at],
             )?;
-            transaction.execute("DELETE FROM automation_planned WHERE task_id = ?1", [&task_id])?;
+            let mut keep = transaction.prepare(
+                "SELECT planned_at FROM automation_planned WHERE task_id = ?1 AND state = ?2",
+            )?;
+            let pending: Vec<i64> = keep
+                .query_map(rusqlite::params![task_id, PlannedState::Pending.as_str()], |row| {
+                    row.get(0)
+                })?
+                .collect::<Result<_, _>>()?;
+            drop(keep);
+            transaction.execute(
+                "DELETE FROM automation_planned WHERE task_id = ?1 AND state != ?2",
+                rusqlite::params![task_id, PlannedState::Pending.as_str()],
+            )?;
+            for at in pending.into_iter().filter(|at| !queued.contains(at)) {
+                transaction.execute(
+                    "DELETE FROM automation_planned WHERE task_id = ?1 AND planned_at = ?2",
+                    rusqlite::params![task_id, at],
+                )?;
+            }
             Ok(())
         })
         .await
@@ -700,7 +802,8 @@ pub async fn set_checked_until(
 
 /// 某个任务从 `since`（含）起已经处理过的计划时间：开始执行过、记了未执行、用户移出的。
 /// 上次处理一段到期时间到一半退出了：这些不再执行、也不再记成错过（开始了没执行完的
-/// 恢复时记成中断，不自动重来）。还在排队的（[`PlannedState::Pending`]）不算，照常重算。
+/// 恢复时记成中断，不自动重来）。还在排队的（[`PlannedState::Pending`]）不算：软件这次运行时
+/// 它们在内存的队列里（由调用方排除），退出后重新启动时照常重算。
 pub async fn planned_done(
     database: &SqliteDatabase,
     task_id: &str,
@@ -711,24 +814,6 @@ pub async fn planned_done(
             "SELECT planned_at FROM automation_planned \
              WHERE task_id = ?1 AND planned_at >= ?2 AND state != ?3",
             [text(task_id), millis(since), text(PlannedState::Pending.as_str())],
-            |row| row.get(0),
-        )
-        .await?;
-    Ok(found.into_iter().map(from_millis).collect())
-}
-
-/// 上次运行时还在排队、没开始的计划时间（不晚于 `until`，即检查到的时间点之前的），从早到晚。
-/// 软件退出时队列没了：重新启动后按补跑、错过的规则重算。
-pub async fn pending_planned(
-    database: &SqliteDatabase,
-    task_id: &str,
-    until: DateTime<Utc>,
-) -> Result<Vec<DateTime<Utc>>, PersistenceError> {
-    let found: Vec<i64> = database
-        .query(
-            "SELECT planned_at FROM automation_planned \
-             WHERE task_id = ?1 AND planned_at <= ?2 AND state = ?3 ORDER BY planned_at",
-            [text(task_id), millis(until), text(PlannedState::Pending.as_str())],
             |row| row.get(0),
         )
         .await?;
@@ -751,32 +836,44 @@ pub async fn mark_pending(
         .map(|_| ())
 }
 
-/// 用户把这些计划时间从队列里移出：永久取消，重新启动后也不重算。已经开始的不改。
+/// 用户把这些计划时间从队列里移出：永久取消，重新启动后也不重算。和开始执行（[`start_run`]）
+/// 以数据库里的状态为准、只有一方成功：返回已经开始了、没能移出的那些。
 pub async fn mark_removed(
     database: &SqliteDatabase,
     task_id: &str,
     times: &[DateTime<Utc>],
-) -> Result<(), PersistenceError> {
+) -> Result<Vec<DateTime<Utc>>, PersistenceError> {
     let task_id = task_id.to_owned();
     let times: Vec<i64> = times.iter().map(|at| at.timestamp_millis()).collect();
     database
         .write("remove queued automation runs", move |transaction| {
+            let mut started = Vec::new();
             for at in times {
-                transaction.execute(
-                    "INSERT INTO automation_planned (task_id, planned_at, state) VALUES (?1, ?2, ?3) \
-                     ON CONFLICT (task_id, planned_at) DO UPDATE SET state = excluded.state \
-                     WHERE state = ?4",
-                    rusqlite::params![
-                        task_id,
-                        at,
-                        PlannedState::Removed.as_str(),
-                        PlannedState::Pending.as_str()
-                    ],
-                )?;
+                let state: Option<String> = transaction
+                    .query_row(
+                        "SELECT state FROM automation_planned WHERE task_id = ?1 AND planned_at = ?2",
+                        rusqlite::params![task_id, at],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                if state.as_deref() == Some(PlannedState::Started.as_str()) {
+                    started.push(from_millis(at));
+                    continue;
+                }
+                set_planned(transaction, &task_id, at, PlannedState::Removed)?;
             }
-            Ok(())
+            Ok(started)
         })
         .await
+}
+
+/// 开始执行时写下的结果（[`start_run`]）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartRecord {
+    /// 记下了，可以执行。
+    Recorded,
+    /// 这个计划时间已经被用户从队列里移出（[`mark_removed`]）：不执行，什么都没写。
+    Removed,
 }
 
 /// 一次执行开始：执行记录、已执行次数（`count` 时加 1）、计划时间记成已开始，在同一次写入里
@@ -786,12 +883,25 @@ pub async fn start_run(
     database: &SqliteDatabase,
     run: &AutomationRun,
     count: bool,
-) -> Result<(), PersistenceError> {
+) -> Result<StartRecord, PersistenceError> {
     let values = run_values(run);
     let task_id = run.task_id.clone();
     let planned_at = run.trigger.planned_at.map(|at| at.timestamp_millis());
     database
         .write("start automation run", move |transaction| {
+            if let Some(at) = planned_at {
+                let state: Option<String> = transaction
+                    .query_row(
+                        "SELECT state FROM automation_planned WHERE task_id = ?1 AND planned_at = ?2",
+                        rusqlite::params![task_id, at],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                if state.as_deref() == Some(PlannedState::Removed.as_str()) {
+                    return Ok(StartRecord::Removed);
+                }
+                set_planned(transaction, &task_id, at, PlannedState::Started)?;
+            }
             transaction.execute(&save_run_sql(), rusqlite::params_from_iter(values))?;
             if count {
                 transaction.execute(
@@ -800,10 +910,7 @@ pub async fn start_run(
                     [&task_id],
                 )?;
             }
-            if let Some(at) = planned_at {
-                set_planned(transaction, &task_id, at, PlannedState::Started)?;
-            }
-            Ok(())
+            Ok(StartRecord::Recorded)
         })
         .await
 }
@@ -811,13 +918,14 @@ pub async fn start_run(
 /// 一段到期时间处理完了：这段里错过的记录（有的话）和检查到的时间点一起写，要么都写下、
 /// 要么都没写。只写这个任务自己的进度，别的任务处理到一半的不会被顺带写进去。
 ///
-/// 检查到的时间点往后推时，越过的计划时间的状态不再需要，清掉（还在排队的留着）；
-/// `resolved` 是上次退出时还在排队、这次重算成错过的，也清掉。
+/// `checkpoint` 为空时不动检查到的时间点（这期间定时定义变了，已经按新定义重设过）。往后推时，
+/// 越过的计划时间的状态不再需要，清掉（还在排队的留着）；`resolved` 是上次退出时还在排队、
+/// 这次处理完了（开始了、记成错过或未执行）的，也清掉。
 pub async fn finish_due(
     database: &SqliteDatabase,
     task_id: &str,
     missed: Option<&AutomationRun>,
-    checkpoint: DueCheckpoint,
+    checkpoint: Option<DateTime<Utc>>,
     resolved: &[DateTime<Utc>],
 ) -> Result<(), PersistenceError> {
     let missed = missed.map(run_values);
@@ -834,37 +942,25 @@ pub async fn finish_due(
                     rusqlite::params_from_iter(values),
                 )?;
             }
-            match checkpoint {
-                DueCheckpoint::Advance(until) => {
-                    let until = until.timestamp_millis();
-                    transaction.execute(
-                        "INSERT INTO automation_task_state (task_id, checked_until) VALUES (?1, ?2) \
-                         ON CONFLICT (task_id) DO UPDATE SET checked_until = excluded.checked_until",
-                        rusqlite::params![task_id, until],
-                    )?;
-                    transaction.execute(
-                        "DELETE FROM automation_planned \
-                         WHERE task_id = ?1 AND planned_at <= ?2 AND state != ?3",
-                        rusqlite::params![task_id, until, PlannedState::Pending.as_str()],
-                    )?;
-                    for at in resolved {
-                        transaction.execute(
-                            "DELETE FROM automation_planned \
-                             WHERE task_id = ?1 AND planned_at = ?2 AND state = ?3",
-                            rusqlite::params![task_id, at, PlannedState::Pending.as_str()],
-                        )?;
-                    }
-                }
-                DueCheckpoint::Clear => {
-                    transaction.execute(
-                        "INSERT INTO automation_task_state (task_id, checked_until) VALUES (?1, NULL) \
-                         ON CONFLICT (task_id) DO UPDATE SET checked_until = NULL",
-                        [&task_id],
-                    )?;
-                    transaction
-                        .execute("DELETE FROM automation_planned WHERE task_id = ?1", [&task_id])?;
-                }
-                DueCheckpoint::Keep => {}
+            let Some(until) = checkpoint.map(|until| until.timestamp_millis()) else {
+                return Ok(());
+            };
+            transaction.execute(
+                "INSERT INTO automation_task_state (task_id, checked_until) VALUES (?1, ?2) \
+                 ON CONFLICT (task_id) DO UPDATE SET checked_until = excluded.checked_until",
+                rusqlite::params![task_id, until],
+            )?;
+            transaction.execute(
+                "DELETE FROM automation_planned \
+                 WHERE task_id = ?1 AND planned_at <= ?2 AND state != ?3",
+                rusqlite::params![task_id, until, PlannedState::Pending.as_str()],
+            )?;
+            for at in resolved {
+                transaction.execute(
+                    "DELETE FROM automation_planned \
+                     WHERE task_id = ?1 AND planned_at = ?2 AND state = ?3",
+                    rusqlite::params![task_id, at, PlannedState::Pending.as_str()],
+                )?;
             }
             Ok(())
         })
@@ -1296,16 +1392,91 @@ mod tests {
         assert!(seen_limits(&database).await.unwrap().is_empty());
     }
 
+    /// 处理进度：检查到的时间点、因次数用完停用、还在排队的计划时间。重设时只留还在队列里的。
+    #[tokio::test]
+    async fn saved_progress_reads_what_was_written() {
+        let directory = tempfile::tempdir().unwrap();
+        let database = open_instance_database(directory.path()).await.unwrap();
+        assert_eq!(saved_progress(&database, "t1").await.unwrap(), None);
+        reset_progress(&database, "t1", Some(from_millis(10_000)), &[])
+            .await
+            .unwrap();
+        mark_pending(&database, "t1", from_millis(5_000))
+            .await
+            .unwrap();
+        mark_pending(&database, "t1", from_millis(6_000))
+            .await
+            .unwrap();
+        mark_pending(&database, "t1", from_millis(20_000))
+            .await
+            .unwrap();
+        let saved = saved_progress(&database, "t1").await.unwrap().unwrap();
+        assert_eq!(saved.checked_until, from_millis(10_000));
+        assert!(!saved.quota_stopped);
+        assert_eq!(saved.pending, vec![from_millis(5_000), from_millis(6_000)]);
+
+        record_quota_stop(&database, "t1", SeenLimits { enabled: false, max_runs: Some(1) })
+            .await
+            .unwrap();
+        assert!(
+            saved_progress(&database, "t1")
+                .await
+                .unwrap()
+                .unwrap()
+                .quota_stopped
+        );
+        // 只改了别的（还是停用、次数没变）：照旧是因次数用完停用
+        record_seen(&database, "t1", SeenLimits { enabled: false, max_runs: Some(1) }, false)
+            .await
+            .unwrap();
+        let still = saved_progress(&database, "t1").await.unwrap().unwrap();
+        assert!(still.quota_stopped);
+        record_seen(&database, "t1", SeenLimits { enabled: true, max_runs: Some(1) }, true)
+            .await
+            .unwrap();
+        assert!(
+            !saved_progress(&database, "t1")
+                .await
+                .unwrap()
+                .unwrap()
+                .quota_stopped
+        );
+
+        // 重设：还在队列里的（6 秒）留着，别的清掉
+        reset_progress(&database, "t1", Some(from_millis(30_000)), &[from_millis(6_000)])
+            .await
+            .unwrap();
+        let saved = saved_progress(&database, "t1").await.unwrap().unwrap();
+        assert_eq!(saved.pending, vec![from_millis(6_000)]);
+
+        // 用户停用（不再接着算）：标记也去掉
+        record_quota_stop(&database, "t1", SeenLimits { enabled: false, max_runs: Some(1) })
+            .await
+            .unwrap();
+        reset_progress(&database, "t1", None, &[]).await.unwrap();
+        assert_eq!(saved_progress(&database, "t1").await.unwrap(), None);
+        reset_progress(&database, "t1", Some(from_millis(40_000)), &[])
+            .await
+            .unwrap();
+        assert!(
+            !saved_progress(&database, "t1")
+                .await
+                .unwrap()
+                .unwrap()
+                .quota_stopped
+        );
+    }
+
     #[tokio::test]
     async fn checked_until_is_kept_per_task() {
         let directory = tempfile::tempdir().unwrap();
         let database = open_instance_database(directory.path()).await.unwrap();
         assert_eq!(checked_until(&database, "t1").await.unwrap(), None);
-        set_checked_until(&database, "t1", Some(from_millis(1_000)))
+        reset_progress(&database, "t1", Some(from_millis(1_000)), &[])
             .await
             .unwrap();
         increment_run_count(&database, "t1").await.unwrap();
-        set_checked_until(&database, "t1", Some(from_millis(2_000)))
+        reset_progress(&database, "t1", Some(from_millis(2_000)), &[])
             .await
             .unwrap();
         assert_eq!(checked_until(&database, "t1").await.unwrap(), Some(from_millis(2_000)));

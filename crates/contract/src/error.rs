@@ -59,6 +59,10 @@ pub enum AutomationServiceError {
     TaskTooLarge,
     /// 这台服务器正在恢复备份：恢复期间不开始新的执行。
     ServerRestoring,
+    /// 开始执行时写不进执行记录：写下记录是执行的一部分，所以没有执行。
+    RecordFailed,
+    /// 要移出的那次已经开始执行了，没能移出。
+    AlreadyStarted,
 }
 
 impl std::fmt::Display for AutomationServiceError {
@@ -76,6 +80,8 @@ impl std::fmt::Display for AutomationServiceError {
             Self::FileInvalid => "the automation task file has errors",
             Self::TaskTooLarge => "the automation task file would exceed the size limit",
             Self::ServerRestoring => "the server is restoring a backup",
+            Self::RecordFailed => "the run could not be recorded, so it did not run",
+            Self::AlreadyStarted => "the queued run has already started",
         };
         formatter.write_str(message)
     }

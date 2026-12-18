@@ -105,8 +105,13 @@ struct Slot {
     /// 定时任务已经处理到的时间点：之前的都触发过或记过错过。存进数据库，
     /// 软件重新运行时从它之后算错过了哪些。
     checked_until: DateTime<Utc>,
-    /// `checked_until` 改了还没写进数据库。
-    checked_dirty: bool,
+    /// 检查到的时间点重设过（新建、启停、改定时、时钟往回调、恢复备份后），还没写进数据库
+    /// （[`CoreAutomationService::write_resets`]）。写下之前不开始处理新的到期时间：重设和
+    /// 处理进度按先后写，不会互相盖掉。
+    reset_pending: bool,
+    /// 因总执行次数用完自动停用（和用户停用不同）：不再接受新的自动触发，但已经占了名额、
+    /// 还没开始的定时计划时间（排着的、重新启动后的 `carried`）照常按规则处理。
+    quota_stopped: bool,
     active: Option<Active>,
     queue: VecDeque<AutomationRun>,
     /// 过去 60 秒内被接受的自动触发，次数保护用。
@@ -124,8 +129,8 @@ struct Slot {
     /// 已经开始执行的自动触发次数（和数据库里的一样，第一次用到时读入）。总执行次数只记它，
     /// 排队中的不计数但占名额（[`Self::quota_used`]）。
     started: Option<u32>,
-    /// 软件上次退出时还在排队、没开始的计划时间（[`store::pending_planned`]，都在检查到的
-    /// 时间点之前）：下一次处理到期时间时一起按补跑、错过的规则重算，算完清空。
+    /// 软件上次退出时还在排队、没开始的计划时间（[`store::SavedProgress::pending`]，都在检查
+    /// 到的时间点之前）：下一次处理到期时间时一起按补跑、错过的规则重算，算完清空。
     carried: Vec<DateTime<Utc>>,
 }
 
@@ -135,13 +140,6 @@ fn seen_of(entry: &AutomationTaskEntry) -> store::SeenLimits {
         enabled: entry.enabled,
         max_runs: entry.settings.max_runs,
     }
-}
-
-/// 数据库里记的一个定时任务的处理进度（见 [`Slot::new`]）。
-struct SavedProgress {
-    checked_until: DateTime<Utc>,
-    /// 上次退出时还在排队、没开始的计划时间（见 [`Slot::carried`]）。
-    pending: Vec<DateTime<Utc>>,
 }
 
 /// 补跑开关或补跑次数变了（见 [`Slot::catch_up_changed`]）。
@@ -158,14 +156,14 @@ impl Drop for Slot {
 }
 
 impl Slot {
-    /// `checked_until` 是数据库里记的上次检查到的时间点（软件启动时读入），
-    /// 从它之后算错过；没记过（新任务）就从现在算。
+    /// `saved` 是数据库里记的处理进度（软件启动、文件放回来时读入），从它之后算错过；
+    /// 没记过（新任务）、用户停用了的从现在算。
     fn new(
         dir: PathBuf,
         file: SlotFile,
         entry: AutomationTaskEntry,
         now: DateTime<Utc>,
-        saved: Option<SavedProgress>,
+        saved: Option<store::SavedProgress>,
     ) -> Self {
         let mut slot = Self {
             dir,
@@ -175,7 +173,8 @@ impl Slot {
             matcher: None,
             next_due: None,
             checked_until: now,
-            checked_dirty: false,
+            reset_pending: false,
+            quota_stopped: false,
             active: None,
             queue: VecDeque::new(),
             recent: VecDeque::new(),
@@ -188,17 +187,19 @@ impl Slot {
             carried: Vec::new(),
         };
         slot.reschedule(now);
-        // 时钟往回调过时记下的时间会比现在晚，这时从现在算
-        if let Some(saved) = saved.filter(|saved| saved.checked_until <= now) {
+        // 时钟往回调过时记下的时间会比现在晚，这时从现在算。用户停用的不接着算；因次数用完
+        // 停用的接着处理已经占了名额的
+        if let Some(saved) = saved.filter(|saved| saved.checked_until <= now)
+            && (slot.is_scheduled() || (!slot.entry.enabled && saved.quota_stopped))
+        {
             slot.checked_until = saved.checked_until;
-            slot.checked_dirty = false;
+            slot.reset_pending = false;
+            slot.quota_stopped = !slot.entry.enabled;
             slot.next_due = match (&slot.schedule, slot.entry.enabled) {
                 (Some(schedule), true) => schedule.next_after(saved.checked_until),
                 _ => None,
             };
-            if slot.is_scheduled() {
-                slot.carried = saved.pending;
-            }
+            slot.carried = saved.pending;
         }
         slot
     }
@@ -221,8 +222,10 @@ impl Slot {
         };
         self.checked_until = now;
         // 停用、改成事件触发也要写：把记着的时间点清掉，之后（哪怕是软件关着时在文件里）
-        // 重新启用，都从那时算起，停用期间的时间点不算错过
-        self.checked_dirty = true;
+        // 重新启用，都从那时算起，停用期间的时间点不算错过。用户改了启停或定时，就不再是
+        // 因次数用完停用
+        self.reset_pending = true;
+        self.quota_stopped = false;
         self.carried.clear();
         self.stop_computing();
         self.schedule_version += 1;
@@ -245,6 +248,22 @@ impl Slot {
     /// 启用中的定时任务。
     fn is_scheduled(&self) -> bool {
         self.entry.enabled && self.schedule.is_some()
+    }
+
+    /// 数据库里要记的检查到的时间点：启用中的定时任务、因次数用完停用（还要处理已占名额的）
+    /// 的记现在的；其余的不用接着算，为空。
+    fn progress_point(&self) -> Option<DateTime<Utc>> {
+        (self.is_scheduled() || (self.quota_stopped && self.schedule.is_some()))
+            .then_some(self.checked_until)
+    }
+
+    /// 还在队列里、正在执行的定时计划时间。
+    fn planned_in_memory(&self) -> impl Iterator<Item = DateTime<Utc>> + '_ {
+        self.active
+            .iter()
+            .map(|active| &active.run)
+            .chain(self.queue.iter())
+            .filter_map(|run| run.trigger.planned_at)
     }
 
     /// 正在删除、文件写坏了的不再接受触发。
@@ -356,10 +375,11 @@ pub struct CoreAutomationService<H: AutomationHost = ServerHost> {
     /// 每个任务的已执行次数怎么加、怎么清零（见 [`RunCounter`]）。按任务记，不随内存里的任务
     /// 移出、放回而变（文件移走又放回来时，之前开始的那次还要按原来的代号加）。
     run_counters: std::sync::Mutex<HashMap<TaskKey, Arc<RunCounter>>>,
-    /// 正在恢复备份的服务器（同一台同时有几次恢复），见 [`restore`]。
-    restoring: Arc<std::sync::Mutex<HashMap<String, usize>>>,
-    /// 每台服务器一扇门：执行和写处理进度时拿读锁，恢复备份时拿写锁等它们都结束。
-    restore_gates: std::sync::Mutex<HashMap<String, Arc<tokio::sync::RwLock<()>>>>,
+    /// 每台服务器的恢复备份进展、门和自动开服的先后（见 [`restore`]）。
+    restores: std::sync::Mutex<HashMap<String, Arc<restore::ServerRestore>>>,
+    /// 写重设的检查到的时间点（[`Self::write_resets`]）一次一个：同一个任务先后两次重设，
+    /// 后一次不会被前一次晚到的写入盖掉。
+    reset_lock: Mutex<()>,
 }
 
 /// 一个任务已执行次数的先后顺序。
@@ -432,8 +452,8 @@ impl<H: AutomationHost> CoreAutomationService<H> {
             logs: std::sync::Mutex::new(HashMap::new()),
             backups: std::sync::Mutex::new(HashMap::new()),
             run_counters: std::sync::Mutex::new(HashMap::new()),
-            restoring: Arc::new(std::sync::Mutex::new(HashMap::new())),
-            restore_gates: std::sync::Mutex::new(HashMap::new()),
+            restores: std::sync::Mutex::new(HashMap::new()),
+            reset_lock: Mutex::new(()),
         })
     }
 
@@ -524,16 +544,45 @@ impl<H: AutomationHost> CoreAutomationService<H> {
             // 软件启动后才读到的服务器（后来导入、信任的）：上次没跑完的记录也标成中断
             self.interrupt_stale_runs(server_id, dir).await;
         }
-        // 上次删除到一半软件退出了：暂放的文件先放回去（拿着 `sync_lock`，不会碰到正在删的）
-        task_store::recover_removals(dir).await;
+        // 上次删除到一半软件退出了：暂放的文件先放回去（拿着 `sync_lock`，不会碰到正在删的）；
+        // 放不回去的留着，列成文件问题
+        let left_over = task_store::recover_removals(dir).await;
         let files = task_store::scan(dir).await.map_err(storage_error)?;
         let now = Utc::now();
-        let loaded = load_files(server_id, files, now);
+        let mut loaded = load_files(server_id, files, now);
+        loaded
+            .problems
+            .extend(left_over.into_iter().map(left_over_problem));
+        // 还没读进内存的任务要先读它的历史（处理进度、上次看到的启停）。读不出来时先不读进来，
+        // 下次重读时再试：当成没有历史会从现在算起，把错过的、排着队的都丢掉
+        let fresh: Vec<String> = {
+            let runtime = self.runtime.lock().await;
+            loaded
+                .good
+                .iter()
+                .map(|(entry, _)| entry.id.clone())
+                .filter(|id| {
+                    !runtime
+                        .tasks
+                        .contains_key(&TaskKey::new(server_id, id.clone()))
+                })
+                .collect()
+        };
+        let seen = self.seen_limits(dir).await;
+        let (mut checked, mut unreadable) = self.saved_checkpoints(dir, &loaded.good, &fresh).await;
+        // 软件上次看到的启用状态和总执行次数（见 `store::SeenLimits`）
+        let seen = seen.unwrap_or_else(|| {
+            unreadable.extend(fresh.iter().cloned());
+            HashMap::new()
+        });
+        if !unreadable.is_empty() {
+            tracing::warn!(target: TARGET, server_id, tasks = ?unreadable, "could not read saved progress; these tasks are loaded on the next reload");
+            loaded
+                .good
+                .retain(|(entry, _)| !unreadable.contains(&entry.id));
+        }
         let entries: Vec<AutomationTaskEntry> =
             loaded.good.iter().map(|(entry, _)| entry.clone()).collect();
-        let mut checked = self.saved_checkpoints(server_id, dir, &entries).await;
-        // 软件上次看到的启用状态和总执行次数（见 `store::SeenLimits`）
-        let seen = self.seen_limits(dir).await;
         // 要重新计数的（停用改成启用、改了总执行次数）：在内存里的和内存里的比；不在的（软件刚
         // 打开、文件刚放回来）和数据库里记的比，只是文件移走又放回来、启停没变的不清零。
         // 拿着这些任务的计数顺序锁，先清数据库，下面改内存时再清零（见 `RunCounter`）。
@@ -692,7 +741,7 @@ impl<H: AutomationHost> CoreAutomationService<H> {
             && let Ok(database) = self.database(dir).await
         {
             for task_id in &broken {
-                if let Err(error) = store::set_checked_until(&database, task_id, None).await {
+                if let Err(error) = store::reset_progress(&database, task_id, None, &[]).await {
                     tracing::warn!(target: TARGET, task_id, error = %error, "failed to clear the schedule checkpoint");
                 }
             }
@@ -715,6 +764,8 @@ impl<H: AutomationHost> CoreAutomationService<H> {
                 }
             }
         }
+        // 新读进来的、启停或定时改了的：处理进度的重设马上写下
+        self.write_resets(Some(server_id)).await;
         // 文件夹和上次读时不一样（软件外面改过）：这台服务器的列表整个刷新（任务 id 为空）。
         // 不管是谁读到的——每两秒的检查、定时的完整重读，还是打开任务时顺便读的——都要通知，
         // 不然被别的读法先读到了，界面就一直是旧的
@@ -775,74 +826,65 @@ impl<H: AutomationHost> CoreAutomationService<H> {
         }
     }
 
-    /// 数据库里记的各任务上次看到的启用状态和总执行次数；没有数据库、读不出来时为空
-    /// （读不出来时这次不清零，只记下现在的）。
-    async fn seen_limits(&self, dir: &Path) -> HashMap<String, store::SeenLimits> {
+    /// 数据库里记的各任务上次看到的启用状态和总执行次数；没有数据库时为空，读不出来时为 `None`。
+    async fn seen_limits(&self, dir: &Path) -> Option<HashMap<String, store::SeenLimits>> {
         if !instance_database_exists(dir) {
-            return HashMap::new();
+            return Some(HashMap::new());
         }
         let found = match self.database(dir).await {
             Ok(database) => store::seen_limits(&database).await.map_err(storage_error),
             Err(error) => Err(error),
         };
-        found.unwrap_or_else(|error| {
-            tracing::warn!(target: TARGET, dir = %dir.display(), error = %error, "failed to read the run limits");
-            HashMap::new()
-        })
+        found
+            .inspect_err(|error| {
+                tracing::warn!(target: TARGET, dir = %dir.display(), error = %error, "failed to read the run limits");
+            })
+            .ok()
     }
 
-    /// 还没读进内存的定时任务上次检查到的时间点，和那时还在排队的计划时间。
-    /// 读不出来的当没记过：从现在算起（不会因此重复执行，最多少补跑）。
+    /// 还没读进内存的（`fresh`）定时任务的处理进度（检查到的时间点、还在排队的计划时间）。
+    /// 返回读到的，和读不出来的任务（不是「没记过」）。
     async fn saved_checkpoints(
         &self,
-        server_id: &str,
         dir: &Path,
-        entries: &[AutomationTaskEntry],
-    ) -> HashMap<String, SavedProgress> {
-        let fresh: Vec<String> = {
-            let runtime = self.runtime.lock().await;
-            entries
-                .iter()
-                .filter(|entry| matches!(entry.trigger, AutomationTrigger::Schedule { .. }))
-                .filter(|entry| {
-                    !runtime
-                        .tasks
-                        .contains_key(&TaskKey::new(server_id, entry.id.clone()))
+        good: &[(AutomationTaskEntry, SlotFile)],
+        fresh: &[String],
+    ) -> (HashMap<String, store::SavedProgress>, HashSet<String>) {
+        let wanted: Vec<&String> = fresh
+            .iter()
+            .filter(|id| {
+                good.iter().any(|(entry, _)| {
+                    &entry.id == *id && matches!(entry.trigger, AutomationTrigger::Schedule { .. })
                 })
-                .map(|entry| entry.id.clone())
-                .collect()
-        };
+            })
+            .collect();
         let mut checked = HashMap::new();
+        let mut unreadable = HashSet::new();
         // 没有数据库文件说明从没记过
-        if fresh.is_empty() || !instance_database_exists(dir) {
-            return checked;
+        if wanted.is_empty() || !instance_database_exists(dir) {
+            return (checked, unreadable);
         }
         let database = match open_instance_database(dir).await {
             Ok(database) => database,
             Err(error) => {
                 tracing::warn!(target: TARGET, dir = %dir.display(), error = %error, "failed to read schedule checkpoints");
-                return checked;
+                unreadable.extend(wanted.into_iter().cloned());
+                return (checked, unreadable);
             }
         };
-        for id in fresh {
-            let saved = match store::checked_until(&database, &id).await {
-                Ok(Some(at)) => store::pending_planned(&database, &id, at)
-                    .await
-                    .map(|pending| Some(SavedProgress { checked_until: at, pending })),
-                Ok(None) => Ok(None),
-                Err(error) => Err(error),
-            };
-            match saved {
+        for id in wanted {
+            match store::saved_progress(&database, id).await {
                 Ok(Some(saved)) => {
-                    checked.insert(id, saved);
+                    checked.insert(id.clone(), saved);
                 }
                 Ok(None) => {}
                 Err(error) => {
                     tracing::warn!(target: TARGET, task_id = id, error = %error, "failed to read schedule checkpoint");
+                    unreadable.insert(id.clone());
                 }
             }
         }
-        checked
+        (checked, unreadable)
     }
 
     /// 重新读所有服务器的任务。不再受信任的服务器的任务移出内存（正在执行的除外）。
@@ -1225,12 +1267,18 @@ impl<H: AutomationHost> CoreAutomationService<H> {
     /// 时间点，锁里只取好要用的、标上「推算中」，放到后台线程推算，推完再拿锁对一下定义
     /// 没变才用（见 [`Self::finish_due`]）。推算期间别的任务、页面、事件都不用等。
     async fn fire_due(&self, now: DateTime<Utc>) {
+        // 重设过的检查到的时间点先写下，写下之前这个任务不开始新的一段（见 `Slot::reset_pending`）
+        self.write_resets(None).await;
         let mut work = Vec::new();
         let mut jobs = Vec::new();
         {
             let mut runtime = self.runtime.lock().await;
             for (key, slot) in runtime.tasks.iter_mut() {
-                if !slot.entry.enabled || !slot.accepts_triggers() || slot.computing.is_some() {
+                if !slot.accepts_triggers() || slot.computing.is_some() || slot.reset_pending {
+                    continue;
+                }
+                // 停用了的不处理；因次数用完停用的还要处理已经占了名额的（`carried`）
+                if !slot.entry.enabled && !(slot.quota_stopped && !slot.carried.is_empty()) {
                     continue;
                 }
                 // 正在恢复备份：到期的先不处理，恢复完了按错过、补跑的规则接着算
@@ -1248,7 +1296,7 @@ impl<H: AutomationHost> CoreAutomationService<H> {
                 {
                     slot.next_due = Some(expected);
                     slot.checked_until = now;
-                    slot.checked_dirty = true;
+                    slot.reset_pending = true;
                     slot.carried.clear();
                     continue;
                 }
@@ -1282,7 +1330,9 @@ impl<H: AutomationHost> CoreAutomationService<H> {
                     let carried = std::mem::take(&mut slot.carried);
                     due::merge_carried(&mut times, &carried, catch_up, now);
                     // 处理进度等这一段处理完了再写（见 [`Self::handle_due`]）
-                    slot.next_due = schedule.next_after(times.until);
+                    if slot.entry.enabled {
+                        slot.next_due = schedule.next_after(times.until);
+                    }
                     slot.checked_until = times.until;
                     work.push(DueWork {
                         key: key.clone(),
@@ -1321,7 +1371,6 @@ impl<H: AutomationHost> CoreAutomationService<H> {
         for item in work {
             self.handle_due(item).await;
         }
-        self.save_checkpoints().await;
     }
 
     /// 在后台线程推算一段错过的时间点，推完交给 [`Self::finish_due`]。
@@ -1362,6 +1411,7 @@ impl<H: AutomationHost> CoreAutomationService<H> {
             };
             let usable = slot.schedule_version == version
                 && slot.entry.enabled
+                && !slot.reset_pending
                 && slot.accepts_triggers()
                 && !abort.load(Ordering::Relaxed)
                 && !self.is_restoring(&key.server_id);
@@ -1389,7 +1439,6 @@ impl<H: AutomationHost> CoreAutomationService<H> {
         };
         if let Some(work) = work {
             self.handle_due(work).await;
-            self.save_checkpoints().await;
         }
         // 只清自己标的「推算中」：中途被停下、又标了新一轮的，不动别人的
         if let Some(slot) = self.runtime.lock().await.tasks.get_mut(key)
@@ -1410,8 +1459,9 @@ impl<H: AutomationHost> CoreAutomationService<H> {
     /// 记成中断，不自动重来；还没开始的照常补跑或触发。进度写下后，还在排队的仍记着「待开始」，
     /// 退出后重新启动时按补跑、错过的规则重算（[`Slot::carried`]）。
     ///
-    /// 处理不了（这台服务器正在恢复备份、读不出处理过哪些）时不跳过：这一段的进度退回去，
-    /// 之后重新算。
+    /// 进度只越过确认处理完的：这一段有任何一处没做成（这台服务器正在恢复备份、读不出处理过
+    /// 哪些、触发时写不进数据库、进度写不下），整段的进度退回去，下一秒重新算。重新算时，数据库
+    /// 里处理过的、内存里正在排队和执行的都不再触发。
     async fn handle_due(&self, work: DueWork) {
         let DueWork {
             key,
@@ -1424,11 +1474,13 @@ impl<H: AutomationHost> CoreAutomationService<H> {
             carried,
         } = work;
         let task_id = key.task_id.as_str();
+        let retry = |carried: Vec<DateTime<Utc>>| {
+            self.keep_due(&key, version, times.until, previous, carried)
+        };
         // 正在恢复备份（或者恢复在等着开始）：不等它，不然别的服务器的调度都跟着等。
         // 恢复完再按错过、补跑的规则算
         let Ok(_gate) = self.restore_gate(&key.server_id).try_read_owned() else {
-            self.keep_due(&key, version, times.until, previous, carried)
-                .await;
+            retry(carried).await;
             return;
         };
         let first = [
@@ -1444,112 +1496,107 @@ impl<H: AutomationHost> CoreAutomationService<H> {
             Ok(database) => database,
             Err(error) => {
                 tracing::warn!(target: TARGET, task_id, error = %error, "failed to open the database for due times; will retry");
-                self.keep_due(&key, version, times.until, previous, carried)
-                    .await;
+                retry(carried).await;
                 return;
             }
         };
-        let done = match first {
+        let mut done = match first {
             Some(first) => match store::planned_done(&database, task_id, first).await {
                 Ok(done) => done,
                 // 不知道哪些处理过：不能当成都没处理过（会重复执行），等下一次再算
                 Err(error) => {
                     tracing::warn!(target: TARGET, task_id, error = %error, "failed to read handled schedule times; will retry");
-                    self.keep_due(&key, version, times.until, previous, carried)
-                        .await;
+                    retry(carried).await;
                     return;
                 }
             },
             None => HashSet::new(),
         };
+        if let Some(slot) = self.runtime.lock().await.tasks.get(&key) {
+            done.extend(slot.planned_in_memory());
+        }
         let mut missed = if done.is_empty() {
             times.missed
         } else {
             times.missed.without(&done)
         };
         let mut over = times.missed_over;
-        let carried_set: HashSet<DateTime<Utc>> = carried.iter().copied().collect();
-        // 上次退出时在排队、这次又进了队列的：还是「待开始」，不清掉
-        let mut queued_again = HashSet::new();
-        // 补跑；任务这期间被停用了（比如总执行次数用完）的，补不了就记为错过
-        for at in times.catch_up.into_iter().filter(|at| !done.contains(at)) {
-            match self
-                .trigger(&key, engine::catch_up_trigger(at), TriggerMode::CatchUp, Some(version))
-                .await
-            {
-                Ok(engine::Accepted::Ignored) => match over.as_mut() {
-                    Some(range) => range.last = range.last.max(at),
-                    None => missed.push(at),
-                },
-                Ok(engine::Accepted::Queued) => {
-                    if carried_set.contains(&at) {
-                        queued_again.insert(at);
-                    }
-                }
-                Ok(_) => {}
-                Err(error) => {
-                    tracing::warn!(target: TARGET, task_id, error = %error, "catch-up trigger failed");
-                }
-            }
-        }
-        for at in times.on_time.into_iter().filter(|at| !done.contains(at)) {
-            match self
-                .trigger(&key, engine::planned_trigger(at), TriggerMode::Auto, Some(version))
-                .await
-            {
-                Ok(engine::Accepted::Queued) => {
-                    if carried_set.contains(&at) {
-                        queued_again.insert(at);
-                    }
-                }
-                Ok(_) => {}
-                Err(error) => {
-                    tracing::warn!(target: TARGET, task_id, error = %error, "scheduled trigger failed");
-                }
-            }
-        }
-        // 上次在排队的这次处理完了（开始了、记成错过或未执行、被忽略）：不再是「待开始」
-        let resolved: Vec<DateTime<Utc>> = carried
+        let catch_up = times
+            .catch_up
             .into_iter()
-            .filter(|at| !queued_again.contains(at))
-            .collect();
+            .map(|at| (at, TriggerMode::CatchUp));
+        let on_time = times.on_time.into_iter().map(|at| (at, TriggerMode::Auto));
+        for (at, mode) in catch_up.chain(on_time).filter(|(at, _)| !done.contains(at)) {
+            let trigger = match mode {
+                TriggerMode::CatchUp => engine::catch_up_trigger(at),
+                _ => engine::planned_trigger(at),
+            };
+            match self.trigger(&key, trigger, mode, Some(version)).await {
+                // 补跑；任务这期间被停用了（比如总执行次数用完）的，补不了就记为错过
+                Ok(engine::Accepted::Ignored) if mode == TriggerMode::CatchUp => {
+                    match over.as_mut() {
+                        Some(range) => range.last = range.last.max(at),
+                        None => missed.push(at),
+                    }
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    tracing::warn!(target: TARGET, task_id, error = %error, "scheduled trigger failed; will retry");
+                    retry(carried).await;
+                    return;
+                }
+            }
+        }
         let missed_run = self.missed_run(&key, &task_name, missed, over).await;
-        // 错过的照样记（哪怕这期间停用了，比如补跑用完了总执行次数）；进度按现在的定义写：
-        // 停用了就清掉（之后启用从那时算起），定时定义变了就不动（已经按新定义重设过）。
-        // 已经删了（或正在删）的什么都不写
-        let checkpoint = {
+        // 错过的照样记（哪怕这期间因次数用完停用了）；进度按现在的定义写，定时定义变了、
+        // 重设过就不动（已经按新定义重设过）。上次在排队、这次处理完了（开始了、记成错过或
+        // 未执行、被忽略）的不再是「待开始」，还在队列里的留着。已经删了（或正在删）的什么都不写
+        let (checkpoint, resolved) = {
             let runtime = self.runtime.lock().await;
             match runtime.tasks.get(&key) {
-                Some(slot) if !slot.deleting => Some(if slot.schedule_version != version {
-                    store::DueCheckpoint::Keep
-                } else if slot.is_scheduled() {
-                    store::DueCheckpoint::Advance(times.until)
-                } else {
-                    store::DueCheckpoint::Clear
-                }),
-                _ => None,
+                Some(slot) if !slot.deleting => {
+                    let current = slot.schedule_version == version && !slot.reset_pending;
+                    let queued: HashSet<DateTime<Utc>> = slot.planned_in_memory().collect();
+                    (
+                        Some(
+                            slot.progress_point()
+                                .filter(|_| current)
+                                .map(|_| times.until),
+                        ),
+                        carried
+                            .iter()
+                            .copied()
+                            .filter(|at| !queued.contains(at))
+                            .collect::<Vec<_>>(),
+                    )
+                }
+                _ => (None, Vec::new()),
             }
         };
         if let Some(checkpoint) = checkpoint {
             let written =
                 store::finish_due(&database, task_id, missed_run.as_ref(), checkpoint, &resolved)
                     .await;
-            if written.is_ok()
-                && missed_run.is_some()
-                && let Some(keep) = keep_runs
-                && let Err(error) = store::trim_runs(&database, task_id, keep).await
-            {
-                tracing::warn!(target: TARGET, task_id, error = %error, "failed to trim runs");
-            }
-            // 没写下：数据库里还是上次的进度，下次启动从那里重新算（处理过的认得出，不会重复）
-            if let Err(error) = written {
-                tracing::warn!(target: TARGET, task_id, error = %error, "failed to record missed runs and the schedule checkpoint");
+            match written {
+                Ok(()) => {
+                    if missed_run.is_some()
+                        && let Some(keep) = keep_runs
+                        && let Err(error) = store::trim_runs(&database, task_id, keep).await
+                    {
+                        tracing::warn!(target: TARGET, task_id, error = %error, "failed to trim runs");
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!(target: TARGET, task_id, error = %error, "failed to record missed runs and the schedule checkpoint; will retry");
+                    retry(carried).await;
+                    return;
+                }
             }
         }
         self.changed(&key.server_id, task_id);
     }
 
-    /// 这一段到期时间现在处理不了：内存里的进度退回去（任务定义、进度都没变过时），之后重新算。
+    /// 这一段到期时间没能处理完：内存里的进度退回去（任务定义、进度都没变过时），之后重新算。
     async fn keep_due(
         &self,
         key: &TaskKey,
@@ -1561,6 +1608,7 @@ impl<H: AutomationHost> CoreAutomationService<H> {
         let mut runtime = self.runtime.lock().await;
         if let Some(slot) = runtime.tasks.get_mut(key)
             && slot.schedule_version == version
+            && !slot.reset_pending
             && slot.checked_until == until
         {
             (slot.next_due, slot.checked_until) = previous;
@@ -1607,34 +1655,40 @@ impl<H: AutomationHost> CoreAutomationService<H> {
         Some(run)
     }
 
-    /// 把改过的“检查到的时间点”写进数据库。
-    async fn save_checkpoints(&self) {
-        let pending: Vec<(TaskKey, PathBuf, Option<DateTime<Utc>>)> = {
+    /// 把重设过的检查到的时间点写进数据库（`server_id` 为空时所有服务器的）。检查到的时间点只有
+    /// 两处写：这里（重设）和处理完一段到期时间时（[`store::finish_due`]）；重设写下之前这个任务
+    /// 不开始新的一段，两处按先后写，不会互相盖掉。写不下的留着，下一秒再写。
+    async fn write_resets(&self, server_id: Option<&str>) {
+        let _one_at_a_time = self.reset_lock.lock().await;
+        // 任务、目录、要记的检查到的时间点、还在队列里的计划时间
+        type Reset = (TaskKey, PathBuf, Option<DateTime<Utc>>, Vec<DateTime<Utc>>);
+        let resets: Vec<Reset> = {
             let mut runtime = self.runtime.lock().await;
             runtime
                 .tasks
                 .iter_mut()
-                .filter(|(_, slot)| slot.checked_dirty)
+                .filter(|(key, slot)| {
+                    slot.reset_pending && server_id.is_none_or(|id| key.server_id == id)
+                })
                 .map(|(key, slot)| {
-                    slot.checked_dirty = false;
-                    let at = slot.is_scheduled().then_some(slot.checked_until);
-                    (key.clone(), slot.dir.clone(), at)
+                    slot.reset_pending = false;
+                    let queued = slot.planned_in_memory().collect();
+                    (key.clone(), slot.dir.clone(), slot.progress_point(), queued)
                 })
                 .collect()
         };
-        for (key, dir, at) in pending {
+        for (key, dir, at, queued) in resets {
             let task_id = key.task_id.as_str();
             let result = match self.database(&dir).await {
-                Ok(database) => store::set_checked_until(&database, task_id, at)
+                Ok(database) => store::reset_progress(&database, task_id, at, &queued)
                     .await
                     .map_err(storage_error),
                 Err(error) => Err(error),
             };
             if let Err(error) = result {
-                tracing::warn!(target: TARGET, task_id, error = %error, "failed to save schedule checkpoint");
-                // 下一秒再试
+                tracing::warn!(target: TARGET, task_id, error = %error, "failed to save schedule checkpoint; will retry");
                 if let Some(slot) = self.runtime.lock().await.tasks.get_mut(&key) {
-                    slot.checked_dirty = true;
+                    slot.reset_pending = true;
                 }
             }
         }
@@ -1653,6 +1707,23 @@ struct LoadedFiles {
     good: Vec<(AutomationTaskEntry, SlotFile)>,
     problems: Vec<AutomationFileProblem>,
     known_ids: HashSet<String>,
+}
+
+/// 删除时暂放、没能放回原处的任务文件（原处已经有了别的文件）：留在暂放的地方，列成文件问题，
+/// 写明在哪，由用户决定留哪份。
+fn left_over_problem(path: PathBuf) -> AutomationFileProblem {
+    AutomationFileProblem {
+        file: path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        task_id: None,
+        task_name: None,
+        line: None,
+        column: None,
+        step: None,
+        message: RunMessage::new("file_left_after_delete").with("path", path.display().to_string()),
+    }
 }
 
 /// 检查读到的文件：读不出来的、两个文件 id 重复的（两个都不运行）、内容检查不通过的都算有问题。
@@ -1925,6 +1996,7 @@ impl<H: AutomationHost> AutomationService for CoreAutomationService<H> {
                 .tasks
                 .insert(key.clone(), Slot::new(dir, file, entry, now, None));
         }
+        self.write_resets(Some(&key.server_id)).await;
         self.task_view(&key).await
     }
 
@@ -1994,6 +2066,7 @@ impl<H: AutomationHost> AutomationService for CoreAutomationService<H> {
             }
             (recorded, old.name != entry.name, entry)
         };
+        self.write_resets(Some(server_id)).await;
         recorded?;
         let database = self.database(&dir).await?;
         if renamed {
@@ -2043,11 +2116,15 @@ impl<H: AutomationHost> AutomationService for CoreAutomationService<H> {
             // 只删确认时的那个版本（见 `task_store::remove_if_unchanged`）。软件外面刚改过、换过
             // 这个文件（换成了别的任务、改坏了、改了内容），或者文件已经不在这里了（删了、
             // 移走了）：什么都不删，按文件现在的样子重新读一遍，让用户看到再决定
-            let removed = task_store::remove_if_unchanged(&path, &revision).await;
+            let removed = task_store::remove_if_unchanged(&dir, &path, &revision).await;
             let mut runtime = self.runtime.lock().await;
             match removed {
                 Ok(task_store::Removal::Removed) => {}
-                Ok(task_store::Removal::Changed | task_store::Removal::Missing) => {
+                Ok(
+                    task_store::Removal::Changed
+                    | task_store::Removal::Missing
+                    | task_store::Removal::LeftAt(_),
+                ) => {
                     if let Some(slot) = runtime.tasks.get_mut(&key) {
                         slot.deleting = false;
                     }
@@ -2161,6 +2238,7 @@ impl<H: AutomationHost> AutomationService for CoreAutomationService<H> {
             }
             recorded
         };
+        self.write_resets(Some(server_id)).await;
         recorded?;
         self.changed(server_id, task_id);
         self.task_view(&key).await
@@ -2238,45 +2316,64 @@ impl<H: AutomationHost> AutomationService for CoreAutomationService<H> {
     ) -> Result<(), AutomationServiceError> {
         let key = TaskKey::new(server_id, task_id);
         let dir = self.locate(&key).await?;
-        // 移出的定时计划时间先在数据库里记成「已移出」（永久取消，重新启动后不重算），记下了
-        // 再从队列里拿掉：记不下时不移出，免得以为移出了、重启后又执行。这期间刚好开始执行的
-        // 照常执行（记成已开始，不会被改成已移出）；之后才排进来的不算在这次移出里
-        let (ids, planned): (HashSet<String>, Vec<DateTime<Utc>>) = {
+        // 移出和开始执行只有一方成功：
+        // - 定时计划时间以数据库里的状态为准：先记成「已移出」（永久取消，重新启动后不重算）；
+        //   已经记成开始的移不出。记成已移出之后才从队列里拿出来开始的，开始时会被拒绝、不执行
+        //   （`store::start_run`）。记不下时不移出，免得以为移出了、重启后又执行；
+        // - 手动、事件触发的排队不落库，以内存队列为准：拿锁时还在队列里的才算移出。
+        // 已经开始了的报「已经开始」。之后才排进来的不算在这次移出里
+        let (chosen, started_before): (Vec<(String, Option<DateTime<Utc>>)>, bool) = {
             let runtime = self.runtime.lock().await;
-            let chosen: Vec<&AutomationRun> = runtime
-                .tasks
-                .get(&key)
-                .map(|slot| {
+            match runtime.tasks.get(&key) {
+                Some(slot) => (
                     slot.queue
                         .iter()
                         .filter(|run| match &target {
                             DequeueTarget::All => true,
                             DequeueTarget::Runs(ids) => ids.contains(&run.id),
                         })
-                        .collect()
-                })
-                .unwrap_or_default();
-            (
-                chosen.iter().map(|run| run.id.clone()).collect(),
-                chosen
-                    .iter()
-                    .filter_map(|run| run.trigger.planned_at)
-                    .collect(),
-            )
+                        .map(|run| (run.id.clone(), run.trigger.planned_at))
+                        .collect(),
+                    // 要移出的那次已经在执行了
+                    matches!(&target, DequeueTarget::Runs(ids)
+                        if slot.active.as_ref().is_some_and(|active| ids.contains(&active.run.id))),
+                ),
+                None => (Vec::new(), false),
+            }
         };
-        if !planned.is_empty() {
+        let planned: Vec<DateTime<Utc>> = chosen.iter().filter_map(|(_, at)| *at).collect();
+        let started_planned = if planned.is_empty() {
+            Vec::new()
+        } else {
             let database = self.database(&dir).await?;
             store::mark_removed(&database, task_id, &planned)
                 .await
-                .map_err(storage_error)?;
-        }
-        {
+                .map_err(storage_error)?
+        };
+        let started_unplanned = {
             let mut runtime = self.runtime.lock().await;
-            if let Some(slot) = runtime.tasks.get_mut(&key) {
-                slot.queue.retain(|run| !ids.contains(&run.id));
+            match runtime.tasks.get_mut(&key) {
+                Some(slot) => {
+                    let mut started = false;
+                    for (id, at) in &chosen {
+                        let before = slot.queue.len();
+                        slot.queue.retain(|run| &run.id != id);
+                        started |= at.is_none()
+                            && slot.queue.len() == before
+                            && slot
+                                .active
+                                .as_ref()
+                                .is_some_and(|active| &active.run.id == id);
+                    }
+                    started
+                }
+                None => false,
             }
-        }
+        };
         self.changed(server_id, task_id);
+        if started_before || !started_planned.is_empty() || started_unplanned {
+            return Err(AutomationServiceError::AlreadyStarted);
+        }
         Ok(())
     }
 

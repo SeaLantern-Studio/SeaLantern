@@ -315,11 +315,35 @@ pub async fn remove(path: &Path) -> Result<(), TaskStoreError> {
     }
 }
 
-/// 删除时暂放的文件名里的标记：`.原文件名.deleting-随机串`，不是 `.yaml`，读任务时不会读到。
-const DELETING_MARK: &str = ".deleting-";
+/// 删除时暂放任务文件的地方（相对实例目录）：应用自己的文件夹，用户的文件不会放在这里，
+/// 读任务时也不会读到。
+const REMOVING_DIR: &str = "removing";
+
+/// 暂放文件的名字：`原文件名.8 位十六进制`（原文件名以 `.yaml` 结尾）。只认这个样子的。
+fn staged_name(original: &str) -> String {
+    let suffix = uuid::Uuid::new_v4().simple().to_string();
+    format!("{original}.{}", &suffix[..8])
+}
+
+/// 暂放的文件名对应的原文件名；不是应用生成的暂放文件名时为空。
+fn original_of_staged(name: &str) -> Option<&str> {
+    let (original, suffix) = name.rsplit_once('.')?;
+    let ours = suffix.len() == 8
+        && suffix
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        && original.len() > EXTENSION.len() + 1
+        && original.ends_with(&format!(".{EXTENSION}"))
+        && !original.contains(['/', '\\']);
+    ours.then_some(original)
+}
+
+fn removing_dir(instance_dir: &Path) -> PathBuf {
+    instance_dir.join(AUTOMATION_DIR).join(REMOVING_DIR)
+}
 
 /// [`remove_if_unchanged`] 的结果。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Removal {
     /// 是确认时的那个版本，删掉了。
     Removed,
@@ -327,20 +351,34 @@ pub enum Removal {
     Missing,
     /// 内容已经不是确认时的版本（软件外面刚改过、换过）：没删，放回去了。
     Changed,
+    /// 内容不是确认时的版本，但原处已经有了别的文件，不能不覆盖地放回去：没删，留在
+    /// 这个暂放的地方（下次读任务时列成文件问题）。
+    LeftAt(PathBuf),
 }
 
 /// 只在文件还是 `revision` 那个版本时删掉它。
 ///
 /// 不能先读、对上了再按路径删：读完到删之间软件外面可能刚好换了文件，删掉的就是新的。
-/// 所以先在同一个文件夹里改名暂放（改名是原子的，之后外面再写到原来的位置也不会被删），
-/// 读暂放的这份对版本：对上了才删；对不上就放回去，原来的位置上已经有了新文件时不覆盖，
-/// 两份都留（暂放的换个名字）。软件在这期间退出，下次读任务前放回去（[`recover_removals`]）。
-pub async fn remove_if_unchanged(path: &Path, revision: &str) -> Result<Removal, TaskStoreError> {
-    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+/// 所以先改名挪到应用自己的暂放文件夹（同一个实例目录里，改名是原子的，之后外面再写到原来
+/// 的位置也不会被删），读挪过去的这份对版本：对上了才删；对不上就放回去。放回去不覆盖：
+/// 原处已经有了新文件时留在暂放的地方。软件在这期间退出，下次读任务前放回去
+/// （[`recover_removals`]）。
+pub async fn remove_if_unchanged(
+    instance_dir: &Path,
+    path: &Path,
+    revision: &str,
+) -> Result<Removal, TaskStoreError> {
+    let Some(name) = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+    else {
         return Ok(Removal::Missing);
     };
-    let suffix = uuid::Uuid::new_v4().simple().to_string();
-    let staged = parent.join(format!(".{}{DELETING_MARK}{}", name.to_string_lossy(), &suffix[..8]));
+    let dir = removing_dir(instance_dir);
+    tokio::fs::create_dir_all(&dir)
+        .await
+        .map_err(io_error(&dir))?;
+    let staged = dir.join(staged_name(&name));
     match tokio::fs::rename(path, &staged).await {
         Ok(()) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Removal::Missing),
@@ -353,84 +391,71 @@ pub async fn remove_if_unchanged(path: &Path, revision: &str) -> Result<Removal,
             .map(|bytes| Some(revision_of(&bytes))),
         Err(error) => Err(error),
     };
-    match current {
-        Ok(Some(found)) if found == revision => match tokio::fs::remove_file(&staged).await {
-            Ok(()) => Ok(Removal::Removed),
+    if let Ok(Some(found)) = &current
+        && found == revision
+    {
+        match tokio::fs::remove_file(&staged).await {
+            Ok(()) => return Ok(Removal::Removed),
             Err(error) => {
-                put_back(&staged, path).await?;
-                Err(io_error(&staged)(error))
+                put_back(&staged, path).await;
+                return Err(io_error(&staged)(error));
             }
-        },
-        Ok(_) => {
-            put_back(&staged, path).await?;
-            Ok(Removal::Changed)
         }
-        Err(error) => {
-            put_back(&staged, path).await?;
-            Err(io_error(&staged)(error))
-        }
+    }
+    let placed = put_back(&staged, path).await;
+    match current {
+        Err(error) => Err(io_error(&staged)(error)),
+        Ok(_) if placed => Ok(Removal::Changed),
+        Ok(_) => Ok(Removal::LeftAt(staged)),
     }
 }
 
-/// 上次删除到一半（暂放之后、删掉或放回之前）软件退出了：暂放的文件放回去，不丢。
-/// 原来的位置上已经有文件时不覆盖，换个名字放（两份 ID 一样时会报 ID 重复，由用户决定留哪个）。
-pub async fn recover_removals(instance_dir: &Path) {
-    let dir = tasks_dir(instance_dir);
+/// 上次删除到一半（暂放之后、删掉或放回之前）软件退出了：暂放的文件放回任务文件夹，不丢。
+/// 只动暂放文件夹里应用生成的名字的普通文件。原处已经有文件时不覆盖，留在暂放的地方，
+/// 返回这些（调用方列成文件问题，写明在哪，由用户决定留哪份）。
+pub async fn recover_removals(instance_dir: &Path) -> Vec<PathBuf> {
+    let dir = removing_dir(instance_dir);
     let Ok(mut entries) = tokio::fs::read_dir(&dir).await else {
-        return;
+        return Vec::new();
     };
+    let tasks = tasks_dir(instance_dir);
+    let mut left = Vec::new();
     while let Ok(Some(entry)) = entries.next_entry().await {
         let name = entry.file_name().to_string_lossy().into_owned();
-        let Some(original) = name
-            .strip_prefix('.')
-            .and_then(|rest| rest.rsplit_once(DELETING_MARK))
-            .map(|(original, _)| original.to_owned())
-            .filter(|original| !original.is_empty())
-        else {
+        let Some(original) = original_of_staged(&name) else {
             continue;
         };
-        if let Err(error) = put_back(&entry.path(), &dir.join(original)).await {
-            tracing::warn!(file = name, error = %error, "failed to put back a task file left over from an interrupted delete");
+        let is_file = tokio::fs::symlink_metadata(entry.path())
+            .await
+            .is_ok_and(|metadata| metadata.is_file());
+        if !is_file {
+            continue;
+        }
+        if !put_back(&entry.path(), &tasks.join(original)).await {
+            left.push(entry.path());
         }
     }
+    left
 }
 
-/// 把暂放的文件放回 `original`；那里已经有文件时不覆盖，放到 `名字-2.yaml` 这样的新名字。
-async fn put_back(staged: &Path, original: &Path) -> Result<PathBuf, TaskStoreError> {
+/// 把暂放的文件放回 `original`，不覆盖：用硬链接放（目标已经存在时失败，Windows、Linux、
+/// macOS 都一样），放好了再删暂放的。放不回去（原处已经有文件、文件系统不支持硬链接等）时
+/// 留在原地，返回假。
+async fn put_back(staged: &Path, original: &Path) -> bool {
     let (from, to) = (staged.to_path_buf(), original.to_path_buf());
-    tokio::task::spawn_blocking(move || put_back_blocking(&from, &to))
-        .await
-        .map_err(|error| io_error(staged)(std::io::Error::other(error)))?
-        .map_err(io_error(staged))
-}
-
-fn put_back_blocking(staged: &Path, original: &Path) -> std::io::Result<PathBuf> {
-    let stem = original
-        .file_stem()
-        .map(|stem| stem.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let mut target = original.to_path_buf();
-    for number in 2..=1000 {
-        // 硬链接在目标已存在时失败，不会覆盖（Windows、Linux、macOS 都一样）
-        match std::fs::hard_link(staged, &target) {
-            Ok(()) => {
-                std::fs::remove_file(staged)?;
-                return Ok(target);
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-            // 不支持硬链接的文件系统：先看那里有没有文件，没有再改名
-            Err(_) if std::fs::symlink_metadata(&target).is_err() => {
-                std::fs::rename(staged, &target)?;
-                return Ok(target);
-            }
-            Err(_) => {}
+    let placed = tokio::task::spawn_blocking(move || {
+        std::fs::hard_link(&from, &to)?;
+        std::fs::remove_file(&from)
+    })
+    .await;
+    match placed {
+        Ok(Ok(())) => true,
+        Ok(Err(error)) => {
+            tracing::warn!(staged = %staged.display(), original = %original.display(), error = %error, "kept a task file aside because it could not be put back without overwriting");
+            false
         }
-        target = original.with_file_name(format!("{stem}-{number}.{EXTENSION}"));
+        Err(_) => false,
     }
-    Err(std::io::Error::new(
-        std::io::ErrorKind::AlreadyExists,
-        "no free file name to put the task file back",
-    ))
 }
 
 /// 读设置文件；没有文件时是默认设置。
@@ -576,59 +601,90 @@ mod tests {
         let old = revision_of(b"old");
 
         std::fs::write(&path, "new").unwrap();
-        assert_eq!(remove_if_unchanged(&path, &old).await.unwrap(), Removal::Changed);
+        assert_eq!(
+            remove_if_unchanged(instance.path(), &path, &old)
+                .await
+                .unwrap(),
+            Removal::Changed
+        );
         assert_eq!(std::fs::read(&path).unwrap(), b"new");
 
         assert_eq!(
-            remove_if_unchanged(&path, &revision_of(b"new"))
+            remove_if_unchanged(instance.path(), &path, &revision_of(b"new"))
                 .await
                 .unwrap(),
             Removal::Removed
         );
         assert!(!path.exists());
-        assert_eq!(remove_if_unchanged(&path, &old).await.unwrap(), Removal::Missing);
+        assert_eq!(
+            remove_if_unchanged(instance.path(), &path, &old)
+                .await
+                .unwrap(),
+            Removal::Missing
+        );
         // 不留暂放的文件
-        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        assert_eq!(
+            std::fs::read_dir(removing_dir(instance.path()))
+                .unwrap()
+                .count(),
+            0
+        );
     }
 
-    /// 放回去时原来的位置上已经有了新文件（暂放之后外面又写了一份）：不覆盖，两份都留。
+    /// 放回去时原来的位置上已经有了新文件（暂放之后外面又写了一份）：不覆盖、不改名，留在暂放的
+    /// 地方。
     #[tokio::test]
     async fn putting_back_never_overwrites_a_newer_file() {
         let instance = tempfile::tempdir().unwrap();
         let dir = tasks_dir(instance.path());
         std::fs::create_dir_all(&dir).unwrap();
+        let removing = removing_dir(instance.path());
+        std::fs::create_dir_all(&removing).unwrap();
         let path = dir.join("a.yaml");
-        let staged = dir.join(".a.yaml.deleting-12345678");
+        let staged = removing.join("a.yaml.0badf00d");
         std::fs::write(&staged, "staged").unwrap();
         std::fs::write(&path, "written meanwhile").unwrap();
-        let restored = put_back(&staged, &path).await.unwrap();
-        assert_eq!(restored, dir.join("a-2.yaml"));
+        assert!(!put_back(&staged, &path).await);
         assert_eq!(std::fs::read(&path).unwrap(), b"written meanwhile");
-        assert_eq!(std::fs::read(&restored).unwrap(), b"staged");
-        assert!(!staged.exists());
+        assert_eq!(std::fs::read(&staged).unwrap(), b"staged");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
     }
 
-    /// 删除到一半软件退出，留下了暂放的文件：下次读之前放回去；读任务时本来就不读它。
+    /// 删除到一半软件退出，留下了暂放的文件：下次读之前放回去；原处有文件的留着并报出来。
+    /// 只认暂放文件夹里应用生成的名字：任务文件夹里像暂放名字的用户文件、暂放文件夹里别的
+    /// 名字的都不动。
     #[tokio::test]
     async fn files_left_by_an_interrupted_removal_are_put_back() {
         let instance = tempfile::tempdir().unwrap();
         let dir = tasks_dir(instance.path());
+        let removing = removing_dir(instance.path());
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join(".a.yaml.deleting-0badf00d"), "version: 1\nid: a\n").unwrap();
-        std::fs::write(dir.join(".b.yaml.deleting-0badf00d"), "staged b").unwrap();
+        std::fs::create_dir_all(&removing).unwrap();
+        std::fs::write(removing.join("a.yaml.0badf00d"), "version: 1\nid: a\n").unwrap();
+        std::fs::write(removing.join("b.yaml.12345678"), "staged b").unwrap();
         std::fs::write(dir.join("b.yaml"), "kept b").unwrap();
-        assert!(scan(instance.path()).await.unwrap().len() == 1);
+        // 不是应用生成的：不动
+        std::fs::write(dir.join(".demo.yaml.deleting-backup"), "user").unwrap();
+        std::fs::write(removing.join("notes.txt.0badf00d"), "user").unwrap();
+        std::fs::write(removing.join("c.yaml.backup"), "user").unwrap();
+        std::fs::create_dir(removing.join("d.yaml.abcdef01")).unwrap();
 
-        recover_removals(instance.path()).await;
+        let left = recover_removals(instance.path()).await;
+        assert_eq!(left, vec![removing.join("b.yaml.12345678")]);
         assert!(dir.join("a.yaml").exists());
         assert_eq!(std::fs::read(dir.join("b.yaml")).unwrap(), b"kept b");
-        assert_eq!(std::fs::read(dir.join("b-2.yaml")).unwrap(), b"staged b");
         let mut names: Vec<String> = std::fs::read_dir(&dir)
             .unwrap()
             .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
         names.sort();
-        assert_eq!(names, ["a.yaml", "b-2.yaml", "b.yaml"]);
+        assert_eq!(names, [".demo.yaml.deleting-backup", "a.yaml", "b.yaml"]);
+        assert!(removing.join("notes.txt.0badf00d").exists());
+        assert!(removing.join("c.yaml.backup").exists());
+        assert!(removing.join("d.yaml.abcdef01").is_dir());
+        assert_eq!(original_of_staged("x.yaml.0badf00d"), Some("x.yaml"));
+        assert_eq!(original_of_staged(".yaml.0badf00d"), None);
+        assert_eq!(original_of_staged("x.yaml.0BADF00D"), None);
     }
 
     #[test]

@@ -29,8 +29,14 @@ use crate::port::{BackupService, InstanceService, ServerService};
 /// 恢复备份会改变这台服务器的状态，这台服务器上的自动任务没有理由接着跑：恢复开始前停下它们
 /// （不再开始新的、排队的移出、正在执行的取消，不能中途停的那一步做完），等它们的记录都写完
 /// 再替换文件；恢复结束（成功或失败）后按恢复后的文件和数据库重新读。
+///
+/// 先后：收到请求就调 [`Self::restore_requested`]（检查备份期间自动任务的开服等结果），
+/// 检查通过再 [`Self::before_restore`]，恢复结束后 [`Self::after_restore`]，最后放掉两个守卫。
 #[async_trait]
 pub trait RestoreHook: Send + Sync {
+    /// 收到恢复请求、开始检查备份前调用。返回的守卫拿到恢复结束（检查不通过就马上放掉）：
+    /// 拿着期间这台服务器上自动任务要开服的先等，检查通过就不开、不通过照常开。
+    async fn restore_requested(&self, server_id: &str) -> Box<dyn Send>;
     /// 恢复开始前调用，等这台服务器的自动任务都停下才返回。返回的守卫在恢复结束后放掉，
     /// 放掉之前这台服务器不开始新的执行。
     async fn before_restore(&self, server_id: &str) -> Box<dyn Send>;
@@ -161,6 +167,13 @@ impl BackupService for CoreBackupService {
     }
 
     async fn restore(&self, backup_id: &str, server_id: &str) -> Result<(), BackupServiceError> {
+        // 先登记请求：之后自动任务要开服的等这次的检查结果（检查服务器停着之前登记，
+        // 检查完到真正恢复之间不会被自动任务启动起来）
+        let hook = self.restore_hook.get().and_then(Weak::upgrade);
+        let request = match &hook {
+            Some(hook) => Some(hook.restore_requested(server_id).await),
+            None => None,
+        };
         let instance = self.require_stopped_instance(server_id).await?;
         let directory = instance.directory.clone();
         let layout = self.layout().await?;
@@ -182,7 +195,6 @@ impl BackupService for CoreBackupService {
         )
         .await
         .map_err(BackupError::from)?;
-        let hook = self.restore_hook.get().and_then(Weak::upgrade);
         let pause = match &hook {
             Some(hook) => Some(hook.before_restore(server_id).await),
             None => None,
@@ -198,6 +210,7 @@ impl BackupService for CoreBackupService {
             hook.after_restore(server_id).await;
         }
         drop(pause);
+        drop(request);
         restored
     }
 
@@ -251,6 +264,10 @@ mod tests {
 
     #[async_trait]
     impl RestoreHook for CountingHook {
+        async fn restore_requested(&self, _server_id: &str) -> Box<dyn Send> {
+            Box::new(())
+        }
+
         async fn before_restore(&self, _server_id: &str) -> Box<dyn Send> {
             self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Box::new(())

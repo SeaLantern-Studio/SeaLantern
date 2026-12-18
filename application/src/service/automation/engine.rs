@@ -25,6 +25,7 @@ use tokio::sync::{broadcast, oneshot, watch};
 
 use crate::service::{LogEvent, ServerLifecycleEvent, ServerLifecycleKind};
 
+use super::restore::{StartBlocked, StartPermit};
 use super::{
     Active, AutomationHost, CoreAutomationService, FAILURE_NOTICE_INTERVAL, RunCounter, TARGET,
     TaskKey, is_failure, seen_of, storage_error,
@@ -345,11 +346,14 @@ impl<H: AutomationHost> CoreAutomationService<H> {
             // 正在恢复备份：不开始新的执行（见 `restore`）。补跑的会记成错过
             let restoring = self.is_restoring(server_id);
             let outdated = version.is_some_and(|version| version != slot.schedule_version);
+            // 自动触发要任务启用着；因次数用完停用的，只处理已经占了名额的定时计划时间
+            let accepts_auto =
+                slot.entry.enabled || (slot.quota_stopped && trigger.planned_at.is_some());
             let decision = if restoring && manual {
                 Decision::Reject(AutomationServiceError::ServerRestoring)
             } else if restoring
                 || outdated
-                || (!manual && (!slot.entry.enabled || full))
+                || (!manual && (!accepts_auto || full))
                 || slot.entry.actions.is_empty()
             {
                 Decision::Ignore
@@ -430,24 +434,27 @@ impl<H: AutomationHost> CoreAutomationService<H> {
             }
             Decision::Start(cancel) => {
                 if let Some(run) = run {
-                    // 自动触发要计数：在这次执行里、开始执行步骤之前和执行记录一起记下
-                    // （见 `StartCount`），记下了再返回（返回后页面刷新看到的就是新的次数，
-                    // 处理到期时间时也认得出这个计划时间已经开始了）
-                    let (done, counted) = oneshot::channel();
-                    let count = (!manual).then(|| StartCount {
-                        counter: counter.clone(),
-                        epoch,
+                    // 写下执行记录是执行的一部分：等这次执行把记录（自动触发连同次数、计划时间）
+                    // 写下再返回。返回「已开始」时确实开始了，页面刷新看到的就是新的次数，处理
+                    // 到期时间时也认得出这个计划时间已经开始了
+                    let (done, outcome) = oneshot::channel();
+                    let ticket = StartTicket {
+                        count: (!manual).then(|| CountTicket { counter: counter.clone(), epoch }),
                         done: Some(done),
-                    });
-                    self.spawn_run(key.clone(), run, cancel, count);
-                    // 没有要计数的（手动执行）发送端已经丢了，这里直接过去。自动的没开始就
-                    // 结束了（执行没派出去、任务刚被移走、服务器正在恢复备份）：当成没接受，
-                    // 补跑的记成错过。记不进数据库的没有执行（记成失败）
-                    match counted.await {
-                        Ok(true) => {}
-                        Ok(false) => return Err(AutomationServiceError::StorageFailed),
-                        Err(_) if !manual => return Ok(Accepted::Ignored),
-                        Err(_) => {}
+                    };
+                    self.spawn_run(key.clone(), run, cancel, ticket);
+                    match outcome.await {
+                        Ok(StartOutcome::Started) => {}
+                        Ok(StartOutcome::RecordFailed) => {
+                            return Err(AutomationServiceError::RecordFailed);
+                        }
+                        // 没开始就结束了（执行没派出去、任务刚被移走、服务器正在恢复备份）：
+                        // 自动的当成没接受（补跑的记成错过），手动的说清楚
+                        _ if !manual => return Ok(Accepted::Ignored),
+                        _ if self.is_restoring(server_id) => {
+                            return Err(AutomationServiceError::ServerRestoring);
+                        }
+                        _ => return Err(AutomationServiceError::TaskNotFound),
                     }
                 }
                 Accepted::Started
@@ -510,29 +517,31 @@ impl<H: AutomationHost> CoreAutomationService<H> {
 
     /// 一次执行开始：执行记录、自动触发的次数（内存里已经在锁里加过）、计划时间记成已开始，
     /// 在同一次写入里记下（[`store::start_run`]）。`count` 的清零代号和现在的不一样时，这次算
-    /// 清零之前的，次数不再加（见 [`RunCounter`]）。返回是否记下了。
+    /// 清零之前的，次数不再加（见 [`RunCounter`]）。
     pub(super) async fn commit_start(
         &self,
         database: &InstanceDatabase,
         run: &AutomationRun,
-        count: Option<&StartCount>,
-    ) -> bool {
+        count: Option<&CountTicket>,
+    ) -> StartOutcome {
         let _serial = match count {
             Some(count) => Some(count.counter.serial.lock().await),
             None => None,
         };
         let counted = count.is_some_and(|count| count.counter.epoch() == count.epoch);
         match store::start_run(database, run, counted).await {
-            Ok(()) => true,
+            Ok(store::StartRecord::Recorded) => StartOutcome::Started,
+            Ok(store::StartRecord::Removed) => StartOutcome::Removed,
             Err(error) => {
                 tracing::error!(target: TARGET, task_id = run.task_id, error = %error, "failed to record the start of a run; it will not run");
-                false
+                StartOutcome::RecordFailed
             }
         }
     }
 
-    /// 总执行次数用完后自动停用。这一次照常执行，排队的也不移出。`epoch` 是用完次数时的清零代号
-    /// （见 [`RunCounter`]）。
+    /// 总执行次数用完后自动停用（[`store::record_quota_stop`]，和用户停用区分）。这一次照常执行，
+    /// 排队的也不移出：它们入队时就占了名额，退出后重新启动也照样按规则处理（`Slot::quota_stopped`）；
+    /// 只是不再接受新的自动触发。`epoch` 是用完次数时的清零代号（见 [`RunCounter`]）。
     pub(super) async fn auto_disable(&self, key: &TaskKey, epoch: u64) {
         let _sync = self.sync_lock.lock().await;
         let counter = self.run_counter(key);
@@ -576,10 +585,7 @@ impl<H: AutomationHost> CoreAutomationService<H> {
                     slot.file = file;
                     slot.entry.enabled = false;
                     slot.next_due = None;
-                    // 检查到的时间点也清掉：之后（哪怕是软件关着时在文件里）重新启用，都从那时
-                    // 算起，停用期间的时间点不算错过、不补跑
-                    slot.checked_dirty = true;
-                    slot.carried.clear();
+                    slot.quota_stopped = true;
                     Some((slot.dir.clone(), seen_of(&entry)))
                 }
                 // 文件写不进去（太大、改坏了、没权限）：内存里也不改成停用，和文件保持一致——
@@ -592,10 +598,11 @@ impl<H: AutomationHost> CoreAutomationService<H> {
                 (None, Ok(_)) => None,
             }
         };
-        // 马上记下「已停用」：软件关着时任务文件被改回启用，下次读到时照样重新计数
+        // 马上记下「因次数用完停用」：软件关着时任务文件被改回启用，下次读到时照样重新计数；
+        // 没被改的，重新启动后接着处理已经占了名额的
         if let Some((dir, seen)) = stopped {
             let recorded = match self.database(&dir).await {
-                Ok(database) => store::record_seen(&database, &key.task_id, seen, false)
+                Ok(database) => store::record_quota_stop(&database, &key.task_id, seen)
                     .await
                     .map_err(storage_error),
                 Err(error) => Err(error),
@@ -666,26 +673,28 @@ impl<H: AutomationHost> CoreAutomationService<H> {
         key: TaskKey,
         run: AutomationRun,
         cancel: CancelSignal,
-        count: Option<StartCount>,
+        ticket: StartTicket,
     ) {
         let Some(service) = self.me.upgrade() else {
             return;
         };
-        tokio::spawn(async move { service.execute(key, run, cancel, count).await });
+        tokio::spawn(async move { service.execute(key, run, cancel, ticket).await });
     }
 
-    /// 执行一次，结束后接着开始队列里的下一次。`count` 是要计数的自动触发（见 [`StartCount`]）。
+    /// 执行一次，结束后接着开始队列里的下一次（见 [`StartTicket`]）。
     ///
-    /// 开始时先把执行记录、次数和计划时间一起记进数据库（[`Self::commit_start`]），记下了才执行
-    /// 动作：记不下时一步都不做，记成失败（软件退出后不会认不出这次、也不会因为没记下而重发）。
+    /// 写下执行记录是执行的一部分：开始时先把执行记录、次数和计划时间一起记进数据库
+    /// （[`Self::commit_start`]），记下了才执行动作。记不下时一步都不做，记成失败；
+    /// 用户已经从队列里移出的不执行，也不留记录。
     async fn execute(
         self: Arc<Self>,
         key: TaskKey,
         mut run: AutomationRun,
         cancel: CancelSignal,
-        count: Option<StartCount>,
+        ticket: StartTicket,
     ) {
         let (task_id, server_id) = (key.task_id.as_str(), key.server_id.as_str());
+        let StartTicket { count, done } = ticket;
         // 恢复备份时等这次执行结束（取消后收尾、记录写完）才替换文件，见 `restore`。
         // 恢复已经在等或者已经开始：这次不开始（一步都没做、次数也没加），也不等，
         // 不然触发的一方（可能拿着门在处理到期时间）和恢复互相等
@@ -700,6 +709,9 @@ impl<H: AutomationHost> CoreAutomationService<H> {
                 slot.started = None;
             }
             tracing::info!(target: TARGET, task_id, "run dropped because the server is restoring a backup");
+            if let Some(done) = done {
+                let _ = done.send(StartOutcome::NotStarted);
+            }
             self.changed(server_id, task_id);
             return;
         };
@@ -710,6 +722,9 @@ impl<H: AutomationHost> CoreAutomationService<H> {
                 (slot.dir.clone(), slot.entry.actions.clone(), slot.entry.settings.clone())
             })
         }) else {
+            if let Some(done) = done {
+                let _ = done.send(StartOutcome::NotStarted);
+            }
             return;
         };
 
@@ -720,11 +735,13 @@ impl<H: AutomationHost> CoreAutomationService<H> {
                 None
             }
         };
-        let committed = match &database {
+        let outcome = match &database {
             Some(database) => self.commit_start(database, &run, count.as_ref()).await,
-            None => false,
+            None => StartOutcome::RecordFailed,
         };
-        if !committed && let Some(count) = &count {
+        if outcome != StartOutcome::Started
+            && let Some(count) = &count
+        {
             // 次数没加上：内存里在锁里加的也退回去（中间清零过的不动）
             let mut runtime = self.runtime.lock().await;
             if count.counter.epoch() == count.epoch
@@ -733,18 +750,41 @@ impl<H: AutomationHost> CoreAutomationService<H> {
                 slot.started = slot.started.map(|started| started.saturating_sub(1));
             }
         }
-        // 记下了（或者确定没记下、不会执行）才让触发的一方返回：之后它记下处理进度，软件
-        // 这时退出的话，重新算错过时认得出这个计划时间已经开始执行过
-        if let Some(done) = count.and_then(|count| count.done) {
-            let _ = done.send(committed);
+        // 记下了（或者确定不执行）才让触发的一方返回：之后它记下处理进度，软件这时退出的话，
+        // 重新算错过时认得出这个计划时间已经开始执行过；手动执行的按结果告诉用户
+        if let Some(done) = done {
+            let _ = done.send(outcome);
         }
+        if outcome != StartOutcome::Removed {
+            self.run_recorded(&key, &mut run, cancel, database, &actions, &settings, outcome)
+                .await;
+        }
+        self.start_next(&key).await;
+    }
+
+    /// 执行一次的动作，结束时写下结果、发失败提醒。`outcome` 是开始时写记录的结果：没写下的
+    /// 一步都不做，记成失败。
+    #[allow(clippy::too_many_arguments)]
+    async fn run_recorded(
+        &self,
+        key: &TaskKey,
+        run: &mut AutomationRun,
+        cancel: CancelSignal,
+        database: Option<InstanceDatabase>,
+        actions: &[AutomationAction],
+        settings: &sealantern_contract::automation::AutomationSettings,
+        outcome: StartOutcome,
+    ) {
+        let (task_id, server_id) = (key.task_id.as_str(), key.server_id.as_str());
+        let committed = outcome == StartOutcome::Started;
         let mut context = Execution {
-            service: &self,
-            key: &key,
+            service: self,
+            key,
             task_id,
             server_id,
             database: database.clone(),
             cancel: cancel.receiver,
+            for_restore: cancel.for_restore.clone(),
             skipped_any: false,
             early: None,
             listen_next: false,
@@ -758,10 +798,10 @@ impl<H: AutomationHost> CoreAutomationService<H> {
             last_step: false,
         };
         if committed {
-            context.publish(&run).await;
+            context.publish(run).await;
         }
         let mut flow = if committed {
-            context.run_list(&mut run, &actions, 1).await
+            context.run_list(run, actions, 1).await
         } else {
             Flow::Failed(RunError {
                 step: None,
@@ -804,7 +844,7 @@ impl<H: AutomationHost> CoreAutomationService<H> {
             ),
             Flow::Failed(error) => (RunStatus::Failed, Some(error)),
             // 因为恢复备份取消的写上原因，和手动取消区分（状态一样是已取消）
-            Flow::Cancelled if cancel.for_restore.load(Ordering::SeqCst) => (
+            Flow::Cancelled if context.for_restore.load(Ordering::SeqCst) => (
                 RunStatus::Cancelled,
                 Some(RunError {
                     step: None,
@@ -813,7 +853,7 @@ impl<H: AutomationHost> CoreAutomationService<H> {
             ),
             Flow::Cancelled => (RunStatus::Cancelled, None),
         };
-        context.write(&mut run).await;
+        context.write(run).await;
         if let (Some(database), Some(keep)) = (&database, settings.keep_runs)
             && let Err(error) = store::trim_runs(database, task_id, keep).await
         {
@@ -821,15 +861,18 @@ impl<H: AutomationHost> CoreAutomationService<H> {
         }
         if is_failure(run.status) && settings.failure_notice != FailureNotice::Off {
             let system = settings.failure_notice == FailureNotice::System;
-            self.notice_failure(&key, &run, system).await;
+            self.notice_failure(key, run, system).await;
         }
+    }
 
-        // 接着开始排队的下一次
-        let counter = self.run_counter(&key);
+    /// 这次执行结束了：接着开始排队的下一次。
+    async fn start_next(&self, key: &TaskKey) {
+        let (task_id, server_id) = (key.task_id.as_str(), key.server_id.as_str());
+        let counter = self.run_counter(key);
         let next = {
             let mut runtime = self.runtime.lock().await;
             let restoring = self.is_restoring(server_id);
-            runtime.tasks.get_mut(&key).and_then(|slot| {
+            runtime.tasks.get_mut(key).and_then(|slot| {
                 slot.active = None;
                 // 正在恢复备份：排队的不再开始
                 if restoring {
@@ -859,12 +902,11 @@ impl<H: AutomationHost> CoreAutomationService<H> {
         // 从队列里拿出来到记下已开始之间，计划时间在数据库里还是「待开始」：这期间软件退出，
         // 重新启动后照样按规则重算，不会丢
         if let Some((next, signal, counted, epoch)) = next {
-            let count = counted.then(|| StartCount {
-                counter: counter.clone(),
-                epoch,
+            let ticket = StartTicket {
+                count: counted.then(|| CountTicket { counter: counter.clone(), epoch }),
                 done: None,
-            });
-            self.spawn_run(key.clone(), next, signal, count);
+            };
+            self.spawn_run(key.clone(), next, signal, ticket);
         }
     }
 
@@ -899,17 +941,36 @@ impl<H: AutomationHost> CoreAutomationService<H> {
     }
 }
 
+/// 开始一次执行时写记录的结果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum StartOutcome {
+    /// 记下了，开始执行。
+    Started,
+    /// 这个计划时间已经被用户从队列里移出：不执行，什么都没写。
+    Removed,
+    /// 记录写不进数据库：不执行（记成失败）。
+    RecordFailed,
+    /// 没派出去就结束了（服务器正在恢复备份、任务刚被移走）。
+    NotStarted,
+}
+
+/// 派出去的一次执行要带的：要不要加次数，和等着结果的触发方。
+pub(super) struct StartTicket {
+    /// 自动触发要加的次数（手动执行不加）。
+    pub(super) count: Option<CountTicket>,
+    /// 直接开始的（不是从队列里拿出来的）：触发的一方等写下记录的结果再返回。
+    pub(super) done: Option<oneshot::Sender<StartOutcome>>,
+}
+
 /// 一次自动触发的执行要加的次数：数据库里的 +1 在这次执行里、开始执行步骤之前，和执行记录
 /// 一起加（[`CoreAutomationService::commit_start`]）。
 ///
 /// 这时任务还算正在执行（不能在软件里删除），+1 不会落在删除之后把计数重新建出来；
 /// 放在派出去的执行里做，触发的一方中途被取消也不会少加、不会让执行卡住不开始。
-pub(super) struct StartCount {
+pub(super) struct CountTicket {
     pub(super) counter: Arc<RunCounter>,
     /// 开始时的清零代号（见 [`RunCounter`]）。
     pub(super) epoch: u64,
-    /// 记下了（真）或者记不下、不执行（假），告诉触发的一方（它在等着再返回）。
-    pub(super) done: Option<oneshot::Sender<bool>>,
 }
 
 /// 一次执行的取消信号，和取消的原因。
@@ -944,6 +1005,8 @@ struct Execution<'a, H: AutomationHost> {
     server_id: &'a str,
     database: Option<InstanceDatabase>,
     cancel: watch::Receiver<bool>,
+    /// 是因为恢复备份取消的（见 [`CancelSignal`]）。
+    for_restore: Arc<AtomicBool>,
     skipped_any: bool,
     /// 下一步是监听：发命令前订阅好、留给它用的事件（见 `perform` 里的发送命令）。
     early: Option<Subscriptions>,
@@ -1427,6 +1490,29 @@ impl<H: AutomationHost> Execution<'_, H> {
             })
     }
 
+    /// 自动任务要开服时先问恢复备份那边（见 `restore`）：有恢复请求在检查备份时等结果。
+    /// 可以开服时返回许可，拿到启动调用返回；要恢复了（这次执行会因此取消，记上原因）或者等的
+    /// 时候被取消了返回空，调用方按取消处理。`cancellable` 为假时等的期间不理会取消（不能中途
+    /// 停的步骤里）。
+    async fn start_permit(&mut self, cancellable: bool) -> Option<StartPermit> {
+        let (service, server) = (self.service, self.server_id);
+        let waited = if cancellable {
+            service
+                .may_start(server, until_cancelled(&mut self.cancel))
+                .await
+        } else {
+            service.may_start(server, std::future::pending()).await
+        };
+        match waited {
+            Ok(permit) => Some(permit),
+            Err(StartBlocked::Restoring) => {
+                self.for_restore.store(true, Ordering::SeqCst);
+                None
+            }
+            Err(StartBlocked::Cancelled) => None,
+        }
+    }
+
     fn unmet(when_unmet: WhenUnmet, code: &str) -> StepResult {
         match when_unmet {
             WhenUnmet::Skip => StepResult::Skipped(RunMessage::new(code)),
@@ -1483,6 +1569,10 @@ impl<H: AutomationHost> Execution<'_, H> {
             AutomationAction::Start {
                 wait_ready, timeout_seconds, when_unmet, ..
             } => {
+                // 开服先问恢复备份那边（等检查备份的结果，要恢复了就不开）
+                let Some(permit) = self.start_permit(true).await else {
+                    return StepResult::Cancelled;
+                };
                 match self.running().await {
                     Ok(false) => {}
                     Ok(true) => return Self::unmet(*when_unmet, "server_already_running"),
@@ -1491,7 +1581,9 @@ impl<H: AutomationHost> Execution<'_, H> {
                 // 先订阅再启动：广播只收订阅之后的消息，启动得快的话 `Done` 会在订阅前错过
                 let logs = host.subscribe_logs();
                 self.note("automation.note_start", &[]).await;
-                if let Err(error) = host.start(server).await {
+                let started = host.start(server).await;
+                drop(permit);
+                if let Err(error) = started {
                     return StepResult::Failed(
                         RunMessage::new("start_failed").with("detail", error.detail),
                     );
@@ -1526,6 +1618,10 @@ impl<H: AutomationHost> Execution<'_, H> {
                 }
             }
             AutomationAction::Restart { wait_ready, timeout_seconds, .. } => {
+                // 重启也要开服：先问恢复备份那边，理由同启动
+                let Some(permit) = self.start_permit(true).await else {
+                    return StepResult::Cancelled;
+                };
                 // 先订阅再重启，理由同上
                 let logs = host.subscribe_logs();
                 self.note("automation.note_restart", &[]).await;
@@ -1536,6 +1632,7 @@ impl<H: AutomationHost> Execution<'_, H> {
                     return StepResult::Cancelled;
                 }
                 let restarted = host.restart(server).await;
+                drop(permit);
                 self.uninterruptible(false).await;
                 if let Err(error) = restarted {
                     return StepResult::Failed(
@@ -1594,15 +1691,22 @@ impl<H: AutomationHost> Execution<'_, H> {
                 self.note("automation.note_backup", &[("contents", &contents_text)])
                     .await;
                 let backup = host.backup(server, contents).await;
-                // 备份失败也要把服务器启动回来。这期间要恢复这台服务器的备份（在等这次执行结束）：
-                // 恢复优先，不再启动，不然恢复会因为服务器在运行而做不成
-                let restoring = resume && self.service.is_restoring(server);
-                let resumed = if resume && !restoring {
+                // 备份失败也要把服务器启动回来。这期间有人要恢复这台服务器的备份：等检查备份
+                // 的结果，检查通过就不再启动（恢复优先，不然恢复会因为服务器在运行而做不成），
+                // 不通过照常启动
+                let permit = if resume {
+                    Some(self.start_permit(false).await)
+                } else {
+                    None
+                };
+                let restoring = matches!(permit, Some(None));
+                let resumed = if let Some(Some(_starting)) = &permit {
                     self.note("automation.note_backup_restart", &[]).await;
                     Some(host.start(server).await)
                 } else {
                     None
                 };
+                drop(permit);
                 self.uninterruptible(false).await;
                 if restoring {
                     return match backup {

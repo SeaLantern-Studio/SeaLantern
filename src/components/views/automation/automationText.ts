@@ -231,6 +231,8 @@ const SERVICE_ERRORS: [code: string, display: string][] = [
   ["file_invalid", "the automation task file has errors"],
   ["task_too_large", "the automation task file would exceed the size limit"],
   ["server_restoring", "the server is restoring a backup"],
+  ["record_failed", "the run could not be recorded, so it did not run"],
+  ["already_started", "the queued run has already started"],
 ];
 
 /** 正则写错的说明（规则测试区、前缀测试区用），和保存时的检查是同一套文字。 */

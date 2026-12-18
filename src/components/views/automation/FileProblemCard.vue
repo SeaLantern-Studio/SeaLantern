@@ -23,6 +23,13 @@ const reason = computed(() => {
   return i18n.t(key, params);
 });
 
+/** 删除时暂存、没能放回的文件不是写坏了，标题单独说。 */
+const titleKey = computed(() =>
+  props.problem.message.code === "file_left_after_delete"
+    ? "automation.file_problem_left_title"
+    : "automation.file_problem_title",
+);
+
 const place = computed(() => {
   const { line, column, step } = props.problem;
   // 内容检查的问题：后端按步数在原文里找出了行（第几步也写上，和编辑页的编号对得上）
@@ -45,7 +52,7 @@ const place = computed(() => {
     <div class="auto-card-main">
       <span class="auto-card-name">{{ problem.task_name ?? problem.file }}</span>
       <span class="auto-card-trigger">
-        {{ i18n.t("automation.file_problem_title", { file: problem.file }) }}
+        {{ i18n.t(titleKey, { file: problem.file }) }}
       </span>
       <span class="auto-broken-reason">{{ place }}{{ reason }}</span>
     </div>
