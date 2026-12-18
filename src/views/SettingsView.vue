@@ -509,7 +509,10 @@ async function handleImport(json: string) {
         </section>
 
         <section data-settings-section="network" class="settings-section">
-          <NetworkSettingsCard :proxy="settings.proxy" />
+          <NetworkSettingsCard
+            :proxy="settings.proxy"
+            :connections="settings.download_connections"
+          />
         </section>
 
         <section data-settings-section="developer" class="settings-section">

@@ -104,10 +104,12 @@ impl Default for ClientConfig {
 ///
 /// - `inner`: 内部 `reqwest::Client`，实际执行 HTTP 请求
 /// - `retry_policy`: 请求失败的重试策略
+/// - `revision`: 全局网络运行时给的客户端世代（见 [`Self::revision`]）
 #[derive(Debug, Clone)]
 pub struct NetClient {
     inner: reqwest::Client,
     retry_policy: RetryPolicy,
+    revision: u64,
 }
 
 impl NetClient {
@@ -150,7 +152,23 @@ impl NetClient {
             NetError::Config("无法创建 HTTP 客户端".into())
         })?;
 
-        Ok(Self { inner, retry_policy: config.retry_policy })
+        Ok(Self {
+            inner,
+            retry_policy: config.retry_policy,
+            revision: 0,
+        })
+    }
+
+    /// 客户端世代：全局网络运行时每换一次客户端（如改了代理）就加一，
+    /// 用来判断一个客户端是不是已经被换掉了。不是从全局运行时取得的客户端为 0。
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// 标上客户端世代。
+    pub(crate) fn with_revision(mut self, revision: u64) -> Self {
+        self.revision = revision;
+        self
     }
 
     /// 使用默认配置创建客户端。
@@ -211,7 +229,7 @@ impl NetClient {
     ///
     /// # Errors
     ///
-    /// 如果服务器不支持 Range 且没有 `Content-Length` 头部，返回 `NetError::Parse`。
+    /// 服务器返回错误状态码，或 206 响应的 `Content-Range` 无法解析时返回错误。
     pub async fn probe(&self, url: &str) -> Result<RemoteFileInfo, NetError> {
         let resp = self.get(url)?.header("Range", "bytes=0-0").send().await?;
 
@@ -224,11 +242,12 @@ impl NetClient {
 
         let supports_range = resp.status() == reqwest::StatusCode::PARTIAL_CONTENT;
 
+        // 不支持 Range 且没有 Content-Length（如分块传输）时大小未知，记为 0，
+        // 由下载器改用单连接整份下载。
         let total_size = if supports_range {
             parse_content_range(resp.headers())?
         } else {
-            resp.content_length()
-                .ok_or_else(|| NetError::Parse("服务器未返回 Content-Length".into()))?
+            resp.content_length().unwrap_or(0)
         };
 
         Ok(RemoteFileInfo { total_size, supports_range })
@@ -238,7 +257,7 @@ impl NetClient {
 /// 远程文件信息。
 #[derive(Debug, Clone, Copy)]
 pub struct RemoteFileInfo {
-    /// 文件总大小（字节）
+    /// 文件总大小（字节）；0 表示服务器没有给出大小
     pub total_size: u64,
     /// 服务器是否支持 Range 请求
     pub supports_range: bool,

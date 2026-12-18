@@ -147,6 +147,8 @@ impl CoreSettingsService {
         let manager = self.manager().await?;
         let manager = manager.lock().await;
         self.repair_network_if_needed(manager.get())?;
+        // 设置文件可能被其他进程改过：每次操作都把当前的连接数上限交给下载引擎。
+        apply_download_limits(manager.get());
         Ok(manager)
     }
 
@@ -291,6 +293,7 @@ impl SettingsService for CoreSettingsService {
             .await
             .map_err(SettingsError::from)
             .map_err(Self::contract_error)?;
+        apply_download_limits(&result.settings);
         self.commit_proxy_change(prepared, &previous_proxy, &result.settings.proxy)
             .map_err(Self::contract_error)?;
         Ok(result)
@@ -318,6 +321,7 @@ impl SettingsService for CoreSettingsService {
             .await
             .map_err(SettingsError::from)
             .map_err(Self::contract_error)?;
+        apply_download_limits(&result.settings);
         self.commit_proxy_change(prepared, &previous_proxy, &result.settings.proxy)
             .map_err(Self::contract_error)?;
         Ok(result)
@@ -338,6 +342,7 @@ impl SettingsService for CoreSettingsService {
             .await
             .map_err(SettingsError::from)
             .map_err(Self::contract_error)?;
+        apply_download_limits(&settings);
         if settings.proxy != previous_proxy {
             let prepared = match prepared {
                 Some(prepared) => prepared,
@@ -390,10 +395,16 @@ impl SettingsService for CoreSettingsService {
             .await
             .map_err(SettingsError::from)
             .map_err(Self::contract_error)?;
+        apply_download_limits(&result.settings);
         self.commit_proxy_change(prepared, &previous_proxy, &result.settings.proxy)
             .map_err(Self::contract_error)?;
         Ok(result)
     }
+}
+
+/// 把设置里的下载连接数上限交给下载引擎；对新开的连接立刻生效。
+fn apply_download_limits(settings: &AppSettings) {
+    sealantern_infra::download::apply_connection_limits(settings.download_connections);
 }
 
 /// 构建常规设置分组。

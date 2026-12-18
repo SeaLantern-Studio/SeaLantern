@@ -845,6 +845,16 @@
     "proxy_url_desc": "Supports http/https/socks5 protocols",
     "proxy_url_placeholder": "e.g. http://127.0.0.1:7890",
     "proxy_apply": "Apply Proxy",
+    "download_connections_total": "Connexions totales",
+    "download_connections_total_desc": "Nombre maximal de connexions de tous les téléchargements réunis, de 1 à {max}",
+    "download_connections_per_task": "Connexions par téléchargement",
+    "download_connections_per_task_desc": "Nombre maximal de connexions par téléchargement, de 1 à {max}",
+    "download_connections_per_server": "Connexions par serveur",
+    "download_connections_per_server_desc": "Nombre maximal de connexions vers un même serveur de téléchargement, de 1 à {max}",
+    "download_connections_range": "Le nombre de connexions doit être compris entre 1 et {max}",
+    "download_connections_task_over_server": "Les connexions par téléchargement ne peuvent pas dépasser les connexions par serveur",
+    "download_connections_server_over_total": "Les connexions par serveur ne peuvent pas dépasser les connexions totales",
+    "download_connections_rejected": "Paramètres de connexion invalides : les connexions par téléchargement ne peuvent pas dépasser celles par serveur, et celles par serveur ne peuvent pas dépasser le total",
     "proxy_applying": "Applying...",
     "proxy_applied": "Proxy settings applied"
   },
@@ -1118,13 +1128,18 @@
     "thread_count_empty": "Le nombre de threads ne peut pas être vide",
     "thread_count_invalid": "Le nombre de threads contient des caractères invalides",
     "thread_count_positive": "Le nombre de threads doit être un entier positif",
-    "thread_count_too_big": "Le nombre de threads ne peut pas dépasser 64",
+    "thread_count_too_big": "Le nombre de threads ne peut pas dépasser {max}",
+    "conflict_exists_title": "Le fichier existe déjà",
+    "conflict_exists_desc": "{path} existe déjà.",
+    "conflict_in_use_title": "Ce fichier est déjà en cours de téléchargement",
+    "conflict_in_use_desc": "{path} est utilisé par un autre téléchargement.",
+    "conflict_overwrite": "Écraser",
+    "conflict_rename": "Renommer",
     "cancel": "Annuler",
     "download": "Télécharger",
     "browse": "Parcourir",
     "downloading": "Téléchargement de la ressource...",
     "status-finished": "Téléchargement terminé",
-    "failed": "Échec du téléchargement",
     "completed": "Terminé",
     "filename_placeholder": "请输入文件名（如 server.jar）"
   },
@@ -1137,13 +1152,24 @@
     "error_unsupported_type": "Type de fichier non pris en charge"
   },
   "downloader": {
-    "connection_lost": "Connexion à la tâche perdue"
+    "connection_lost": "Connexion à la tâche perdue",
+    "error": {
+      "rate_limited": "Le serveur de téléchargement est surchargé ou limite les requêtes (HTTP {status}) et le téléchargement a encore échoué après plusieurs tentatives. Veuillez réessayer plus tard.",
+      "not_found": "Le fichier est introuvable sur le serveur de téléchargement (HTTP {status}).",
+      "access_denied": "Le serveur de téléchargement a refusé l'accès (HTTP {status}).",
+      "server_error": "Le serveur de téléchargement a renvoyé une erreur (HTTP {status}).",
+      "range_unsupported": "Le serveur de téléchargement ne prend pas en charge la reprise, le téléchargement n'a donc pas pu être terminé.",
+      "file_changed": "Le fichier sur le serveur de téléchargement a changé pendant le téléchargement et ne correspondait toujours pas après un nouveau téléchargement. Veuillez réessayer plus tard.",
+      "network": "La connexion réseau a échoué ou a été interrompue, et a encore échoué après plusieurs tentatives. Veuillez vérifier votre réseau ou vos paramètres de proxy.",
+      "file_write": "Impossible d'écrire le fichier local. Veuillez vérifier le chemin d'enregistrement et l'espace disque disponible.",
+      "checksum_mismatch": "Le fichier téléchargé n'a pas passé la vérification d'intégrité et a été supprimé. Veuillez réessayer.",
+      "cancelled": "Téléchargement annulé",
+      "other": "Échec du téléchargement : {detail}"
+    }
   },
   "downloadServerView": {
     "title": "Télécharger le serveur",
     "status": {
-      "failed": "Échec du téléchargement",
-      "finished": "Téléchargement terminé",
       "downloading": "Téléchargement en cours",
       "cancelled": "Annulé"
     },
@@ -1167,7 +1193,6 @@
       "pickFolder": "Choisir un dossier",
       "cancel": "Annuler",
       "startDownload": "Démarrer le téléchargement",
-      "downloading": "Téléchargement en cours",
       "goCreatePage": "Aller à la création de serveur"
     }
   },
@@ -1326,7 +1351,6 @@
     }
   },
   "taskPill": {
-    "completed": "Download finished",
     "failed": "Download failed",
     "progress": "Progress",
     "size": "Size",
@@ -1337,7 +1361,14 @@
     "gotoDownload": "Go to download",
     "cancel": "Cancel",
     "close": "Close",
-    "copied": "Copied to clipboard"
+    "copied": "Copied to clipboard",
+    "title": "Téléchargements",
+    "clearFinished": "Effacer les terminés",
+    "clear": "Effacer",
+    "waiting": "En attente",
+    "cancelledStatus": "Annulé",
+    "done": "Terminé",
+    "failedShort": "Échec"
   },
   "backup": {
     "title": "Server Backup",

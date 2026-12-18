@@ -213,6 +213,11 @@ impl HttpError {
                 code: "invalid_settings",
                 message: error.to_string(),
             },
+            SettingsServiceError::InvalidDownloadConnections => Self {
+                status: StatusCode::BAD_REQUEST,
+                code: "invalid_download_connections",
+                message: error.to_string(),
+            },
             SettingsServiceError::StorageFailed => Self {
                 status: StatusCode::INTERNAL_SERVER_ERROR,
                 code: "settings_storage_failed",
@@ -296,9 +301,24 @@ impl HttpError {
                 code: "download_task_not_found",
                 message: error.to_string(),
             },
+            DownloadServiceError::TaskNotFinished => Self {
+                status: StatusCode::CONFLICT,
+                code: "download_task_not_finished",
+                message: error.to_string(),
+            },
             DownloadServiceError::InvalidInput => Self {
                 status: StatusCode::BAD_REQUEST,
                 code: "invalid_input",
+                message: error.to_string(),
+            },
+            DownloadServiceError::PathInUse => Self {
+                status: StatusCode::CONFLICT,
+                code: "download_path_in_use",
+                message: error.to_string(),
+            },
+            DownloadServiceError::FileExists => Self {
+                status: StatusCode::CONFLICT,
+                code: "download_file_exists",
                 message: error.to_string(),
             },
             DownloadServiceError::OperationFailed => Self {

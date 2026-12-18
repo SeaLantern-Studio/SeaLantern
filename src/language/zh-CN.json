@@ -904,6 +904,16 @@
       "proxy_url_desc": "支持 http/https/socks5 协议",
       "proxy_url_placeholder": "例如 http://127.0.0.1:7890",
       "proxy_apply": "应用代理",
+      "download_connections_total": "总连接数",
+      "download_connections_total_desc": "所有下载任务合计最多同时使用的连接数，1 到 {max}",
+      "download_connections_per_task": "单任务连接数",
+      "download_connections_per_task_desc": "每个下载任务最多使用的连接数，1 到 {max}",
+      "download_connections_per_server": "单服务器连接数",
+      "download_connections_per_server_desc": "同时连接同一个下载服务器的连接数，1 到 {max}",
+      "download_connections_range": "连接数要在 1 到 {max} 之间",
+      "download_connections_task_over_server": "单任务连接数不能大于单服务器连接数",
+      "download_connections_server_over_total": "单服务器连接数不能大于总连接数",
+      "download_connections_rejected": "连接数设置无效：单任务连接数不能大于单服务器连接数，单服务器连接数不能大于总连接数",
       "proxy_applying": "应用中...",
       "proxy_applied": "代理设置已应用",
       "minimal_mode": "极简模式",
@@ -1272,13 +1282,18 @@
       "thread_count_empty": "线程数不能为空",
       "thread_count_invalid": "线程数字符不合法",
       "thread_count_positive": "线程数必须是一个正整数",
-      "thread_count_too_big": "线程数不能超过 64",
+      "thread_count_too_big": "线程数不能超过 {max}",
+      "conflict_exists_title": "已有同名文件",
+      "conflict_exists_desc": "{path} 已存在。",
+      "conflict_in_use_title": "这个文件正在下载",
+      "conflict_in_use_desc": "{path} 正被另一个下载任务使用。",
+      "conflict_overwrite": "覆盖",
+      "conflict_rename": "改名",
       "cancel": "取消",
       "download": "下载",
       "browse": "浏览",
       "downloading": "正在下载资源...",
       "status-finished": "下载已完成",
-      "failed": "下载失败",
       "completed": "已完成"
     },
     "dropzone": {
@@ -1290,10 +1305,22 @@
       "error_unsupported_type": "不支持的文件类型"
     },
     "downloader": {
-      "connection_lost": "任务连接丢失"
+      "connection_lost": "任务连接丢失",
+      "error": {
+        "rate_limited": "下载服务器繁忙或限流（HTTP {status}），多次重试后仍然失败，请稍后再试",
+        "not_found": "下载服务器上找不到该文件（HTTP {status}）",
+        "access_denied": "下载服务器拒绝访问（HTTP {status}）",
+        "server_error": "下载服务器返回错误（HTTP {status}）",
+        "range_unsupported": "下载服务器不支持断点续传，下载未能完成",
+        "file_changed": "下载期间服务器上的文件发生了变化，重新下载后仍不一致，请稍后再试",
+        "network": "网络连接失败或中断，多次重试后仍然失败，请检查网络或代理设置",
+        "file_write": "无法写入本地文件，请检查保存路径和磁盘空间",
+        "checksum_mismatch": "下载的文件校验不通过，已删除，请重试",
+        "cancelled": "下载已取消",
+        "other": "下载失败：{detail}"
+      }
     },
     "taskPill": {
-      "completed": "下载完成",
       "failed": "下载失败",
       "progress": "进度",
       "size": "大小",
@@ -1304,13 +1331,18 @@
       "gotoDownload": "前往下载页",
       "cancel": "取消",
       "close": "关闭",
-      "copied": "已复制到剪贴板"
+      "copied": "已复制到剪贴板",
+      "title": "下载",
+      "clearFinished": "清除已结束",
+      "clear": "清除",
+      "waiting": "等待中",
+      "cancelledStatus": "已取消",
+      "done": "已完成",
+      "failedShort": "失败"
     },
     "downloadServerView": {
       "title": "下载服务端",
       "status": {
-        "failed": "下载失败",
-        "finished": "下载完成",
         "downloading": "下载中",
         "cancelled": "已取消"
       },
@@ -1334,7 +1366,6 @@
         "pickFolder": "选择目录",
         "cancel": "取消",
         "startDownload": "开始下载",
-        "downloading": "下载中",
         "goCreatePage": "前往创建服务器"
       }
     },
