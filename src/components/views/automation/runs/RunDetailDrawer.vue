@@ -4,7 +4,7 @@ import { computed } from "vue";
 import { i18n } from "@language";
 import SLDrawer from "@components/common/SLDrawer.vue";
 import RunDetail from "./RunDetail.vue";
-import { recordHead, type RunRecord } from "./runText";
+import { recordHead, type RunRecord } from "../runText";
 
 const props = defineProps<{
   record: RunRecord | null;

@@ -8,7 +8,7 @@ import EventMatcherFields from "./EventMatcherFields.vue";
 import ConditionEditorDialog from "./ConditionEditorDialog.vue";
 import NumberField from "./NumberField.vue";
 import FieldLabel from "./FieldLabel.vue";
-import { ACTION_ICONS, actionKindLabel, describeConditions } from "./automationText";
+import { ACTION_ICONS, actionKindLabel, describeConditions } from "../automationText";
 import SLPopover from "@components/common/SLPopover.vue";
 import {
   branchesOf,
@@ -17,7 +17,7 @@ import {
   type ActionLocation,
   type StepErrors,
   varToken,
-} from "./actionTree";
+} from "../actionTree";
 
 const props = defineProps<{
   location: ActionLocation;

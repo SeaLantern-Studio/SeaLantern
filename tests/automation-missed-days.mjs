@@ -7,7 +7,7 @@ import {
   segmentTimes,
   segmentsByDay,
   toSegments,
-} from "../src/components/views/automation/missedDays.ts";
+} from "../src/components/views/automation/runs/missedDays.ts";
 
 // 本机时间构造，和时区无关
 const local = (day, hour, minute) => new Date(2026, 11, day, hour, minute);

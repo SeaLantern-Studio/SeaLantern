@@ -8,7 +8,7 @@
 import { computed } from "vue";
 import { CircleDashed } from "lucide-vue-next";
 import { i18n } from "@language";
-import { eventLabel } from "./automationText";
+import { eventLabel } from "../automationText";
 import {
   actionLabel,
   errorText,
@@ -18,7 +18,7 @@ import {
   plannedSteps,
   stepTree,
   type RunRecord,
-} from "./runText";
+} from "../runText";
 import RunStepList from "./RunStepList.vue";
 import {
   MISSED_SEGMENTS_SHOWN,

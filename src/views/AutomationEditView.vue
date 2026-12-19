@@ -12,7 +12,7 @@ import {
 } from "lucide-vue-next";
 import { i18n } from "@language";
 import { useServerStore } from "@stores/serverStore";
-import { TASK_SERVER } from "@components/views/automation/taskServer";
+import { TASK_SERVER } from "@components/views/automation/editor/taskServer";
 import { serviceErrorCode, serviceErrorText } from "@components/views/automation/automationText";
 import {
   automationApi,
@@ -34,12 +34,12 @@ import {
   type ScheduleForm,
 } from "@utils/cronSchedule";
 import SLConfirmDialog from "@components/common/SLConfirmDialog.vue";
-import ScheduleFields from "@components/views/automation/ScheduleFields.vue";
-import TaskIconPicker from "@components/views/automation/TaskIconPicker.vue";
-import EventMatcherFields from "@components/views/automation/EventMatcherFields.vue";
-import ActionList from "@components/views/automation/ActionList.vue";
-import ActionStepEditor from "@components/views/automation/ActionStepEditor.vue";
-import AdvancedSettings from "@components/views/automation/AdvancedSettings.vue";
+import ScheduleFields from "@components/views/automation/editor/ScheduleFields.vue";
+import TaskIconPicker from "@components/views/automation/editor/TaskIconPicker.vue";
+import EventMatcherFields from "@components/views/automation/editor/EventMatcherFields.vue";
+import ActionList from "@components/views/automation/editor/ActionList.vue";
+import ActionStepEditor from "@components/views/automation/editor/ActionStepEditor.vue";
+import AdvancedSettings from "@components/views/automation/editor/AdvancedSettings.vue";
 import {
   createAction,
   flatten,
@@ -47,7 +47,7 @@ import {
   stepNumbers,
   type StepErrors,
 } from "@components/views/automation/actionTree";
-import "@styles/views/AutomationView.css";
+import "@styles/views/automation/index.css";
 
 const route = useRoute();
 const router = useRouter();

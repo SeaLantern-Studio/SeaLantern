@@ -15,8 +15,8 @@ import { i18n } from "@language";
 import { automationApi, type Condition, type ConditionGroup } from "@api/automation";
 import SLDialog from "@components/common/SLDialog.vue";
 import ConditionGroupEditor from "./ConditionGroupEditor.vue";
-import { varToken } from "./actionTree";
-import { COMPARE_OPS, serviceErrorText } from "./automationText";
+import { varToken } from "../actionTree";
+import { COMPARE_OPS, serviceErrorText } from "../automationText";
 
 const props = defineProps<{
   visible: boolean;

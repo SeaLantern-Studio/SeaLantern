@@ -11,7 +11,7 @@ import {
   formatLongDate,
   scheduleTimeZone,
   zoneLabel,
-} from "./scheduleText";
+} from "../scheduleText";
 import SLPopover from "@components/common/SLPopover.vue";
 import SLDateRangeCalendar from "@components/common/SLDateRangeCalendar.vue";
 import SLTimeInput from "@components/common/SLTimeInput.vue";

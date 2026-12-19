@@ -19,11 +19,11 @@ import {
 } from "lucide-vue-next";
 import { i18n } from "@language";
 import type { AutomationTask } from "@api/automation";
-import { formatDateTime, formatRelative } from "./scheduleText";
-import { ACTION_ICONS, actionKindLabel, describeTrigger } from "./automationText";
+import { formatDateTime, formatRelative } from "../scheduleText";
+import { ACTION_ICONS, actionKindLabel, describeTrigger } from "../automationText";
 import SLTooltip from "@components/common/SLTooltip.vue";
-import TaskIcon from "./TaskIcon.vue";
-import { errorText, fullTime, runningText, RUN_STATUS_ICONS } from "./runText";
+import TaskIcon from "../TaskIcon.vue";
+import { errorText, fullTime, runningText, RUN_STATUS_ICONS } from "../runText";
 
 export type CardAction = "toggle" | "run" | "cancel";
 

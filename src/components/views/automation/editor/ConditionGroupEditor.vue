@@ -8,8 +8,8 @@ import { ChevronDown, ChevronUp, Plus, Trash2, X } from "lucide-vue-next";
 import { i18n } from "@language";
 import type { Condition, ConditionGroup } from "@api/automation";
 import CompareOpPicker from "./CompareOpPicker.vue";
-import { describeConditions } from "./automationText";
-import { emptyCondition, emptyConditionGroup } from "./actionTree";
+import { describeConditions } from "../automationText";
+import { emptyCondition, emptyConditionGroup } from "../actionTree";
 
 const props = defineProps<{
   group: ConditionGroup;

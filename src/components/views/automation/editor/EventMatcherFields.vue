@@ -12,8 +12,8 @@ import {
   type EventMatcher,
 } from "@api/automation";
 import { useTaskServer } from "./taskServer";
-import { EVENT_GROUPS, PLAYER_EVENTS, eventLabel } from "./automationText";
-import { varToken } from "./actionTree";
+import { EVENT_GROUPS, PLAYER_EVENTS, eventLabel } from "../automationText";
+import { varToken } from "../actionTree";
 import RegexMatchField from "./RegexMatchField.vue";
 import LogFormatDialog from "./LogFormatDialog.vue";
 

@@ -1,0 +1,172 @@
+/* 自动任务页面的公共样式：列表、执行记录、编辑页都会用到的空状态、任务图标、状态标签、提示文字等 */
+
+/* ------------------------------------------------------------------ 工具栏 */
+
+.auto-toolbar-spacer {
+  flex: 1;
+}
+
+.auto-link-btn {
+  padding: 2px 4px;
+  border: none;
+  background: transparent;
+  font: inherit;
+  font-size: var(--sl-font-size-xs);
+  color: var(--sl-primary);
+  cursor: pointer;
+}
+
+.auto-link-btn:disabled {
+  color: var(--sl-text-tertiary);
+  cursor: default;
+}
+
+/* ------------------------------------------------------------------ 表面、空状态 */
+
+.auto-empty,
+.auto-card,
+.auto-day,
+.auto-section {
+  background: var(--sl-surface);
+  border: 1px solid var(--sl-border);
+  border-radius: var(--sl-radius-lg);
+  box-shadow: var(--sl-shadow-elevated);
+}
+
+.auto-loading {
+  display: flex;
+  justify-content: center;
+  padding: var(--sl-space-xl) 0;
+}
+
+/* ------------------------------------------------------------------ 任务图标 */
+
+/* 底色表示触发方式；线条颜色默认跟随，选了预设色时由行内样式覆盖 */
+.auto-task-icon {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  border-radius: var(--sl-radius-md);
+}
+
+.auto-task-icon.is-schedule {
+  background: var(--sl-primary-bg);
+  color: var(--sl-primary);
+}
+
+.auto-task-icon.is-event {
+  background: var(--sl-warning-bg);
+  color: var(--sl-warning);
+}
+
+.auto-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px var(--sl-space-sm);
+  border: 1px solid var(--sl-border);
+  border-radius: var(--sl-radius-full);
+  font-size: var(--sl-font-size-xs);
+  /* 写死行高：可点的标签是 button，不继承行高，会比旁边的矮一截 */
+  line-height: 1.6;
+  color: var(--sl-text-primary);
+  white-space: nowrap;
+}
+
+/* 上次执行的标签可以点，点开这次执行的详情 */
+button.auto-chip.is-clickable {
+  background: transparent;
+  font-family: inherit;
+  cursor: pointer;
+  transition: filter 0.15s ease;
+}
+
+button.auto-chip.is-clickable:hover {
+  filter: brightness(0.96) saturate(1.2);
+}
+
+.auto-chip-label {
+  color: var(--sl-text-tertiary);
+}
+
+.auto-chip.is-muted {
+  color: var(--sl-text-tertiary);
+}
+
+.auto-chip.is-success {
+  border-color: transparent;
+  background: var(--sl-success-bg);
+}
+
+.auto-chip.is-success svg {
+  color: var(--sl-success);
+}
+
+.auto-chip.is-warning {
+  border-color: transparent;
+  background: var(--sl-warning-bg);
+}
+
+.auto-chip.is-warning svg {
+  color: var(--sl-warning);
+}
+
+.auto-chip.is-error {
+  border-color: transparent;
+  background: var(--sl-error-bg);
+  cursor: help;
+}
+
+.auto-chip.is-error svg,
+.auto-chip.is-error .auto-chip-label {
+  color: var(--sl-error);
+}
+
+.auto-chip.is-running {
+  border-color: transparent;
+  background: var(--sl-primary-bg);
+  color: var(--sl-primary);
+}
+
+/* 删除类按钮悬停用红色；库的幽灵按钮悬停规则特异性较高，这里要叠满类名才压得过 */
+.cmz-button.cmz-button--ghost.auto-danger-btn:hover:not(:disabled) {
+  background-color: var(--sl-error-bg);
+  color: var(--sl-error);
+}
+
+.auto-spin {
+  animation: auto-spin 1s linear infinite;
+}
+
+@keyframes auto-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* ------------------------------------------------------------------ 编辑页 */
+
+.auto-hint,
+.auto-error {
+  margin: 0;
+  font-size: var(--sl-font-size-xs);
+  line-height: 1.5;
+}
+
+.auto-hint {
+  color: var(--sl-text-tertiary);
+}
+
+.auto-error {
+  color: var(--sl-error);
+}
+
+/* 胶囊标签栏默认撑满一行，表单里按内容宽度显示 */
+.auto-fit.cmz-tab-bar {
+  align-self: flex-start;
+  width: fit-content;
+  max-width: 100%;
+  margin-bottom: 0;
+  /* 组件自带 inline-size 容器查询，会让宽度无法按内容撑开 */
+  container-type: normal;
+}

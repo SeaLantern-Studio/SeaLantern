@@ -28,7 +28,7 @@ import {
   type EntryStatus,
   type PlannedRun,
   type RunRecord,
-} from "./runText";
+} from "../runText";
 import { missedByDay, segmentTimes, segmentsByDay, toSegments } from "./missedTimes";
 
 const props = defineProps<{

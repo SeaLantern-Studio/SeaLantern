@@ -26,14 +26,14 @@ import {
 import SLConfirmDialog from "@components/common/SLConfirmDialog.vue";
 import AutomationTaskCard, {
   type CardAction,
-} from "@components/views/automation/AutomationTaskCard.vue";
-import AutomationFilterMenu from "@components/views/automation/AutomationFilterMenu.vue";
-import FileProblemCard from "@components/views/automation/FileProblemCard.vue";
+} from "@components/views/automation/list/AutomationTaskCard.vue";
+import AutomationFilterMenu from "@components/views/automation/list/AutomationFilterMenu.vue";
+import FileProblemCard from "@components/views/automation/list/FileProblemCard.vue";
 import { mergeUpdates } from "@components/views/automation/mergeUpdates";
-import DateRangeMenu from "@components/views/automation/DateRangeMenu.vue";
-import ScheduleTimeline from "@components/views/automation/ScheduleTimeline.vue";
-import RunDetailDrawer from "@components/views/automation/RunDetailDrawer.vue";
-import TaskRunsDrawer from "@components/views/automation/TaskRunsDrawer.vue";
+import DateRangeMenu from "@components/views/automation/list/DateRangeMenu.vue";
+import ScheduleTimeline from "@components/views/automation/runs/ScheduleTimeline.vue";
+import RunDetailDrawer from "@components/views/automation/runs/RunDetailDrawer.vue";
+import TaskRunsDrawer from "@components/views/automation/runs/TaskRunsDrawer.vue";
 import {
   ACTION_KINDS,
   EVENT_GROUPS,
@@ -52,8 +52,8 @@ import {
   type DateRange,
   type FilterCategory,
   type FilterOption,
-} from "@components/views/automation/filters";
-import "@styles/views/AutomationView.css";
+} from "@components/views/automation/list/filters";
+import "@styles/views/automation/index.css";
 
 const route = useRoute();
 const router = useRouter();

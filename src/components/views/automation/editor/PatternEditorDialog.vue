@@ -25,8 +25,8 @@ import {
   revealLine,
 } from "./patternLogEditor";
 import { recentServerLines } from "./recentLogs";
-import { varToken } from "./actionTree";
-import { patternErrorText } from "./automationText";
+import { varToken } from "../actionTree";
+import { patternErrorText } from "../automationText";
 
 const props = defineProps<{
   visible: boolean;

@@ -7,7 +7,7 @@ import { ref } from "vue";
 import { i18n } from "@language";
 import type { CompareOp } from "@api/automation";
 import SLPopover from "@components/common/SLPopover.vue";
-import { COMPARE_OPS, compareSymbol } from "./automationText";
+import { COMPARE_OPS, compareSymbol } from "../automationText";
 
 const op = defineModel<CompareOp>({ required: true });
 

@@ -4,7 +4,7 @@ import { ref } from "vue";
 import { CircleAlert, CircleCheck, Loader, SkipForward } from "lucide-vue-next";
 import { i18n } from "@language";
 import type { RunStep } from "@api/automation";
-import { actionLabel, checksText, hasFailedStep, messageText, type StepNode } from "./runText";
+import { actionLabel, checksText, hasFailedStep, messageText, type StepNode } from "../runText";
 
 defineProps<{ nodes: StepNode[] }>();
 

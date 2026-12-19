@@ -5,8 +5,8 @@ import { Check } from "lucide-vue-next";
 import { i18n } from "@language";
 import type { AutomationTrigger } from "@api/automation";
 import SLPopover from "@components/common/SLPopover.vue";
-import TaskIcon from "./TaskIcon.vue";
-import { DEFAULT_ICONS, ICON_COLORS, ICON_GROUPS, resolveColor } from "./taskIcons";
+import TaskIcon from "../TaskIcon.vue";
+import { DEFAULT_ICONS, ICON_COLORS, ICON_GROUPS, resolveColor } from "../taskIcons";
 
 const icon = defineModel<string | null>("icon", { required: true });
 const color = defineModel<string | null>("color", { required: true });

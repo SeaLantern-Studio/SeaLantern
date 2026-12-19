@@ -18,8 +18,8 @@ import {
 } from "@api/automation";
 import SLDrawer from "@components/common/SLDrawer.vue";
 import RunDetail from "./RunDetail.vue";
-import TaskIcon from "./TaskIcon.vue";
-import { serviceErrorText, skippedTrigger } from "./automationText";
+import TaskIcon from "../TaskIcon.vue";
+import { serviceErrorText, skippedTrigger } from "../automationText";
 import {
   RUN_STATUS_ICONS,
   SKIP_REASON_ICONS,
@@ -33,8 +33,8 @@ import {
   fullTime,
   isPlanned,
   isSkip,
-} from "./runText";
-import { mergeUpdates } from "./mergeUpdates";
+} from "../runText";
+import { mergeUpdates } from "../mergeUpdates";
 import { missedCount, missedOver, missedRangeText } from "./missedTimes";
 
 const props = defineProps<{

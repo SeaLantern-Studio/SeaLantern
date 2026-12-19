@@ -8,8 +8,8 @@ import { Plus } from "lucide-vue-next";
 import { i18n } from "@language";
 import type { AutomationAction, AutomationActionKind } from "@api/automation";
 import SLPopover from "@components/common/SLPopover.vue";
-import { ACTION_GROUPS, ACTION_ICONS, actionKindLabel, describeAction } from "./automationText";
-import { createAction } from "./actionTree";
+import { ACTION_GROUPS, ACTION_ICONS, actionKindLabel, describeAction } from "../automationText";
+import { createAction } from "../actionTree";
 
 const props = defineProps<{
   actions: AutomationAction[];
