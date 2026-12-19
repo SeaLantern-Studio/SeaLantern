@@ -212,8 +212,13 @@ impl Default for AppSettings {
 }
 
 impl AppSettings {
-    /// 校验写入配置文件前必须满足的业务不变量。
-    pub fn validate(&self) -> Result<(), SettingsValidationError> {
+    /// 提取基础偏好，不包含文件版本和本机实例注册表。
+    pub fn preferences(&self) -> super::preferences::AppPreferences {
+        super::preferences::AppPreferences::from_settings(self)
+    }
+
+    /// 校验基础偏好字段及其跨字段约束。
+    pub fn validate_preferences(&self) -> Result<(), SettingsValidationError> {
         if self.default_min_memory == 0 {
             return Err(SettingsValidationError::new(
                 "default_min_memory",
@@ -287,6 +292,12 @@ impl AppSettings {
                 "must be greater than zero when set",
             ));
         }
+        Ok(())
+    }
+
+    /// 校验写入配置文件前必须满足的业务不变量。
+    pub fn validate(&self) -> Result<(), SettingsValidationError> {
+        self.validate_preferences()?;
         // 注册表分区自带校验（空路径/空信任 id/重复条目）；嵌套字段名保持
         // 原样上报，调用方按需再映射。
         self.registry.validate()?;

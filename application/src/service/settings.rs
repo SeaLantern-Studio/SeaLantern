@@ -12,26 +12,29 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use sealantern_contract::SettingsServiceError;
 use sealantern_contract::settings::{
-    AppSettings, DEFAULT_ACRYLIC_BLUR_LEVEL, InstanceRegistrySection, PartialAppSettings,
-    SettingsEntry, SettingsEntryType, SettingsGroupInfo, SettingsOption, SettingsOverview,
-    UpdateResult,
+    AppPreferences, DEFAULT_ACRYLIC_BLUR_LEVEL, InstanceRegistrySection, PartialAppPreferences,
+    PreferencesUpdateResult, SettingsEntry, SettingsEntryType, SettingsGroupInfo, SettingsOption,
+    SettingsOverview,
 };
 use sealantern_feature::config::SettingsManager;
 use sealantern_infra::platform::{AppLayout, collect_system_fonts};
 
 use crate::error::SettingsError;
 use crate::port::SettingsService;
-use crate::service::network_settings::{
-    GlobalNetworkSettingsRuntime, NetworkSettingsRuntime, PreparedProxyUpdate,
-    commit_persisted_proxy,
+use crate::service::{
+    ConfigStore, InstanceRegistryAccess,
+    network_settings::{
+        GlobalNetworkSettingsRuntime, NetworkSettingsRuntime, PreparedProxyUpdate,
+        commit_persisted_proxy,
+    },
 };
 
 /// 基于 `feature` 配置管理的设置服务实现。
 pub struct CoreSettingsService {
-    /// 惰性加载的唯一设置管理器；首次真实配置操作时初始化。
-    manager: tokio::sync::OnceCell<tokio::sync::Mutex<SettingsManager>>,
-    /// 持久化代理设置只向网络运行时初始化一次；失败后允许重试。
-    network_initialized: tokio::sync::OnceCell<()>,
+    /// 与实例注册表服务共享的唯一底层配置存储。
+    store: Arc<ConfigStore>,
+    /// 当前进程最后一次成功应用到代理运行时的值。
+    applied_proxy: tokio::sync::Mutex<Option<sealantern_infra::net::proxy::ProxySettings>>,
     /// 持久化成功但运行时提交失败时，下一次操作先修复同步。
     network_desynchronized: AtomicBool,
     network_runtime: Arc<dyn NetworkSettingsRuntime>,
@@ -41,8 +44,8 @@ impl CoreSettingsService {
     /// 创建使用默认配置位置的惰性设置服务。
     pub fn new() -> Self {
         Self {
-            manager: tokio::sync::OnceCell::new(),
-            network_initialized: tokio::sync::OnceCell::new(),
+            store: Arc::new(ConfigStore::new()),
+            applied_proxy: tokio::sync::Mutex::new(None),
             network_desynchronized: AtomicBool::new(false),
             network_runtime: Arc::new(GlobalNetworkSettingsRuntime),
         }
@@ -51,8 +54,8 @@ impl CoreSettingsService {
     /// 使用既有设置管理器构造服务，供测试和受控注入使用。
     pub fn with_manager(manager: SettingsManager) -> Self {
         Self {
-            manager: tokio::sync::OnceCell::new_with(Some(tokio::sync::Mutex::new(manager))),
-            network_initialized: tokio::sync::OnceCell::new(),
+            store: Arc::new(ConfigStore::with_manager(manager)),
+            applied_proxy: tokio::sync::Mutex::new(None),
             network_desynchronized: AtomicBool::new(false),
             network_runtime: Arc::new(GlobalNetworkSettingsRuntime),
         }
@@ -65,10 +68,28 @@ impl CoreSettingsService {
     pub async fn with_settings_file(
         path: impl Into<std::path::PathBuf>,
     ) -> Result<Self, SettingsError> {
-        let manager = SettingsManager::load(path.into())
-            .await
-            .map_err(SettingsError::from)?;
-        Ok(Self::with_manager(manager))
+        let store = ConfigStore::with_settings_file(path).await?;
+        Ok(Self::with_store(Arc::new(store)))
+    }
+
+    /// 使用共享配置存储构造设置服务。
+    pub fn with_store(store: Arc<ConfigStore>) -> Self {
+        Self {
+            store,
+            applied_proxy: tokio::sync::Mutex::new(None),
+            network_desynchronized: AtomicBool::new(false),
+            network_runtime: Arc::new(GlobalNetworkSettingsRuntime),
+        }
+    }
+
+    /// 供应用装配层把同一底层状态交给实例注册表访问器。
+    pub(crate) fn config_store(&self) -> Arc<ConfigStore> {
+        self.store.clone()
+    }
+
+    /// 从共享存储创建实例专用注册表访问句柄。
+    pub fn instance_registry_access(&self) -> Arc<InstanceRegistryAccess> {
+        Arc::new(InstanceRegistryAccess::new(self.store.clone()))
     }
 
     #[cfg(test)]
@@ -77,33 +98,11 @@ impl CoreSettingsService {
         network_runtime: Arc<dyn NetworkSettingsRuntime>,
     ) -> Self {
         Self {
-            manager: tokio::sync::OnceCell::new_with(Some(tokio::sync::Mutex::new(manager))),
-            network_initialized: tokio::sync::OnceCell::new(),
+            store: Arc::new(ConfigStore::with_manager(manager)),
+            applied_proxy: tokio::sync::Mutex::new(None),
             network_desynchronized: AtomicBool::new(false),
             network_runtime,
         }
-    }
-
-    /// 获取设置管理器；并发首次调用只执行一次初始化，失败后允许重试。
-    async fn manager(&self) -> Result<&tokio::sync::Mutex<SettingsManager>, SettingsError> {
-        let manager = self
-            .manager
-            .get_or_try_init(|| async {
-                SettingsManager::load_default()
-                    .await
-                    .map(tokio::sync::Mutex::new)
-                    .map_err(SettingsError::from)
-            })
-            .await?;
-        self.network_initialized
-            .get_or_try_init(|| async {
-                let proxy = manager.lock().await.get().proxy.clone();
-                let prepared = self.network_runtime.prepare(proxy.clone())?;
-                commit_persisted_proxy(self.network_runtime.as_ref(), prepared, proxy)?;
-                Ok::<(), SettingsError>(())
-            })
-            .await?;
-        Ok(manager)
     }
 
     /// 当前生效的应用目录布局。
@@ -112,25 +111,19 @@ impl CoreSettingsService {
     /// `registry.main_resource_dir`，未设置时与主配置目录同址。
     /// 每次访问都从最新设置现构造，目录覆盖值的运行时改动立即生效。
     pub async fn layout(&self) -> Result<AppLayout, SettingsError> {
-        Ok(self.manager().await?.lock().await.layout())
+        let manager = self.store.manager().await?;
+        Ok(manager.lock().await.layout())
     }
 
     /// 实例注册表分区快照（主资源目录 / 附加目录 / 信任与忽略名单）。
     ///
-    /// 供实例发现层读取「本机登记了哪些目录与信任状态」；发现是纯读操作，
-    /// 快照即可满足——写路径由信任原语经 `lock_manager` 单独走。
+    /// 供实例管理相关调用读取「本机登记了哪些目录与信任状态」。
+    /// 写路径统一走 `InstanceRegistryAccess` 的锁内事务。
     pub async fn registry(&self) -> Result<InstanceRegistrySection, SettingsError> {
-        Ok(self.manager().await?.lock().await.get().registry.clone())
-    }
-
-    /// 借用设置管理器写锁。
-    ///
-    /// 供实例服务的信任原语（`trust_instance`/`ignore_dir` 等）在持锁期间
-    /// 调用 `update_registry`；调用方不得在持锁期间执行长耗时 IO。
-    pub(crate) async fn lock_manager(
-        &self,
-    ) -> Result<tokio::sync::MutexGuard<'_, SettingsManager>, SettingsError> {
-        Ok(self.manager().await?.lock().await)
+        let manager = self.store.manager().await?;
+        let mut manager = manager.lock().await;
+        manager.refresh().await?;
+        Ok(manager.get().registry.clone())
     }
 
     /// 加载持久化设置并同步代理运行时，供网络消费者建立启动屏障。
@@ -144,29 +137,33 @@ impl CoreSettingsService {
     async fn lock_synchronized_manager(
         &self,
     ) -> Result<tokio::sync::MutexGuard<'_, SettingsManager>, SettingsError> {
-        let manager = self.manager().await?;
-        let manager = manager.lock().await;
-        self.repair_network_if_needed(manager.get())?;
+        let manager = self.store.manager().await?;
+        let mut manager = manager.lock().await;
+        manager.refresh().await?;
+        let preferences = manager.get().preferences();
+        self.repair_network_if_needed(&preferences).await?;
         // 设置文件可能被其他进程改过：每次操作都把当前的连接数上限交给下载引擎。
-        apply_download_limits(manager.get());
+        apply_download_limits(&preferences);
         Ok(manager)
     }
 
-    fn repair_network_if_needed(&self, settings: &AppSettings) -> Result<(), SettingsError> {
-        if !self.network_desynchronized.load(Ordering::Acquire) {
+    async fn repair_network_if_needed(
+        &self,
+        preferences: &AppPreferences,
+    ) -> Result<(), SettingsError> {
+        let proxy = preferences.proxy.clone();
+        let already_applied = self.applied_proxy.lock().await.as_ref() == Some(&proxy);
+        if already_applied && !self.network_desynchronized.load(Ordering::Acquire) {
             return Ok(());
         }
-        let proxy = settings.proxy.clone();
         let prepared = self.network_runtime.prepare(proxy.clone())?;
-        commit_persisted_proxy(self.network_runtime.as_ref(), prepared, proxy)?;
-        self.network_desynchronized.store(false, Ordering::Release);
-        Ok(())
+        self.commit_prepared_persisted_proxy(prepared, proxy).await
     }
 
     fn prepare_proxy_change(
         &self,
-        current: &AppSettings,
-        candidate: &AppSettings,
+        current: &AppPreferences,
+        candidate: &AppPreferences,
     ) -> Result<Option<Box<dyn PreparedProxyUpdate>>, SettingsError> {
         if current.proxy == candidate.proxy {
             return Ok(None);
@@ -176,13 +173,17 @@ impl CoreSettingsService {
             .map(Some)
     }
 
-    fn commit_proxy_change(
+    async fn commit_proxy_change(
         &self,
         prepared: Option<Box<dyn PreparedProxyUpdate>>,
         previous: &sealantern_infra::net::proxy::ProxySettings,
         persisted: &sealantern_infra::net::proxy::ProxySettings,
     ) -> Result<(), SettingsError> {
-        if previous == persisted {
+        let already_applied = self.applied_proxy.lock().await.as_ref() == Some(persisted);
+        if previous == persisted
+            && already_applied
+            && !self.network_desynchronized.load(Ordering::Acquire)
+        {
             return Ok(());
         }
         // 部分更新会在配置锁内重读磁盘。若其他进程刚修改了代理，本次调用即使
@@ -193,16 +194,19 @@ impl CoreSettingsService {
             None => self.network_runtime.prepare(persisted.clone())?,
         };
         self.commit_prepared_persisted_proxy(prepared, persisted.clone())
+            .await
     }
 
-    fn commit_prepared_persisted_proxy(
+    async fn commit_prepared_persisted_proxy(
         &self,
         prepared: Box<dyn PreparedProxyUpdate>,
         persisted: sealantern_infra::net::proxy::ProxySettings,
     ) -> Result<(), SettingsError> {
         self.network_desynchronized.store(true, Ordering::Release);
-        let result = commit_persisted_proxy(self.network_runtime.as_ref(), prepared, persisted);
+        let result =
+            commit_persisted_proxy(self.network_runtime.as_ref(), prepared, persisted.clone());
         if result.is_ok() {
+            *self.applied_proxy.lock().await = Some(persisted);
             self.network_desynchronized.store(false, Ordering::Release);
         }
         result
@@ -266,16 +270,19 @@ impl SettingsService for CoreSettingsService {
             .map_err(|_| SettingsServiceError::OperationFailed)
     }
 
-    async fn get(&self) -> Result<AppSettings, SettingsServiceError> {
+    async fn preferences(&self) -> Result<AppPreferences, SettingsServiceError> {
         let manager = self
             .lock_synchronized_manager()
             .await
             .map_err(Self::contract_error)?;
-        Ok(manager.get().clone())
+        Ok(manager.get().preferences())
     }
 
-    async fn update(&self, settings: AppSettings) -> Result<UpdateResult, SettingsServiceError> {
-        settings
+    async fn replace_preferences(
+        &self,
+        preferences: AppPreferences,
+    ) -> Result<PreferencesUpdateResult, SettingsServiceError> {
+        preferences
             .validate()
             .map_err(sealantern_feature::config::SettingsError::from)
             .map_err(SettingsError::from)
@@ -284,30 +291,32 @@ impl SettingsService for CoreSettingsService {
             .lock_synchronized_manager()
             .await
             .map_err(Self::contract_error)?;
-        let previous_proxy = manager.get().proxy.clone();
+        let previous_proxy = manager.get().preferences().proxy;
+        let current = manager.get().preferences();
         let prepared = self
-            .prepare_proxy_change(manager.get(), &settings)
+            .prepare_proxy_change(&current, &preferences)
             .map_err(Self::contract_error)?;
         let result = manager
-            .update(settings)
+            .replace_preferences(preferences)
             .await
             .map_err(SettingsError::from)
             .map_err(Self::contract_error)?;
         apply_download_limits(&result.settings);
         self.commit_proxy_change(prepared, &previous_proxy, &result.settings.proxy)
+            .await
             .map_err(Self::contract_error)?;
         Ok(result)
     }
 
     async fn update_partial(
         &self,
-        partial: PartialAppSettings,
-    ) -> Result<UpdateResult, SettingsServiceError> {
+        partial: PartialAppPreferences,
+    ) -> Result<PreferencesUpdateResult, SettingsServiceError> {
         let mut manager = self
             .lock_synchronized_manager()
             .await
             .map_err(Self::contract_error)?;
-        let previous_proxy = manager.get().proxy.clone();
+        let previous_proxy = manager.get().preferences().proxy;
         let prepared = match partial.proxy.as_ref() {
             Some(proxy) => Some(
                 self.network_runtime
@@ -323,53 +332,58 @@ impl SettingsService for CoreSettingsService {
             .map_err(Self::contract_error)?;
         apply_download_limits(&result.settings);
         self.commit_proxy_change(prepared, &previous_proxy, &result.settings.proxy)
+            .await
             .map_err(Self::contract_error)?;
         Ok(result)
     }
 
-    async fn reset(&self) -> Result<AppSettings, SettingsServiceError> {
+    async fn reset_preferences(&self) -> Result<PreferencesUpdateResult, SettingsServiceError> {
         let mut manager = self
             .lock_synchronized_manager()
             .await
             .map_err(Self::contract_error)?;
-        let default = AppSettings::default();
+        let default = AppPreferences::default();
+        let previous_proxy = manager.get().preferences().proxy;
         let prepared = self
-            .prepare_proxy_change(manager.get(), &default)
+            .prepare_proxy_change(&manager.get().preferences(), &default)
             .map_err(Self::contract_error)?;
-        let previous_proxy = manager.get().proxy.clone();
         let settings = manager
-            .reset()
+            .reset_preferences()
             .await
             .map_err(SettingsError::from)
             .map_err(Self::contract_error)?;
-        apply_download_limits(&settings);
-        if settings.proxy != previous_proxy {
+        apply_download_limits(&settings.settings);
+        if settings.settings.proxy != previous_proxy {
             let prepared = match prepared {
                 Some(prepared) => prepared,
                 None => self
                     .network_runtime
-                    .prepare(settings.proxy.clone())
+                    .prepare(settings.settings.proxy.clone())
                     .map_err(Self::contract_error)?,
             };
-            self.commit_prepared_persisted_proxy(prepared, settings.proxy.clone())
+            self.commit_prepared_persisted_proxy(prepared, settings.settings.proxy.clone())
+                .await
                 .map_err(Self::contract_error)?;
         }
         Ok(settings)
     }
 
-    async fn export_json(&self) -> Result<String, SettingsServiceError> {
+    async fn export_preferences_json(&self) -> Result<String, SettingsServiceError> {
         let manager = self
             .lock_synchronized_manager()
             .await
             .map_err(Self::contract_error)?;
         manager
-            .export_json()
+            .export_preferences_json()
             .map_err(SettingsError::from)
             .map_err(Self::contract_error)
     }
 
-    async fn import_json(&self, json: &str) -> Result<UpdateResult, SettingsServiceError> {
-        let candidate: AppSettings = serde_json::from_str(json).map_err(|error| {
+    async fn import_preferences_json(
+        &self,
+        json: &str,
+    ) -> Result<PreferencesUpdateResult, SettingsServiceError> {
+        let partial: PartialAppPreferences = serde_json::from_str(json).map_err(|error| {
             Self::contract_error(SettingsError::InvalidInput {
                 source: sealantern_feature::config::SettingsError::invalid_input(
                     "json",
@@ -377,34 +391,46 @@ impl SettingsService for CoreSettingsService {
                 ),
             })
         })?;
+        if partial.is_empty() {
+            return Err(Self::contract_error(SettingsError::InvalidInput {
+                source: sealantern_feature::config::SettingsError::invalid_input(
+                    "json",
+                    "no preferences to import",
+                ),
+            }));
+        }
+        let mut manager = self
+            .lock_synchronized_manager()
+            .await
+            .map_err(Self::contract_error)?;
+        let current = manager.get().preferences();
+        let previous_proxy = current.proxy.clone();
+        let mut candidate = current;
+        partial.merge_into(&mut candidate);
         candidate
             .validate()
             .map_err(sealantern_feature::config::SettingsError::from)
             .map_err(SettingsError::from)
             .map_err(Self::contract_error)?;
-        let mut manager = self
-            .lock_synchronized_manager()
-            .await
-            .map_err(Self::contract_error)?;
-        let previous_proxy = manager.get().proxy.clone();
         let prepared = self
-            .prepare_proxy_change(manager.get(), &candidate)
+            .prepare_proxy_change(&manager.get().preferences(), &candidate)
             .map_err(Self::contract_error)?;
         let result = manager
-            .import_json(json)
+            .import_preferences_json(json)
             .await
             .map_err(SettingsError::from)
             .map_err(Self::contract_error)?;
         apply_download_limits(&result.settings);
         self.commit_proxy_change(prepared, &previous_proxy, &result.settings.proxy)
+            .await
             .map_err(Self::contract_error)?;
         Ok(result)
     }
 }
 
 /// 把设置里的下载连接数上限交给下载引擎；对新开的连接立刻生效。
-fn apply_download_limits(settings: &AppSettings) {
-    sealantern_infra::download::apply_connection_limits(settings.download_connections);
+fn apply_download_limits(preferences: &AppPreferences) {
+    sealantern_infra::download::apply_connection_limits(preferences.download_connections);
 }
 
 /// 构建常规设置分组。
@@ -946,7 +972,7 @@ mod tests {
         let manager = SettingsManager::load(path).await.expect("设置管理器应加载");
         let (runtime, events) = RecordingRuntime::successful();
         let service = CoreSettingsService::with_manager_and_runtime(manager, runtime.clone());
-        service.get().await.expect("首次代理同步应成功");
+        service.preferences().await.expect("首次代理同步应成功");
         events.lock().expect("测试事件锁不应污染").clear();
         (service, runtime, events)
     }
@@ -954,7 +980,7 @@ mod tests {
     #[tokio::test]
     async fn overview_does_not_initialize_settings_manager() {
         let service = CoreSettingsService::new();
-        assert!(service.manager.get().is_none());
+        assert!(!service.store.is_initialized());
 
         let overview = service
             .settings_overview()
@@ -962,7 +988,7 @@ mod tests {
             .expect("settings overview should be available without storage");
 
         assert!(!overview.groups.is_empty());
-        assert!(service.manager.get().is_none());
+        assert!(!service.store.is_initialized());
     }
 
     #[tokio::test]
@@ -978,7 +1004,7 @@ mod tests {
         );
 
         let initial = service
-            .get()
+            .preferences()
             .await
             .expect("default settings should be returned");
         assert_eq!(initial.theme, "auto");
@@ -988,15 +1014,15 @@ mod tests {
         replacement.theme = "dark".to_string();
         replacement.language = "en-US".to_string();
         let updated = service
-            .update(replacement)
+            .replace_preferences(replacement)
             .await
             .expect("full settings update should succeed");
         assert!(updated.changed_groups.contains(&SettingsGroup::Appearance));
         assert!(updated.changed_groups.contains(&SettingsGroup::Developer));
 
-        let partial = PartialAppSettings {
+        let partial = PartialAppPreferences {
             default_port: Some(25566),
-            ..PartialAppSettings::default()
+            ..PartialAppPreferences::default()
         };
         let partially_updated = service
             .update_partial(partial)
@@ -1011,18 +1037,18 @@ mod tests {
         );
 
         let exported = service
-            .export_json()
+            .export_preferences_json()
             .await
             .expect("settings should export as JSON");
         let reset = service
-            .reset()
+            .reset_preferences()
             .await
             .expect("settings reset should succeed");
-        assert_eq!(reset.theme, AppSettings::default().theme);
-        assert_eq!(reset.default_port, AppSettings::default().default_port);
+        assert_eq!(reset.settings.theme, AppPreferences::default().theme);
+        assert_eq!(reset.settings.default_port, AppPreferences::default().default_port);
 
         let imported = service
-            .import_json(&exported)
+            .import_preferences_json(&exported)
             .await
             .expect("exported settings should import");
         assert_eq!(imported.settings.theme, "dark");
@@ -1041,10 +1067,13 @@ mod tests {
         let root = tempfile::tempdir().expect("临时目录应创建");
         let path = root.path().join("settings.json");
         let (service, _runtime, events) = recording_service(&path).await;
-        let mut settings = service.get().await.expect("设置应可读取");
+        let mut settings = service.preferences().await.expect("设置应可读取");
         settings.proxy = ProxySettings { mode: ProxyMode::Disabled };
 
-        let result = service.update(settings).await.expect("代理设置更新应成功");
+        let result = service
+            .replace_preferences(settings)
+            .await
+            .expect("代理设置更新应成功");
 
         assert!(result.changed_groups.contains(&SettingsGroup::Network));
         assert_eq!(
@@ -1066,11 +1095,11 @@ mod tests {
         let path = root.path().join("settings.json");
         let (service, runtime, events) = recording_service(&path).await;
         runtime.fail_next_prepare();
-        let mut settings = service.get().await.expect("设置应可读取");
+        let mut settings = service.preferences().await.expect("设置应可读取");
         settings.proxy = ProxySettings { mode: ProxyMode::Disabled };
 
         assert!(matches!(
-            service.update(settings).await,
+            service.replace_preferences(settings).await,
             Err(SettingsServiceError::OperationFailed)
         ));
 
@@ -1086,11 +1115,11 @@ mod tests {
         let (service, _runtime, events) = recording_service(&path).await;
         std::fs::remove_file(&path).expect("测试设置文件应可删除");
         std::fs::create_dir(&path).expect("测试设置路径应可替换为目录");
-        let mut settings = service.get().await.expect("内存设置应可读取");
+        let mut settings = service.preferences().await.expect("内存设置应可读取");
         settings.proxy = ProxySettings { mode: ProxyMode::Disabled };
 
         assert!(matches!(
-            service.update(settings).await,
+            service.replace_preferences(settings).await,
             Err(SettingsServiceError::StorageFailed)
         ));
 
@@ -1107,23 +1136,26 @@ mod tests {
         let (service, _runtime, events) = recording_service(&path).await;
 
         service
-            .update_partial(PartialAppSettings {
+            .update_partial(PartialAppPreferences {
                 proxy: Some(ProxySettings { mode: ProxyMode::Disabled }),
-                ..PartialAppSettings::default()
+                ..PartialAppPreferences::default()
             })
             .await
             .expect("部分代理更新应成功");
         assert_eq!(events.lock().expect("测试事件锁不应污染").len(), 2);
 
         events.lock().expect("测试事件锁不应污染").clear();
-        service.reset().await.expect("重置应成功");
+        service.reset_preferences().await.expect("重置应成功");
         assert_eq!(events.lock().expect("测试事件锁不应污染").len(), 2);
 
         events.lock().expect("测试事件锁不应污染").clear();
-        let mut imported = service.get().await.expect("设置应可读取");
+        let mut imported = service.preferences().await.expect("设置应可读取");
         imported.proxy = ProxySettings { mode: ProxyMode::Disabled };
         let json = serde_json::to_string(&imported).expect("测试设置应可序列化");
-        service.import_json(&json).await.expect("导入应成功");
+        service
+            .import_preferences_json(&json)
+            .await
+            .expect("导入应成功");
         assert_eq!(events.lock().expect("测试事件锁不应污染").len(), 2);
     }
 
@@ -1138,7 +1170,7 @@ mod tests {
         let service = CoreSettingsService::with_manager_and_runtime(manager, runtime);
 
         service.initialize().await.expect("显式初始化应成功");
-        service.get().await.expect("后续读取应成功");
+        service.preferences().await.expect("后续读取应成功");
         service.initialize().await.expect("重复初始化应成功");
 
         assert_eq!(
@@ -1158,16 +1190,22 @@ mod tests {
                 actual_revision: revision + 1,
             }));
         }
-        let mut settings = service.get().await.expect("设置应可读取");
+        let mut settings = service.preferences().await.expect("设置应可读取");
         settings.proxy = ProxySettings { mode: ProxyMode::Disabled };
 
-        assert!(matches!(service.update(settings).await, Err(SettingsServiceError::Unavailable)));
+        assert!(matches!(
+            service.replace_preferences(settings).await,
+            Err(SettingsServiceError::Unavailable)
+        ));
         let persisted = SettingsManager::load(&path)
             .await
             .expect("已持久化设置应可重载");
         assert_eq!(persisted.get().proxy.mode, ProxyMode::Disabled);
 
-        let repaired = service.get().await.expect("后续读取应先修复运行时同步");
+        let repaired = service
+            .preferences()
+            .await
+            .expect("后续读取应先修复运行时同步");
         assert_eq!(repaired.proxy.mode, ProxyMode::Disabled);
         assert!(!service.network_desynchronized.load(Ordering::Acquire));
         assert_eq!(
@@ -1190,17 +1228,17 @@ mod tests {
             .await
             .expect("外部设置管理器应加载");
         external
-            .update_partial(PartialAppSettings {
+            .update_partial(PartialAppPreferences {
                 proxy: Some(ProxySettings { mode: ProxyMode::Disabled }),
-                ..PartialAppSettings::default()
+                ..PartialAppPreferences::default()
             })
             .await
             .expect("外部代理更新应持久化");
 
         let result = service
-            .update_partial(PartialAppSettings {
+            .update_partial(PartialAppPreferences {
                 default_port: Some(25566),
-                ..PartialAppSettings::default()
+                ..PartialAppPreferences::default()
             })
             .await
             .expect("非网络部分更新应合并外部代理并同步运行时");

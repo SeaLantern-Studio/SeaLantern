@@ -2,12 +2,10 @@
 //!
 //! 实现 [`crate::port::InstanceService`] 能力端口。实例以 `sl.json` 为权威
 //! 存储（`DocumentStore` 锁内读写）；目录布局、信任名单与忽略名单统一来自
-//! [`CoreSettingsService`]（懒加载 `SettingsManager`）——服务不再持有自己的
-//! 注册表文件，「哪些实例受管理」由发现层 + 名单合成：
+//! `InstanceRegistryAccess`——服务不再持有自己的注册表文件，「哪些实例受管理」由发现层 + 名单合成：
 //!
 //! - `discover`/`classify`：按 `AppLayout` + 注册表分区只读扫描与分类；
-//! - `trust_instance`/`ignore_dir`/`register_extra_dir` 等：经
-//!   `SettingsManager::update_registry` 做设置文件锁内的名单维护；
+//! - `trust`/`ignore`/`register_extra_dir` 等：经注册表专用访问器做设置文件锁内的名单维护；
 //! - `DocumentStore`：`sl.json` 的创建/重载/局部更新。
 //!
 //! `instances.json`（`sea_lantern_servers.json`）体系已随阶段 7 移除。
@@ -32,9 +30,9 @@ use sealantern_core::provisioning::{
 };
 use sealantern_feature::config::instance::{
     ClassifiedInstance, DiscoveryOrigin, DiscoveryProblem, DocumentError, DocumentStore,
-    InstanceDocument, TrustReport, TrustState, classify, discover, ignore_dir, orphan_trusted_ids,
-    probe_dir, register_extra_dir, trust_and_unignore, unignore_dir, unregister_extra_dir,
-    untrust_instance,
+    InstanceDocument, TrustReport, TrustState, apply_ignore_dir, apply_register_extra_dir,
+    apply_trust_and_unignore, apply_unignore_dir, apply_unregister_extra_dir, apply_untrust,
+    classify, discover, orphan_trusted_ids, probe_dir,
 };
 use sealantern_infra::archive::{
     ArchiveFormat, detect_archive_format, extract_tar_gz, extract_zip,
@@ -44,6 +42,7 @@ use uuid::Uuid;
 
 use crate::error::InstanceError;
 use crate::port::{InstanceDiscoveryView, InstanceService};
+use crate::service::InstanceRegistryAccess;
 use crate::service::settings::CoreSettingsService;
 
 /// 实例目录名长度：v4 UUID 去除连字符后取前 30 位（沿用 v1.2.0 的目录命名形态）。
@@ -51,9 +50,8 @@ const INSTANCE_DIRECTORY_NAME_LEN: usize = 30;
 
 /// 一次「布局 + 名单快照 + 只读发现 + 信任分类」的扫描结果。
 ///
-/// 布局与名单是读取时刻的快照（发现层纯只读，快照即可满足查询）；
-/// 写路径（信任/忽略/目录注册）由调用方经 `lock_manager` 单独持锁完成，
-/// 不与本快照共享锁。
+/// 布局与名单来自同一份已提交设置状态；发现层纯只读，目录扫描期间不持配置锁。
+/// 注册表写入由 `InstanceRegistryAccess` 在文件事务锁内重读最新状态。
 struct InstanceScan {
     /// 当前生效的目录布局。
     layout: AppLayout,
@@ -67,7 +65,7 @@ struct InstanceScan {
 
 /// 基于 `core` + `feature` 的实例管理宿主能力实现。
 pub struct CoreInstanceService {
-    settings: Arc<CoreSettingsService>,
+    registry_access: Arc<InstanceRegistryAccess>,
     /// 实例名单维护的全局互斥。
     ///
     /// 串行化「扫描 → 判定 → 写文档/名单」的复合操作。缺了它，两个并发的
@@ -78,10 +76,15 @@ pub struct CoreInstanceService {
 }
 
 impl CoreInstanceService {
-    /// 以共享的设置服务构造实例服务（设置必须先于实例装配）。
+    /// 从共享设置服务提取注册表专用句柄；实例服务本身不保留偏好服务。
     pub fn new(settings: Arc<CoreSettingsService>) -> Self {
+        Self::with_registry_access(settings.instance_registry_access())
+    }
+
+    /// 以注册表专用访问器构造，供宿主装配层和受控测试使用。
+    pub fn with_registry_access(registry_access: Arc<InstanceRegistryAccess>) -> Self {
         Self {
-            settings,
+            registry_access,
             instance_ops: tokio::sync::Mutex::new(()),
         }
     }
@@ -93,8 +96,11 @@ impl CoreInstanceService {
 
     /// 完整扫描：布局 + 名单快照 → 只读发现 → 信任分类 + 孤儿记录。
     async fn scan(&self) -> Result<InstanceScan, InstanceError> {
-        let layout = self.settings.layout().await.map_err(internal_error)?;
-        let registry = self.settings.registry().await.map_err(internal_error)?;
+        let (layout, registry) = self
+            .registry_access
+            .snapshot()
+            .await
+            .map_err(internal_error)?;
         let report = discover(&layout, &registry).await;
         let orphans = orphan_trusted_ids(&report, &registry);
         let classified = classify(report, &registry);
@@ -264,19 +270,17 @@ impl CoreInstanceService {
         // 名单登记（设置文件锁内）：非 `instances/` 下的目录登记为附加服务器目录，
         // 再一次性「解除忽略 + 登记信任」——分两步写会在失败时留下已解除忽略但
         // 仍未信任的中间态。登记失败时回滚已写文档。
-        let registration = async {
-            let mut manager = self.settings.lock_manager().await.map_err(internal_error)?;
-            if !is_managed_dir(&instance.directory, &manager.layout()) {
-                register_extra_dir(&mut manager, &instance.directory)
-                    .await
-                    .map_err(internal_error)?;
-            }
-            trust_and_unignore(&mut manager, instance.id.as_str(), &instance.directory)
-                .await
-                .map_err(internal_error)?;
-            Ok::<(), InstanceError>(())
-        }
-        .await;
+        let registration = self
+            .registry_access
+            .update(|layout, registry| {
+                if !is_managed_dir(&instance.directory, layout) {
+                    apply_register_extra_dir(registry, &instance.directory);
+                }
+                apply_trust_and_unignore(registry, instance.id.as_str(), &instance.directory);
+                Ok(())
+            })
+            .await
+            .map_err(internal_error);
         if let Err(error) = registration {
             // 接管场景不能删文档（会连同旧身份一起删掉），写回原文档。
             let rollback = match &previous {
@@ -330,14 +334,14 @@ impl CoreInstanceService {
 
         // 先忽略目录、再撤销信任：若忽略失败，信任仍在、实例仍受管——状态
         // 一致（不会出现「已不受信任但仍作为待处理实例被发现」的中间态）。
-        let mut manager = self.settings.lock_manager().await.map_err(internal_error)?;
-        ignore_dir(&mut manager, &dir)
+        self.registry_access
+            .update(|_, registry| {
+                apply_ignore_dir(registry, &dir);
+                apply_untrust(registry, id.as_str());
+                Ok(())
+            })
             .await
             .map_err(internal_error)?;
-        untrust_instance(&mut manager, id.as_str())
-            .await
-            .map_err(internal_error)?;
-        drop(manager);
 
         tracing::info!(
             target: "sealantern.application.instance",
@@ -404,19 +408,19 @@ impl CoreInstanceService {
             Err(problem) => return Err(discovery_problem_error(&problem)),
         }
 
-        let new_extra = !is_managed_dir(&target, &scan.layout);
-        let mut manager = self.settings.lock_manager().await.map_err(internal_error)?;
-        if new_extra {
-            register_extra_dir(&mut manager, &target)
-                .await
-                .map_err(internal_error)?;
-        }
-        if old_extra {
-            unregister_extra_dir(&mut manager, &item.instance.dir)
-                .await
-                .map_err(internal_error)?;
-        }
-        drop(manager);
+        self.registry_access
+            .update(|layout, registry| {
+                let mut changed = false;
+                if !is_managed_dir(&target, layout) {
+                    changed |= apply_register_extra_dir(registry, &target);
+                }
+                if old_extra {
+                    changed |= apply_unregister_extra_dir(registry, &item.instance.dir);
+                }
+                Ok(changed)
+            })
+            .await
+            .map_err(internal_error)?;
         Ok(())
     }
 
@@ -448,11 +452,13 @@ impl CoreInstanceService {
 
         // 显式信任即用户处置：单次写入内解除忽略 + 登记信任（原子），避免
         // 两步之间失败留下「已解除忽略但仍未信任」的中间态。
-        let mut manager = self.settings.lock_manager().await.map_err(internal_error)?;
-        trust_and_unignore(&mut manager, id.as_str(), &dir)
+        self.registry_access
+            .update(|_, registry| {
+                apply_trust_and_unignore(registry, id.as_str(), &dir);
+                Ok(())
+            })
             .await
             .map_err(internal_error)?;
-        drop(manager);
 
         tracing::info!(
             target: "sealantern.application.instance",
@@ -469,11 +475,13 @@ impl CoreInstanceService {
     /// 「忽略这个提示」就永远做不到。
     async fn ignore_dir_inner(&self, path: &str) -> Result<(), InstanceError> {
         let target = parse_dir_path(path)?;
-        let mut manager = self.settings.lock_manager().await.map_err(internal_error)?;
-        ignore_dir(&mut manager, &target)
+        self.registry_access
+            .update(|_, registry| {
+                apply_ignore_dir(registry, &target);
+                Ok(())
+            })
             .await
             .map_err(internal_error)?;
-        drop(manager);
 
         tracing::info!(
             target: "sealantern.application.instance",
@@ -486,11 +494,13 @@ impl CoreInstanceService {
     /// 内部解除忽略：仅维护名单，不做文件系统探查（目录可能已被删除）。
     async fn unignore_dir_inner(&self, path: &str) -> Result<(), InstanceError> {
         let target = parse_dir_path(path)?;
-        let mut manager = self.settings.lock_manager().await.map_err(internal_error)?;
-        unignore_dir(&mut manager, &target)
+        self.registry_access
+            .update(|_, registry| {
+                apply_unignore_dir(registry, &target);
+                Ok(())
+            })
             .await
             .map_err(internal_error)?;
-        drop(manager);
         Ok(())
     }
 
@@ -517,7 +527,7 @@ impl CoreInstanceService {
 
         // 扫描一次，取「已知目录集合」与名单快照；后续校验与冲突检查复用。
         let scan = self.scan().await?;
-        let registry = self.settings.registry().await.map_err(internal_error)?;
+        let registry = scan.registry.clone();
 
         // 目标必须属于已知集合：已发现实例目录，或问题条目涉及的目录
         // （重复组成员只在这里可见）。否则拒绝——避免凭任意路径改写无关文档。
@@ -610,8 +620,11 @@ impl CoreInstanceService {
             .iter()
             .any(|item| item.instance.document.id.as_str() == old_id.as_str());
         if !old_id_still_live {
-            let mut manager = self.settings.lock_manager().await.map_err(internal_error)?;
-            untrust_instance(&mut manager, old_id.as_str())
+            self.registry_access
+                .update(|_, registry| {
+                    apply_untrust(registry, old_id.as_str());
+                    Ok(())
+                })
                 .await
                 .map_err(internal_error)?;
         }
@@ -638,7 +651,11 @@ impl CoreInstanceService {
     ) -> Result<Instance, InstanceError> {
         validate_source_directory(&request.source_directory)?;
 
-        let layout = self.settings.layout().await.map_err(internal_error)?;
+        let (layout, _) = self
+            .registry_access
+            .snapshot()
+            .await
+            .map_err(internal_error)?;
         let origin = if is_managed_dir(&request.source_directory, &layout) {
             DiscoveryOrigin::Managed
         } else {
@@ -676,16 +693,20 @@ impl CoreInstanceService {
                 let instance = Instance::new(spec).map_err(InstanceError::from)?;
 
                 // 名单操作统一用探查得到的真实目录（请求可能是符号链接别名）。
-                let mut manager = self.settings.lock_manager().await.map_err(internal_error)?;
-                if !is_managed_dir(&discovered.dir, &manager.layout()) {
-                    register_extra_dir(&mut manager, &discovered.dir)
-                        .await
-                        .map_err(internal_error)?;
-                }
-                trust_and_unignore(&mut manager, discovered.document.id.as_str(), &discovered.dir)
+                self.registry_access
+                    .update(|layout, registry| {
+                        if !is_managed_dir(&discovered.dir, layout) {
+                            apply_register_extra_dir(registry, &discovered.dir);
+                        }
+                        apply_trust_and_unignore(
+                            registry,
+                            discovered.document.id.as_str(),
+                            &discovered.dir,
+                        );
+                        Ok(())
+                    })
                     .await
                     .map_err(internal_error)?;
-                drop(manager);
 
                 Ok(instance)
             }
@@ -766,6 +787,8 @@ impl InstanceService for CoreInstanceService {
             pending,
             problems,
             orphan_trusted_ids: scan.orphan_trusted_ids,
+            extra_server_dirs: scan.registry.extra_server_dirs.clone(),
+            ignored_dirs: scan.registry.ignored_dirs.clone(),
         })
     }
 
@@ -810,14 +833,13 @@ impl InstanceService for CoreInstanceService {
     }
 
     async fn untrust(&self, id: &InstanceId) -> Result<(), InstanceServiceError> {
-        let mut manager = self
-            .settings
-            .lock_manager()
+        self.registry_access
+            .update(|_, registry| {
+                apply_untrust(registry, id.as_str());
+                Ok(())
+            })
             .await
-            .map_err(|e| InstanceServiceError::from(internal_error(e)))?;
-        untrust_instance(&mut manager, id.as_str())
-            .await
-            .map_err(|e| InstanceServiceError::from(internal_error(e)))?;
+            .map_err(|error| InstanceServiceError::from(internal_error(error)))?;
         Ok(())
     }
 
@@ -831,6 +853,38 @@ impl InstanceService for CoreInstanceService {
         self.unignore_dir_inner(path)
             .await
             .map_err(InstanceServiceError::from)
+    }
+
+    async fn add_extra_dir(&self, path: &str) -> Result<(), InstanceServiceError> {
+        let dir = parse_dir_path(path)?;
+        if !dir.is_absolute()
+            || !tokio::fs::metadata(&dir)
+                .await
+                .is_ok_and(|metadata| metadata.is_dir())
+        {
+            return Err(InstanceError::InvalidInput.into());
+        }
+
+        self.registry_access
+            .update(|_, registry| {
+                apply_register_extra_dir(registry, &dir);
+                Ok(())
+            })
+            .await
+            .map_err(internal_error)?;
+        Ok(())
+    }
+
+    async fn remove_extra_dir(&self, path: &str) -> Result<(), InstanceServiceError> {
+        let dir = parse_dir_path(path)?;
+        self.registry_access
+            .update(|_, registry| {
+                apply_unregister_extra_dir(registry, &dir);
+                Ok(())
+            })
+            .await
+            .map_err(internal_error)?;
+        Ok(())
     }
 
     async fn reassign_id(
@@ -850,10 +904,11 @@ impl InstanceService for CoreInstanceService {
         // run_path 缺省时落到主资源 `instances/` 容器（子目录由派生步生成）。
         if request.run_path.as_os_str().is_empty() {
             request.run_path = self
-                .settings
-                .layout()
+                .registry_access
+                .snapshot()
                 .await
                 .map_err(|e| InstanceServiceError::from(internal_error(e)))?
+                .0
                 .instances_dir();
         }
         // run_path 的语义是「实例存放位置」而非最终目录：先派生实例独占子目录再规划。
@@ -1010,7 +1065,7 @@ fn internal_error(error: impl std::fmt::Display) -> InstanceError {
     InstanceError::Internal(error.to_string())
 }
 
-/// 解析忽略名单 / 重分配操作传入的目录字符串。
+/// 解析实例注册表操作传入的目录字符串。
 ///
 /// 只做非空校验，不要求目录存在——被忽略的目录可能早已被删除，用户仍需要
 /// 能把它移出名单。路径的规范化（消 `.`/`..`、统一分隔符）由 feature 层的
@@ -1158,7 +1213,7 @@ mod tests {
     use sealantern_core::provisioning::ImportExistingServerRequest;
     use sealantern_feature::config::SettingsManager;
     use sealantern_feature::config::instance::InstanceCronEntry;
-    use sealantern_feature::config::instance::trust_instance;
+    use sealantern_feature::config::instance::apply_trust;
 
     use sealantern_contract::InstanceServiceError;
     use sealantern_contract::cron::CronTaskAction;
@@ -1750,12 +1805,11 @@ mod tests {
         let service = test_service(root.path()).await;
 
         // 直接向注册表写入一个孤儿 id（等价于实例目录被外部删除后残留）。
-        {
-            let mut manager = service.settings.lock_manager().await.expect("lock manager");
-            trust_instance(&mut manager, "orphan-id")
-                .await
-                .expect("trust orphan");
-        }
+        service
+            .registry_access
+            .update(|_, registry| Ok(apply_trust(registry, "orphan-id")))
+            .await
+            .expect("trust orphan");
 
         assert_eq!(
             service
@@ -1848,23 +1902,21 @@ mod tests {
         let service = test_service(root.path()).await;
 
         // 直接登记一个不存在的实例 id（等价于实例目录被外部删除后残留）。
-        {
-            let mut manager = service.settings.lock_manager().await.expect("lock manager");
-            trust_instance(&mut manager, "gone-instance")
-                .await
-                .expect("trust should succeed");
-        }
+        service
+            .registry_access
+            .update(|_, registry| Ok(apply_trust(registry, "gone-instance")))
+            .await
+            .expect("trust should succeed");
 
         let discovery = service.discovery().await.expect("discovery");
         assert_eq!(discovery.orphan_trusted_ids, vec!["gone-instance".to_string()]);
 
         // 处置：撤销信任后孤儿报告清空。
-        {
-            let mut manager = service.settings.lock_manager().await.expect("lock manager");
-            untrust_instance(&mut manager, "gone-instance")
-                .await
-                .expect("untrust should succeed");
-        }
+        service
+            .registry_access
+            .update(|_, registry| Ok(apply_untrust(registry, "gone-instance")))
+            .await
+            .expect("untrust should succeed");
 
         let discovery = service.discovery().await.expect("discovery");
         assert!(discovery.orphan_trusted_ids.is_empty());

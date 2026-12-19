@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use async_trait::async_trait;
 use sealantern_contract::InstanceServiceError;
 use sealantern_contract::instance::{ClassifiedProblemEntry, PendingInstance};
@@ -20,6 +22,10 @@ pub struct InstanceDiscoveryView {
     pub problems: Vec<ClassifiedProblemEntry>,
     /// 登记为受信任、但磁盘上已不存在对应实例的 id。
     pub orphan_trusted_ids: Vec<String>,
+    /// 本次扫描快照中的附加服务器目录登记。
+    pub extra_server_dirs: Vec<PathBuf>,
+    /// 本次扫描快照中的忽略目录登记，包含当前不存在的目录。
+    pub ignored_dirs: Vec<PathBuf>,
 }
 
 /// 管理服务器实例记录的宿主能力端口。
@@ -69,6 +75,12 @@ pub trait InstanceService: Send + Sync {
 
     /// 把目录移出忽略名单。幂等：不在名单内时视为成功。
     async fn unignore_dir(&self, path: &str) -> Result<(), InstanceServiceError>;
+
+    /// 将已存在的服务器目录加入附加扫描名单。幂等。
+    async fn add_extra_dir(&self, path: &str) -> Result<(), InstanceServiceError>;
+
+    /// 将目录移出附加扫描名单。幂等，允许目录已不存在。
+    async fn remove_extra_dir(&self, path: &str) -> Result<(), InstanceServiceError>;
 
     /// 为指定目录的实例重新分配 id（修复「同 id 出现在多个目录」的冲突）。
     ///
@@ -204,6 +216,16 @@ mod tests {
 
         async fn unignore_dir(&self, _path: &str) -> Result<(), InstanceServiceError> {
             self.calls.lock().expect("lock").push("unignore_dir");
+            Ok(())
+        }
+
+        async fn add_extra_dir(&self, _path: &str) -> Result<(), InstanceServiceError> {
+            self.calls.lock().expect("lock").push("add_extra_dir");
+            Ok(())
+        }
+
+        async fn remove_extra_dir(&self, _path: &str) -> Result<(), InstanceServiceError> {
+            self.calls.lock().expect("lock").push("remove_extra_dir");
             Ok(())
         }
 

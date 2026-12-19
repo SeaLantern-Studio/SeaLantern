@@ -3,6 +3,7 @@
 mod app;
 mod app_update;
 mod models;
+mod preferences;
 mod registry;
 
 pub use app::{
@@ -10,6 +11,9 @@ pub use app::{
     DEFAULT_TUNNEL_LINK_LIFETIME, DOWNLOAD_CONNECTIONS_FIELD, SettingsGroup,
     SettingsValidationError, TUNNEL_LINK_LIFETIMES,
 };
-pub use app_update::{NullablePatch, PartialAppSettings, UpdateResult};
+pub use app_update::{
+    NullablePatch, PartialAppPreferences, PartialAppSettings, PreferencesUpdateResult, UpdateResult,
+};
 pub use models::*;
+pub use preferences::AppPreferences;
 pub use registry::InstanceRegistrySection;

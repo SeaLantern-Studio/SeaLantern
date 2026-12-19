@@ -36,6 +36,13 @@ pub struct IgnoreDirRequest {
     pub path: String,
 }
 
+/// 附加扫描目录请求体。
+#[derive(Debug, serde::Deserialize)]
+pub struct ExtraDirRequest {
+    /// 要登记或移除的目录路径。
+    pub path: String,
+}
+
 /// `GET /api/instances` — 列出全部实例。
 pub async fn list_instances(
     State(state): State<AppState>,
@@ -171,6 +178,24 @@ pub async fn unignore_instance_dir(
     Json(request): Json<IgnoreDirRequest>,
 ) -> Result<StatusCode, HttpError> {
     state.instance().unignore_dir(&request.path).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `POST /api/instance-registry/extra-dirs` — 添加附加扫描目录。
+pub async fn add_extra_instance_dir(
+    State(state): State<AppState>,
+    Json(request): Json<ExtraDirRequest>,
+) -> Result<StatusCode, HttpError> {
+    state.instance().add_extra_dir(&request.path).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `DELETE /api/instance-registry/extra-dirs` — 移除附加扫描目录登记。
+pub async fn remove_extra_instance_dir(
+    State(state): State<AppState>,
+    Json(request): Json<ExtraDirRequest>,
+) -> Result<StatusCode, HttpError> {
+    state.instance().remove_extra_dir(&request.path).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

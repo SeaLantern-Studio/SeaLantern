@@ -22,9 +22,10 @@ pub use download::{
     cancel_download, clear_download, create_download, list_downloads, query_download,
 };
 pub use instance::{
-    create_instance, delete_instance, discover_instances, get_instance, ignore_instance_dir,
-    import_existing_instance, list_instances, reassign_instance_id, rename_instance,
-    trust_instance, unignore_instance_dir, untrust_instance, update_instance_path,
+    add_extra_instance_dir, create_instance, delete_instance, discover_instances, get_instance,
+    ignore_instance_dir, import_existing_instance, list_instances, reassign_instance_id,
+    remove_extra_instance_dir, rename_instance, trust_instance, unignore_instance_dir,
+    untrust_instance, update_instance_path,
 };
 pub use map::{world_map_image, world_map_info, world_map_players, world_map_regions};
 pub use provisioning::inspect_server;
