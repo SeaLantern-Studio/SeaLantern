@@ -1,12 +1,20 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from "vue";
-import { ChevronDown, FolderOpen, Search } from "lucide-vue-next";
-import { serverApi, type ClassifiedProblemEntry, type InstanceDiscoveryView } from "@api/server";
+import { AlertTriangle, ChevronDown, FolderOpen, Search } from "lucide-vue-next";
+import { useToast } from "cmzya-modern-ui";
+import {
+  serverApi,
+  type ClassifiedProblemEntry,
+  type InstanceDiscoveryView,
+  type TrustDraft,
+  type TrustInspection,
+} from "@api/server";
 import { systemApi } from "@api/system";
 import { isBrowserEnv } from "@api/tauri";
 import { i18n } from "@language";
 import { useServerStore } from "@stores/serverStore";
 import { handleError } from "@utils/errorHandler";
+import TrustInspectionDialog from "@components/instance/TrustInspectionDialog.vue";
 
 interface DirectoryView {
   name: string;
@@ -215,10 +223,6 @@ async function runAction(key: string, action: () => Promise<unknown>) {
   }
 }
 
-async function trustInstance(instanceId: string) {
-  await runAction(`trust:${instanceId}`, () => serverApi.trustInstance(instanceId));
-}
-
 async function untrustInstance(instanceId: string) {
   await runAction(`untrust:${instanceId}`, () => serverApi.untrustInstance(instanceId));
 }
@@ -351,6 +355,84 @@ async function removeExtraDir(path: string) {
     });
   } finally {
     extraDirBusy.value = false;
+  }
+}
+
+// ── 信任确认对话框 ──────────────────────────────────────────────────────────
+
+const toast = useToast();
+const trustDialogVisible = ref(false);
+const trustDialogTargetId = ref<string | null>(null);
+const trustInspection = ref<TrustInspection | null>(null);
+const trustSubmitting = ref(false);
+const trustError = ref("");
+let trustInspectSeq = 0;
+
+const unverifiedTrustById = computed(() => {
+  const map = new Map<string, InstanceDiscoveryView["unverified_trust"][number]>();
+  for (const entry of discovery.value?.unverified_trust ?? []) {
+    map.set(entry.id, entry);
+  }
+  return map;
+});
+
+/** 未通过预检的检查项标题，用顿号连接后展示在已管理列表里。 */
+function unverifiedIssueTitles(instanceId: string): string {
+  const entry = unverifiedTrustById.value.get(instanceId);
+  if (!entry) return "";
+  return entry.issues
+    .map((code) => i18n.t(`trust_issue.${code}.title`))
+    .join(i18n.t("trust_dialog.list_separator"));
+}
+
+async function loadTrustInspection() {
+  const id = trustDialogTargetId.value;
+  if (!id) return;
+  const seq = ++trustInspectSeq;
+  trustInspection.value = null;
+  trustError.value = "";
+  try {
+    const result = await serverApi.inspectTrust(id);
+    if (seq !== trustInspectSeq) return;
+    trustInspection.value = result;
+  } catch (error) {
+    if (seq !== trustInspectSeq) return;
+    trustError.value = i18n.t("trust_dialog.error_load", {
+      reason: handleError(error, i18n.t("trust_dialog.error_context.load")),
+    });
+  }
+}
+
+function openTrustDialog(id: string) {
+  trustDialogTargetId.value = id;
+  trustDialogVisible.value = true;
+  void loadTrustInspection();
+}
+
+function closeTrustDialog() {
+  trustDialogVisible.value = false;
+  trustInspectSeq += 1;
+  trustDialogTargetId.value = null;
+  trustInspection.value = null;
+  trustSubmitting.value = false;
+  trustError.value = "";
+}
+
+async function handleTrust(draft: TrustDraft) {
+  const id = trustDialogTargetId.value;
+  if (!id || trustSubmitting.value) return;
+  trustSubmitting.value = true;
+  trustError.value = "";
+  try {
+    await serverApi.trustInstance(id, draft);
+    toast.success(i18n.t("trust_dialog.success"));
+    closeTrustDialog();
+    await refreshAfterChange();
+  } catch (error) {
+    trustSubmitting.value = false;
+    trustError.value = i18n.t("trust_dialog.error_trust", {
+      reason: handleError(error, i18n.t("trust_dialog.error_context.trust")),
+    });
   }
 }
 
@@ -518,16 +600,34 @@ onMounted(() => {
                   }}
                 </p>
                 <code>{{ instance.path }}</code>
+                <p v-if="unverifiedTrustById.has(instance.id)" class="instance-warning">
+                  <AlertTriangle :size="14" aria-hidden="true" />
+                  {{
+                    i18n.t("instance_management_page.unverified_trust", {
+                      issues: unverifiedIssueTitles(instance.id),
+                    })
+                  }}
+                </p>
               </div>
-              <cmz-button
-                variant="outline"
-                size="sm"
-                :disabled="pageBusy"
-                :loading="isActionBusy(`untrust:${instance.id}`)"
-                @click="untrustInstance(instance.id)"
-              >
-                {{ i18n.t("instance_management_page.action.untrust") }}
-              </cmz-button>
+              <div class="instance-actions">
+                <cmz-button
+                  variant="outline"
+                  size="sm"
+                  :disabled="pageBusy"
+                  @click="openTrustDialog(instance.id)"
+                >
+                  {{ i18n.t("instance_management_page.action.reinspect") }}
+                </cmz-button>
+                <cmz-button
+                  variant="outline"
+                  size="sm"
+                  :disabled="pageBusy"
+                  :loading="isActionBusy(`untrust:${instance.id}`)"
+                  @click="untrustInstance(instance.id)"
+                >
+                  {{ i18n.t("instance_management_page.action.untrust") }}
+                </cmz-button>
+              </div>
             </div>
             <p
               v-if="discovery && filteredTrustedInstances.length === 0"
@@ -574,8 +674,7 @@ onMounted(() => {
                 <cmz-button
                   size="sm"
                   :disabled="pageBusy"
-                  :loading="isActionBusy(`trust:${instance.instance_id}`)"
-                  @click="trustInstance(instance.instance_id)"
+                  @click="openTrustDialog(instance.instance_id)"
                 >
                   {{ i18n.t("instance_management_page.action.trust") }}
                 </cmz-button>
@@ -824,6 +923,17 @@ onMounted(() => {
         </cmz-button>
       </template>
     </cmz-modal>
+
+    <!-- 信任确认对话框 -->
+    <TrustInspectionDialog
+      :visible="trustDialogVisible"
+      :inspection="trustInspection"
+      :submitting="trustSubmitting"
+      :error="trustError"
+      @close="closeTrustDialog"
+      @retry="loadTrustInspection"
+      @trust="handleTrust"
+    />
   </div>
 </template>
 
@@ -917,6 +1027,20 @@ onMounted(() => {
   margin-top: var(--sl-space-sm);
   padding-top: var(--sl-space-sm);
   border-top: 1px solid color-mix(in srgb, var(--sl-warning) 20%, transparent);
+}
+
+.instance-warning {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  color: var(--sl-warning);
+  font-size: var(--sl-font-size-xs);
+  line-height: 1.5;
+}
+
+.instance-warning svg {
+  flex-shrink: 0;
+  margin-top: 1px;
 }
 
 .instance-list-row + .instance-list-row {

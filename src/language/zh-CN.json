@@ -13,6 +13,89 @@
       "korean": "한국어",
       "french": "Français"
     },
+    "trust_dialog": {
+      "title": "信任服务器",
+      "loading": "正在检查服务器目录…",
+      "loading_hint": "读取配置、扫描目录、比对构件",
+      "section_directory": "目录",
+      "section_blocking": "{count} 项无法继续",
+      "section_issues": "{count} 项需要注意",
+      "section_ok": "预检通过",
+      "ok_hint": "配置与目录内容一致，可以信任。",
+      "section_config": "配置",
+      "section_candidates": "识别到的启动候选",
+      "field_name": "名称",
+      "field_core_type": "核心类型",
+      "field_game_version": "游戏版本",
+      "field_port": "端口",
+      "field_max_memory": "最大内存 (MiB)",
+      "field_min_memory": "最小内存 (MiB)",
+      "field_java": "Java 路径",
+      "field_jvm_args": "JVM 参数",
+      "field_jvm_args_hint": "每行一个",
+      "field_startup_mode": "启动方式",
+      "field_startup_target": "启动目标",
+      "field_custom_command": "自定义命令",
+      "detected_value": "实际识别：{value}",
+      "apply_candidate": "采用",
+      "severity_warning": "警告",
+      "severity_blocking": "阻断",
+      "action_cancel": "取消",
+      "action_trust": "信任",
+      "action_trust_anyway": "仍要信任",
+      "mode_custom": "自定义",
+      "action_retry": "重试",
+      "success": "已信任该服务器",
+      "list_separator": "、",
+      "error_load": "读取预检信息失败：{reason}",
+      "error_trust": "信任失败：{reason}",
+      "error_context": {
+        "load": "读取预检信息",
+        "trust": "信任服务器"
+      }
+    },
+    "trust_issue": {
+      "startup_target_missing": {
+        "title": "启动目标不存在",
+        "message": "{path} 在目录里找不到，启动时会失败。"
+      },
+      "startup_target_outside_directory": {
+        "title": "启动目标不在实例目录内",
+        "message": "{path} 指向实例目录之外，这会被拒绝。"
+      },
+      "java_executable_missing": {
+        "title": "Java 路径不存在",
+        "message": "{path} 不存在，启动时会失败。"
+      },
+      "java_version_too_low": {
+        "title": "Java 版本过低",
+        "message": "需要 Java {required} 或更高，当前是 {actual}。"
+      },
+      "artifact_unrecognized": {
+        "title": "未识别到服务器构件",
+        "message": "目录里没有可识别的服务端文件，请确认这是正确的服务器目录。"
+      },
+      "core_type_mismatch": {
+        "title": "核心类型与目录内容不一致",
+        "message": "配置是 {configured}，目录里识别到 {detected}。"
+      },
+      "invalid_memory_range": {
+        "title": "内存范围非法",
+        "message": "最小内存 {min} MiB 大于最大内存 {max} MiB。"
+      },
+      "invalid_port": {
+        "title": "端口非法",
+        "message": "端口必须大于 0。"
+      },
+      "custom_command_missing": {
+        "title": "缺少自定义命令",
+        "message": "自定义启动模式必须填写命令或可执行文件。"
+      },
+      "invalid_configuration": {
+        "title": "配置无法使用",
+        "message": "{message}"
+      }
+    },
     "instance_management_page": {
       "add_extra_dir_title": "添加额外路径",
       "action": {
@@ -29,7 +112,8 @@
         "retry_load": "重新读取",
         "trust": "信任",
         "unignore": "取消忽略",
-        "untrust": "撤销信任"
+        "untrust": "撤销信任",
+        "reinspect": "检查配置"
       },
       "empty": {
         "extra_dirs": "尚未添加额外路径。",
@@ -98,7 +182,8 @@
         "unrecognized": "未识别的目录"
       },
       "server_directory": "服务器目录",
-      "unrecognized_missing_document": "目录中缺少 sl.json，尚未识别为受管理的实例。"
+      "unrecognized_missing_document": "目录中缺少 sl.json，尚未识别为受管理的实例。",
+      "unverified_trust": "信任时未通过预检：{issues}"
     },
     "instance_management_page_legacy": {
       "action": {
@@ -387,7 +472,6 @@
       "mode_join": "加入",
       "share_link": "分享链接",
       "copy_link": "复制链接",
-
       "copied": "已复制",
       "stop": "停止隧道",
       "host_title": "建房",

@@ -27,7 +27,8 @@
       "retry_load": "Erneut laden",
       "trust": "Vertrauen",
       "unignore": "Nicht mehr ignorieren",
-      "untrust": "Vertrauen entziehen"
+      "untrust": "Vertrauen entziehen",
+      "reinspect": "Konfiguration prüfen"
     },
     "add_extra_dir_title": "Zusätzlichen Pfad hinzufügen",
     "empty": {
@@ -97,7 +98,8 @@
       "unrecognized": "Nicht erkannte Ordner"
     },
     "server_directory": "Serverordner",
-    "unrecognized_missing_document": "Dieser Ordner enthält kein sl.json und wurde nicht als verwaltete Instanz erkannt."
+    "unrecognized_missing_document": "Dieser Ordner enthält kein sl.json und wurde nicht als verwaltete Instanz erkannt.",
+    "unverified_trust": "Mit Warnungen vertraut: {issues}"
   },
   "common": {
     "app_name": "Sea Lantern",
@@ -1291,7 +1293,6 @@
     "mode_join": "Beitreten",
     "share_link": "Freigabelink",
     "copy_link": "Link kopieren",
-
     "copied": "Kopiert",
     "stop": "Tunnel stoppen",
     "host_title": "Host",
@@ -1539,6 +1540,89 @@
       "features": "Features",
       "faq": "FAQ",
       "contributor": "Contributors"
+    }
+  },
+  "trust_dialog": {
+    "title": "Server vertrauen",
+    "loading": "Serververzeichnis wird geprüft…",
+    "loading_hint": "Konfiguration lesen, Verzeichnis scannen, Artefakte prüfen",
+    "section_directory": "Verzeichnis",
+    "section_blocking": "{count} blockierende(s) Problem(e)",
+    "section_issues": "{count} Warnung(en)",
+    "section_ok": "Prüfung bestanden",
+    "ok_hint": "Die Konfiguration stimmt mit dem Verzeichnisinhalt überein und kann vertraut werden.",
+    "section_config": "Konfiguration",
+    "section_candidates": "Erkannte Startkandidaten",
+    "field_name": "Name",
+    "field_core_type": "Kern-Typ",
+    "field_game_version": "Spielversion",
+    "field_port": "Port",
+    "field_max_memory": "Maximaler Speicher (MiB)",
+    "field_min_memory": "Minimaler Speicher (MiB)",
+    "field_java": "Java-Pfad",
+    "field_jvm_args": "JVM-Argumente",
+    "field_jvm_args_hint": "eines pro Zeile",
+    "field_startup_mode": "Startmodus",
+    "field_startup_target": "Startziel",
+    "field_custom_command": "Benutzerdefinierter Befehl",
+    "detected_value": "Erkannt: {value}",
+    "apply_candidate": "Übernehmen",
+    "severity_warning": "Warnung",
+    "severity_blocking": "Blockierend",
+    "action_cancel": "Abbrechen",
+    "action_trust": "Vertrauen",
+    "action_trust_anyway": "Trotzdem vertrauen",
+    "mode_custom": "Benutzerdefiniert",
+    "action_retry": "Erneut versuchen",
+    "success": "Server vertraut",
+    "list_separator": ", ",
+    "error_load": "Inspektionsdaten konnten nicht geladen werden: {reason}",
+    "error_trust": "Vertrauen fehlgeschlagen: {reason}",
+    "error_context": {
+      "load": "Inspektionsdaten laden",
+      "trust": "Server vertrauen"
+    }
+  },
+  "trust_issue": {
+    "startup_target_missing": {
+      "title": "Startziel nicht gefunden",
+      "message": "{path} wurde im Verzeichnis nicht gefunden; der Start schlägt fehl."
+    },
+    "startup_target_outside_directory": {
+      "title": "Startziel außerhalb des Instanzverzeichnisses",
+      "message": "{path} zeigt außerhalb des Instanzverzeichnisses und wird abgelehnt."
+    },
+    "java_executable_missing": {
+      "title": "Java-Pfad nicht gefunden",
+      "message": "{path} existiert nicht; der Start schlägt fehl."
+    },
+    "java_version_too_low": {
+      "title": "Java-Version zu niedrig",
+      "message": "Erfordert Java {required} oder neuer, gefunden {actual}."
+    },
+    "artifact_unrecognized": {
+      "title": "Kein Server-Artefakt erkannt",
+      "message": "Keine erkennbaren Serverdateien gefunden; bitte prüfen, ob dies das richtige Verzeichnis ist."
+    },
+    "core_type_mismatch": {
+      "title": "Kern-Typ passt nicht zum Verzeichnis",
+      "message": "Konfiguriert als {configured}, erkannt wurde {detected}."
+    },
+    "invalid_memory_range": {
+      "title": "Ungültiger Speicherbereich",
+      "message": "Minimaler Speicher {min} MiB ist größer als maximaler Speicher {max} MiB."
+    },
+    "invalid_port": {
+      "title": "Ungültiger Port",
+      "message": "Port muss größer als 0 sein."
+    },
+    "custom_command_missing": {
+      "title": "Benutzerdefinierter Befehl fehlt",
+      "message": "Der benutzerdefinierte Startmodus erfordert einen Befehl oder eine ausführbare Datei."
+    },
+    "invalid_configuration": {
+      "title": "Konfiguration unbrauchbar",
+      "message": "{message}"
     }
   }
 }

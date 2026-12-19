@@ -66,7 +66,10 @@ pub fn build_router(services: AppServices, assets: FrontendAssets<'static>) -> R
         // 示例：.route("/instances/{id}/logs", get(handlers::instance_logs))
         .route("/instances/{id}/path", put(handlers::update_instance_path))
         // ── 信任 / 忽略名单维护（按 id 定位，与 `{id}` 子资源同层） ──
-        .route("/instances/{id}/trust", post(handlers::trust_instance))
+        .route(
+            "/instances/{id}/trust",
+            get(handlers::inspect_trust).post(handlers::trust_instance),
+        )
         .route("/instances/{id}/untrust", post(handlers::untrust_instance));
 
     // 实例注册表维护（按目录定位）。

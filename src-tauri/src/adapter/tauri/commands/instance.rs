@@ -14,6 +14,7 @@ use sealantern_application::port::{InstanceDiscoveryView, InstanceService};
 use sealantern_application::service::CoreInstanceService;
 use sealantern_application::services::AppServices;
 use sealantern_contract::InstanceServiceError;
+use sealantern_contract::instance::{TrustInspection, TrustRequest};
 use sealantern_core::instance::{Instance, InstanceId, InstanceSpec};
 use sealantern_core::provisioning::{ImportExistingServerRequest, ImportModpackRequest};
 use tauri::State;
@@ -112,18 +113,36 @@ pub async fn update_instance_path(
     service.update_path(&id, &path).await
 }
 
+/// 信任前的只读预检（用户点「信任」后先看配置）。
+///
+/// 不写 `sl.json`，不改名单。
+#[tauri::command(rename_all = "snake_case")]
+pub async fn inspect_trust(
+    services: State<'_, AppServices>,
+    id: String,
+) -> Result<TrustInspection, InstanceServiceError> {
+    let service = instance_service(&services);
+    let id = parse_id_for_tauri(id)?;
+    service.inspect_trust(&id).await
+}
+
 /// 把实例登记为受信任（用户对「待处理实例」点「信任」）。
 ///
 /// 幂等；目标实例身份无效时返回 [`InstanceServiceError::InstanceNotFound`]
 /// 或 [`InstanceServiceError::InvalidInput`]。
+///
+/// `request.apply` 缺省表示保留原配置；携带时先按该配置重写 `sl.json` 再登记。
 #[tauri::command(rename_all = "snake_case")]
 pub async fn trust_instance(
     services: State<'_, AppServices>,
     id: String,
+    apply: Option<sealantern_contract::instance::TrustDraft>,
 ) -> Result<(), InstanceServiceError> {
     let service = instance_service(&services);
     let id = parse_id_for_tauri(id)?;
-    service.trust(&id).await
+    service
+        .trust(TrustRequest { id: id.as_str().to_string(), apply })
+        .await
 }
 
 /// 撤销实例的信任登记（用户对已管理实例「不再管理」或清理孤儿记录）。

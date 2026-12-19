@@ -23,9 +23,9 @@ pub use download::{
 };
 pub use instance::{
     add_extra_instance_dir, create_instance, delete_instance, discover_instances, get_instance,
-    ignore_instance_dir, import_existing_instance, list_instances, reassign_instance_id,
-    remove_extra_instance_dir, rename_instance, trust_instance, unignore_instance_dir,
-    untrust_instance, update_instance_path,
+    ignore_instance_dir, import_existing_instance, inspect_trust, list_instances,
+    reassign_instance_id, remove_extra_instance_dir, rename_instance, trust_instance,
+    unignore_instance_dir, untrust_instance, update_instance_path,
 };
 pub use map::{world_map_image, world_map_info, world_map_players, world_map_regions};
 pub use provisioning::inspect_server;

@@ -2,7 +2,10 @@ use std::path::PathBuf;
 
 use async_trait::async_trait;
 use sealantern_contract::InstanceServiceError;
-use sealantern_contract::instance::{ClassifiedProblemEntry, PendingInstance};
+use sealantern_contract::instance::{
+    ClassifiedProblemEntry, PendingInstance, TrustInspection, TrustRequest,
+};
+use sealantern_contract::settings::UnverifiedTrustEntry;
 use sealantern_core::instance::{Instance, InstanceId, InstanceSpec};
 use sealantern_core::provisioning::{ImportExistingServerRequest, ImportModpackRequest};
 
@@ -26,6 +29,11 @@ pub struct InstanceDiscoveryView {
     pub extra_server_dirs: Vec<PathBuf>,
     /// 本次扫描快照中的忽略目录登记，包含当前不存在的目录。
     pub ignored_dirs: Vec<PathBuf>,
+    /// 信任时未通过预检的实例记录。
+    ///
+    /// 与 `trusted` 同源：只包含仍处于受信任状态的条目，供界面标记
+    /// 「这个实例没通过预检」。用户修正配置并重新信任后自动消失。
+    pub unverified_trust: Vec<UnverifiedTrustEntry>,
 }
 
 /// 管理服务器实例记录的宿主能力端口。
@@ -57,12 +65,25 @@ pub trait InstanceService: Send + Sync {
     /// 更新实例目录路径。
     async fn update_path(&self, id: &InstanceId, path: &str) -> Result<(), InstanceServiceError>;
 
+    /// 信任前的只读预检：返回配置草案、目录实际内容与逐项检查结果。
+    ///
+    /// 不写 `sl.json`，不改注册表名单。宿主用它让用户确认「这个实例到底会以
+    /// 什么配置被托管」，并在确认表单里修正明显错误的字段。
+    ///
+    /// 实例不存在、`sl.json` 不可解析或校验不通过时返回
+    /// [`InstanceServiceError::InstanceNotFound`] / [`InstanceServiceError::InvalidInput`]。
+    async fn inspect_trust(&self, id: &InstanceId)
+    -> Result<TrustInspection, InstanceServiceError>;
+
     /// 把实例登记为受信任（`trusted_instances`）。幂等。
     ///
     /// 目标实例须是本次扫描中身份有效（`sl.json` 可解析且通过校验）的条目；
     /// 实例不存在或文档无效时返回 [`InstanceServiceError::InstanceNotFound`] /
     /// [`InstanceServiceError::InvalidInput`]。
-    async fn trust(&self, id: &InstanceId) -> Result<(), InstanceServiceError>;
+    ///
+    /// 请求携带 [`TrustRequest::apply`] 时，先按草案重写可编辑字段再登记信任；
+    /// 该字段为 `None` 时保留原文档，只登记信任。
+    async fn trust(&self, request: TrustRequest) -> Result<(), InstanceServiceError>;
 
     /// 撤销实例的信任登记。幂等：未登记时视为成功。
     async fn untrust(&self, id: &InstanceId) -> Result<(), InstanceServiceError>;
@@ -199,9 +220,38 @@ mod tests {
             Ok(())
         }
 
-        async fn trust(&self, _id: &InstanceId) -> Result<(), InstanceServiceError> {
+        async fn trust(&self, _request: TrustRequest) -> Result<(), InstanceServiceError> {
             self.calls.lock().expect("lock").push("trust");
             Ok(())
+        }
+
+        async fn inspect_trust(
+            &self,
+            _id: &InstanceId,
+        ) -> Result<TrustInspection, InstanceServiceError> {
+            self.calls.lock().expect("lock").push("inspect_trust");
+            Ok(TrustInspection {
+                id: "server-42".into(),
+                directory: PathBuf::from("/srv/server-42"),
+                draft: sealantern_contract::instance::TrustDraft {
+                    name: "测试服".into(),
+                    port: 25565,
+                    max_memory_mib: 2048,
+                    min_memory_mib: 512,
+                    java_executable: None,
+                    jvm_arguments: Vec::new(),
+                    startup_mode: "jar".into(),
+                    startup_target: Some(PathBuf::from("server.jar")),
+                    custom_command: None,
+                    custom_executable: None,
+                    custom_arguments: Vec::new(),
+                    core_type: "paper".into(),
+                    core_version: "1.20.4".into(),
+                    game_version: "1.20.4".into(),
+                },
+                artifact: None,
+                issues: Vec::new(),
+            })
         }
 
         async fn untrust(&self, _id: &InstanceId) -> Result<(), InstanceServiceError> {

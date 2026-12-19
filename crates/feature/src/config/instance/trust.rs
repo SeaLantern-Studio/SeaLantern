@@ -12,7 +12,8 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use sealantern_contract::settings::InstanceRegistrySection;
+use sealantern_contract::instance::TrustIssueCode;
+use sealantern_contract::settings::{InstanceRegistrySection, UnverifiedTrustEntry};
 
 use super::discovery::{
     DiscoveredInstance, DiscoveryProblem, DiscoveryReport, dir_key, normalize_dir,
@@ -165,7 +166,48 @@ pub fn apply_untrust(registry: &mut InstanceRegistrySection, id: &str) -> bool {
     let id = id.trim();
     let len = registry.trusted_instances.len();
     registry.trusted_instances.retain(|existing| existing != id);
-    registry.trusted_instances.len() != len
+    let changed = registry.trusted_instances.len() != len;
+    // 撤销信任时同步清掉「未通过预检」的记录：它只对已信任实例有意义。
+    changed | apply_verified_trust(registry, id)
+}
+
+/// 纯内存操作：记录一次带问题的信任。幂等，同 id 覆盖旧记录。
+pub fn apply_unverified_trust(
+    registry: &mut InstanceRegistrySection,
+    id: &str,
+    issues: &[TrustIssueCode],
+    trusted_at_unix_secs: u64,
+) -> bool {
+    let id = id.trim();
+    if id.is_empty() {
+        return false;
+    }
+    let entry = UnverifiedTrustEntry::new(id, issues.to_vec(), trusted_at_unix_secs);
+    match registry
+        .unverified_trust
+        .iter_mut()
+        .find(|existing| existing.id == id)
+    {
+        Some(existing) => {
+            if existing.issues == entry.issues {
+                return false;
+            }
+            *existing = entry;
+            true
+        }
+        None => {
+            registry.unverified_trust.push(entry);
+            true
+        }
+    }
+}
+
+/// 纯内存操作：清除实例的「未通过预检」记录。幂等。
+pub fn apply_verified_trust(registry: &mut InstanceRegistrySection, id: &str) -> bool {
+    let id = id.trim();
+    let len = registry.unverified_trust.len();
+    registry.unverified_trust.retain(|entry| entry.id != id);
+    registry.unverified_trust.len() != len
 }
 
 /// 纯内存操作：单次改动内同时解除忽略并登记信任。
@@ -354,6 +396,7 @@ mod tests {
             extra_server_dirs: Vec::new(),
             trusted_instances: trusted.iter().map(|s| s.to_string()).collect(),
             ignored_dirs: ignored.iter().map(PathBuf::from).collect(),
+            unverified_trust: Vec::new(),
         }
     }
 
@@ -485,7 +528,6 @@ mod tests {
         let mut settings = SettingsManager::load(root.path().join("settings.json"))
             .await
             .expect("settings should load");
-
         #[cfg(windows)]
         {
             ignore_dir(&mut settings, Path::new("C:\\Srv\\A"))
@@ -515,5 +557,68 @@ mod tests {
                 .expect("distinct-case dir should be a separate entry");
             assert_eq!(settings.get().registry.ignored_dirs.len(), 2);
         }
+    }
+
+    #[test]
+    fn unverified_trust_records_are_deduplicated_and_cleared() {
+        let mut registry = InstanceRegistrySection::default();
+
+        // 首次记录：写入并去重检查项。
+        assert!(apply_unverified_trust(
+            &mut registry,
+            "a",
+            &[
+                TrustIssueCode::JavaExecutableMissing,
+                TrustIssueCode::JavaExecutableMissing,
+                TrustIssueCode::StartupTargetMissing,
+            ],
+            100,
+        ));
+        assert_eq!(registry.unverified_trust.len(), 1);
+        assert_eq!(
+            registry.unverified_trust[0].issues,
+            vec![TrustIssueCode::JavaExecutableMissing, TrustIssueCode::StartupTargetMissing]
+        );
+        assert_eq!(registry.unverified_trust[0].trusted_at_unix_secs, 100);
+
+        // 同 id、同一组 issue：不重复写。
+        assert!(!apply_unverified_trust(
+            &mut registry,
+            "a",
+            &[TrustIssueCode::JavaExecutableMissing, TrustIssueCode::StartupTargetMissing],
+            200,
+        ));
+        assert_eq!(registry.unverified_trust[0].trusted_at_unix_secs, 100);
+
+        // 同 id、不同 issue：覆盖。
+        assert!(apply_unverified_trust(
+            &mut registry,
+            "a",
+            &[TrustIssueCode::ArtifactUnrecognized],
+            300,
+        ));
+        assert_eq!(registry.unverified_trust[0].issues, vec![TrustIssueCode::ArtifactUnrecognized]);
+
+        // 清除：幂等。
+        assert!(apply_verified_trust(&mut registry, "a"));
+        assert!(registry.unverified_trust.is_empty());
+        assert!(!apply_verified_trust(&mut registry, "a"));
+    }
+
+    #[test]
+    fn untrust_clears_the_unverified_record() {
+        let mut registry = registry(&["a"], &[]);
+        apply_unverified_trust(&mut registry, "a", &[TrustIssueCode::JavaExecutableMissing], 100);
+
+        assert!(apply_untrust(&mut registry, "a"));
+        assert!(registry.trusted_instances.is_empty());
+        assert!(registry.unverified_trust.is_empty(), "untrust must clear the record");
+    }
+
+    #[test]
+    fn unverified_trust_rejects_empty_ids() {
+        let mut registry = InstanceRegistrySection::default();
+        assert!(!apply_unverified_trust(&mut registry, "  ", &[], 1));
+        assert!(registry.unverified_trust.is_empty());
     }
 }

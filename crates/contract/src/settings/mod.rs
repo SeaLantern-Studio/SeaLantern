@@ -16,4 +16,4 @@ pub use app_update::{
 };
 pub use models::*;
 pub use preferences::AppPreferences;
-pub use registry::InstanceRegistrySection;
+pub use registry::{InstanceRegistrySection, UnverifiedTrustEntry};

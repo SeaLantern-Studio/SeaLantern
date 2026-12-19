@@ -53,6 +53,11 @@ const axumRouteMap: Record<string, AxumRoute> = {
   trust_instance: {
     method: "POST",
     path: (a) => `/instances/${encodeURIComponent(String(a.id))}/trust`,
+    body: (a) => ({ apply: a.apply ?? null }),
+  },
+  inspect_trust: {
+    method: "GET",
+    path: (a) => `/instances/${encodeURIComponent(String(a.id))}/trust`,
   },
   untrust_instance: {
     method: "POST",

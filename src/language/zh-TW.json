@@ -27,7 +27,8 @@
       "retry_load": "重新讀取",
       "trust": "信任",
       "unignore": "取消忽略",
-      "untrust": "撤銷信任"
+      "untrust": "撤銷信任",
+      "reinspect": "檢查設定"
     },
     "add_extra_dir_title": "新增額外路徑",
     "empty": {
@@ -97,7 +98,8 @@
       "unrecognized": "未識別的資料夾"
     },
     "server_directory": "伺服器資料夾",
-    "unrecognized_missing_document": "資料夾中缺少 sl.json，尚未識別為受管理的執行個體。"
+    "unrecognized_missing_document": "資料夾中缺少 sl.json，尚未識別為受管理的執行個體。",
+    "unverified_trust": "信任時未通過預檢：{issues}"
   },
   "common": {
     "app_name": "Sea Lantern",
@@ -1291,7 +1293,6 @@
     "mode_join": "加入",
     "share_link": "分享連結",
     "copy_link": "複製連結",
-
     "copied": "已複製",
     "stop": "停止隧道",
     "host_title": "建房",
@@ -1539,6 +1540,89 @@
       "features": "Features",
       "faq": "FAQ",
       "contributor": "Contributors"
+    }
+  },
+  "trust_dialog": {
+    "title": "信任伺服器",
+    "loading": "正在檢查伺服器目錄…",
+    "loading_hint": "讀取設定、掃描目錄、比對元件",
+    "section_directory": "目錄",
+    "section_blocking": "{count} 項無法繼續",
+    "section_issues": "{count} 項需要注意",
+    "section_ok": "預檢通過",
+    "ok_hint": "設定與目錄內容一致，可以信任。",
+    "section_config": "設定",
+    "section_candidates": "識別到的啟動候選",
+    "field_name": "名稱",
+    "field_core_type": "核心類型",
+    "field_game_version": "遊戲版本",
+    "field_port": "連接埠",
+    "field_max_memory": "最大記憶體 (MiB)",
+    "field_min_memory": "最小記憶體 (MiB)",
+    "field_java": "Java 路徑",
+    "field_jvm_args": "JVM 參數",
+    "field_jvm_args_hint": "每行一個",
+    "field_startup_mode": "啟動方式",
+    "field_startup_target": "啟動目標",
+    "field_custom_command": "自訂指令",
+    "detected_value": "實際識別：{value}",
+    "apply_candidate": "採用",
+    "severity_warning": "警告",
+    "severity_blocking": "阻斷",
+    "action_cancel": "取消",
+    "action_trust": "信任",
+    "action_trust_anyway": "仍要信任",
+    "mode_custom": "自訂",
+    "action_retry": "重試",
+    "success": "已信任伺服器",
+    "list_separator": "、",
+    "error_load": "讀取預檢資訊失敗：{reason}",
+    "error_trust": "信任失敗：{reason}",
+    "error_context": {
+      "load": "讀取預檢資訊",
+      "trust": "信任伺服器"
+    }
+  },
+  "trust_issue": {
+    "startup_target_missing": {
+      "title": "啟動目標不存在",
+      "message": "{path} 在目錄裡找不到，啟動時會失敗。"
+    },
+    "startup_target_outside_directory": {
+      "title": "啟動目標不在實例目錄內",
+      "message": "{path} 指向實例目錄之外，這會被拒絕。"
+    },
+    "java_executable_missing": {
+      "title": "Java 路徑不存在",
+      "message": "{path} 不存在，啟動時會失敗。"
+    },
+    "java_version_too_low": {
+      "title": "Java 版本過低",
+      "message": "需要 Java {required} 或更高，目前是 {actual}。"
+    },
+    "artifact_unrecognized": {
+      "title": "未識別到伺服器元件",
+      "message": "目錄裡沒有可識別的伺服器檔案，請確認這是正確的伺服器目錄。"
+    },
+    "core_type_mismatch": {
+      "title": "核心類型與目錄內容不一致",
+      "message": "設定是 {configured}，目錄裡識別到 {detected}。"
+    },
+    "invalid_memory_range": {
+      "title": "記憶體範圍無效",
+      "message": "最小記憶體 {min} MiB 大於最大記憶體 {max} MiB。"
+    },
+    "invalid_port": {
+      "title": "連接埠無效",
+      "message": "連接埠必須大於 0。"
+    },
+    "custom_command_missing": {
+      "title": "缺少自訂指令",
+      "message": "自訂啟動模式必須填寫指令或執行檔。"
+    },
+    "invalid_configuration": {
+      "title": "設定無法使用",
+      "message": "{message}"
     }
   }
 }

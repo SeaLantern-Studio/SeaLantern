@@ -27,7 +27,8 @@
       "retry_load": "Réessayer",
       "trust": "Faire confiance",
       "unignore": "Ne plus ignorer",
-      "untrust": "Retirer la confiance"
+      "untrust": "Retirer la confiance",
+      "reinspect": "Vérifier la configuration"
     },
     "add_extra_dir_title": "Ajouter un chemin supplémentaire",
     "empty": {
@@ -97,7 +98,8 @@
       "unrecognized": "Dossiers non reconnus"
     },
     "server_directory": "Dossier du serveur",
-    "unrecognized_missing_document": "Ce dossier ne contient pas de sl.json et n’a pas été reconnu comme instance gérée."
+    "unrecognized_missing_document": "Ce dossier ne contient pas de sl.json et n’a pas été reconnu comme instance gérée.",
+    "unverified_trust": "Approuvé avec avertissements : {issues}"
   },
   "common": {
     "app_name": "Sea Lantern",
@@ -1291,7 +1293,6 @@
     "mode_join": "Rejoindre",
     "share_link": "Lien de partage",
     "copy_link": "Copier le lien",
-
     "copied": "Copié",
     "stop": "Arrêter le tunnel",
     "host_title": "Hôte",
@@ -1539,6 +1540,89 @@
       "features": "Features",
       "faq": "FAQ",
       "contributor": "Contributors"
+    }
+  },
+  "trust_dialog": {
+    "title": "Faire confiance au serveur",
+    "loading": "Inspection du dossier du serveur…",
+    "loading_hint": "Lecture de la configuration, analyse du dossier, vérification des artefacts",
+    "section_directory": "Dossier",
+    "section_blocking": "{count} problème(s) bloquant(s)",
+    "section_issues": "{count} avertissement(s)",
+    "section_ok": "Inspection réussie",
+    "ok_hint": "La configuration correspond au contenu du dossier et peut être approuvée.",
+    "section_config": "Configuration",
+    "section_candidates": "Candidats de démarrage détectés",
+    "field_name": "Nom",
+    "field_core_type": "Type de noyau",
+    "field_game_version": "Version du jeu",
+    "field_port": "Port",
+    "field_max_memory": "Mémoire maximale (MiB)",
+    "field_min_memory": "Mémoire minimale (MiB)",
+    "field_java": "Chemin Java",
+    "field_jvm_args": "Arguments JVM",
+    "field_jvm_args_hint": "un par ligne",
+    "field_startup_mode": "Mode de démarrage",
+    "field_startup_target": "Cible de démarrage",
+    "field_custom_command": "Commande personnalisée",
+    "detected_value": "Détecté : {value}",
+    "apply_candidate": "Utiliser",
+    "severity_warning": "Avertissement",
+    "severity_blocking": "Bloquant",
+    "action_cancel": "Annuler",
+    "action_trust": "Faire confiance",
+    "action_trust_anyway": "Faire confiance quand même",
+    "mode_custom": "Personnalisé",
+    "action_retry": "Réessayer",
+    "success": "Serveur approuvé",
+    "list_separator": ", ",
+    "error_load": "Échec du chargement de l’inspection : {reason}",
+    "error_trust": "Échec de l’approbation : {reason}",
+    "error_context": {
+      "load": "Charger l’inspection",
+      "trust": "Approuver le serveur"
+    }
+  },
+  "trust_issue": {
+    "startup_target_missing": {
+      "title": "Cible de démarrage introuvable",
+      "message": "{path} est introuvable dans le dossier ; le démarrage échouera."
+    },
+    "startup_target_outside_directory": {
+      "title": "Cible de démarrage hors du dossier d’instance",
+      "message": "{path} pointe en dehors du dossier d’instance et sera refusé."
+    },
+    "java_executable_missing": {
+      "title": "Chemin Java introuvable",
+      "message": "{path} n’existe pas ; le démarrage échouera."
+    },
+    "java_version_too_low": {
+      "title": "Version Java trop ancienne",
+      "message": "Java {required} ou plus est requis, trouvé {actual}."
+    },
+    "artifact_unrecognized": {
+      "title": "Aucun artefact serveur reconnu",
+      "message": "Aucun fichier serveur reconnaissable n’a été trouvé ; vérifiez qu’il s’agit du bon dossier."
+    },
+    "core_type_mismatch": {
+      "title": "Le type de noyau ne correspond pas au dossier",
+      "message": "Configuré en {configured}, mais {detected} a été détecté."
+    },
+    "invalid_memory_range": {
+      "title": "Plage de mémoire invalide",
+      "message": "La mémoire minimale {min} MiB est supérieure à la mémoire maximale {max} MiB."
+    },
+    "invalid_port": {
+      "title": "Port invalide",
+      "message": "Le port doit être supérieur à 0."
+    },
+    "custom_command_missing": {
+      "title": "Commande personnalisée manquante",
+      "message": "Le mode de démarrage personnalisé nécessite une commande ou un exécutable."
+    },
+    "invalid_configuration": {
+      "title": "Configuration inutilisable",
+      "message": "{message}"
     }
   }
 }

@@ -27,7 +27,8 @@
       "retry_load": "Повторить загрузку",
       "trust": "Доверять",
       "unignore": "Перестать игнорировать",
-      "untrust": "Отозвать доверие"
+      "untrust": "Отозвать доверие",
+      "reinspect": "Проверить конфигурацию"
     },
     "add_extra_dir_title": "Добавить дополнительный путь",
     "empty": {
@@ -97,7 +98,8 @@
       "unrecognized": "Неизвестные папки"
     },
     "server_directory": "Папка сервера",
-    "unrecognized_missing_document": "В этой папке нет sl.json, поэтому она не распознана как управляемый экземпляр."
+    "unrecognized_missing_document": "В этой папке нет sl.json, поэтому она не распознана как управляемый экземпляр.",
+    "unverified_trust": "Доверие с предупреждениями: {issues}"
   },
   "common": {
     "app_name": "Sea Lantern",
@@ -1291,7 +1293,6 @@
     "mode_join": "Присоединиться",
     "share_link": "Ссылка для приглашения",
     "copy_link": "Копировать ссылку",
-
     "copied": "Скопировано",
     "stop": "Остановить туннель",
     "host_title": "Хост",
@@ -1539,6 +1540,89 @@
       "features": "Features",
       "faq": "FAQ",
       "contributor": "Contributors"
+    }
+  },
+  "trust_dialog": {
+    "title": "Доверять серверу",
+    "loading": "Проверка каталога сервера…",
+    "loading_hint": "Чтение конфигурации, сканирование каталога, проверка артефактов",
+    "section_directory": "Каталог",
+    "section_blocking": "Блокирующих проблем: {count}",
+    "section_issues": "Предупреждений: {count}",
+    "section_ok": "Проверка пройдена",
+    "ok_hint": "Конфигурация соответствует содержимому каталога, можно доверять.",
+    "section_config": "Конфигурация",
+    "section_candidates": "Обнаруженные варианты запуска",
+    "field_name": "Имя",
+    "field_core_type": "Тип ядра",
+    "field_game_version": "Версия игры",
+    "field_port": "Порт",
+    "field_max_memory": "Макс. память (MiB)",
+    "field_min_memory": "Мин. память (MiB)",
+    "field_java": "Путь к Java",
+    "field_jvm_args": "Аргументы JVM",
+    "field_jvm_args_hint": "по одному на строку",
+    "field_startup_mode": "Режим запуска",
+    "field_startup_target": "Цель запуска",
+    "field_custom_command": "Пользовательская команда",
+    "detected_value": "Обнаружено: {value}",
+    "apply_candidate": "Применить",
+    "severity_warning": "Предупреждение",
+    "severity_blocking": "Блокирующее",
+    "action_cancel": "Отмена",
+    "action_trust": "Доверять",
+    "action_trust_anyway": "Всё равно доверять",
+    "mode_custom": "Пользовательский",
+    "action_retry": "Повторить",
+    "success": "Серверу доверено",
+    "list_separator": ", ",
+    "error_load": "Не удалось загрузить проверку: {reason}",
+    "error_trust": "Не удалось подтвердить доверие: {reason}",
+    "error_context": {
+      "load": "Загрузка проверки",
+      "trust": "Доверие серверу"
+    }
+  },
+  "trust_issue": {
+    "startup_target_missing": {
+      "title": "Цель запуска не найдена",
+      "message": "{path} не найден в каталоге; запуск завершится ошибкой."
+    },
+    "startup_target_outside_directory": {
+      "title": "Цель запуска вне каталога экземпляра",
+      "message": "{path} указывает за пределы каталога экземпляра и будет отклонён."
+    },
+    "java_executable_missing": {
+      "title": "Путь к Java не найден",
+      "message": "{path} не существует; запуск завершится ошибкой."
+    },
+    "java_version_too_low": {
+      "title": "Слишком старая версия Java",
+      "message": "Требуется Java {required} или новее, найдено {actual}."
+    },
+    "artifact_unrecognized": {
+      "title": "Артефакт сервера не распознан",
+      "message": "Распознаваемые файлы сервера не найдены; проверьте правильность каталога."
+    },
+    "core_type_mismatch": {
+      "title": "Тип ядра не совпадает с содержимым каталога",
+      "message": "Настроено {configured}, но обнаружено {detected}."
+    },
+    "invalid_memory_range": {
+      "title": "Недопустимый диапазон памяти",
+      "message": "Минимальная память {min} MiB больше максимальной {max} MiB."
+    },
+    "invalid_port": {
+      "title": "Недопустимый порт",
+      "message": "Порт должен быть больше 0."
+    },
+    "custom_command_missing": {
+      "title": "Отсутствует пользовательская команда",
+      "message": "Пользовательский режим запуска требует команды или исполняемого файла."
+    },
+    "invalid_configuration": {
+      "title": "Конфигурация непригодна",
+      "message": "{message}"
     }
   }
 }

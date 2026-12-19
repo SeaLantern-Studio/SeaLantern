@@ -27,7 +27,7 @@ use adapter::tauri::commands::download::{
 };
 use adapter::tauri::commands::instance::{
     add_extra_instance_dir, create_instance, delete_instance, discover_instances, get_instance,
-    ignore_instance_dir, import_existing_server, import_modpack, list_instances,
+    ignore_instance_dir, import_existing_server, import_modpack, inspect_trust, list_instances,
     reassign_instance_id, remove_extra_instance_dir, rename_instance, trust_instance,
     unignore_instance_dir, untrust_instance, update_instance_path,
 };
@@ -295,6 +295,7 @@ fn main() {
             reassign_instance_id,
             remove_extra_instance_dir,
             rename_instance,
+            inspect_trust,
             trust_instance,
             unignore_instance_dir,
             untrust_instance,
@@ -481,6 +482,7 @@ mod tests {
         "reassign_instance_id",
         "remove_extra_instance_dir",
         "rename_instance",
+        "inspect_trust",
         "trust_instance",
         "unignore_instance_dir",
         "untrust_instance",

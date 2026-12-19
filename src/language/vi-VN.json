@@ -27,7 +27,8 @@
       "retry_load": "Thử tải lại",
       "trust": "Tin cậy",
       "unignore": "Bỏ bỏ qua",
-      "untrust": "Thu hồi tin cậy"
+      "untrust": "Thu hồi tin cậy",
+      "reinspect": "Kiểm tra cấu hình"
     },
     "add_extra_dir_title": "Thêm đường dẫn bổ sung",
     "empty": {
@@ -97,7 +98,8 @@
       "unrecognized": "Thư mục chưa nhận dạng"
     },
     "server_directory": "Thư mục máy chủ",
-    "unrecognized_missing_document": "Thư mục này không có sl.json nên chưa được nhận dạng là phiên bản được quản lý."
+    "unrecognized_missing_document": "Thư mục này không có sl.json nên chưa được nhận dạng là phiên bản được quản lý.",
+    "unverified_trust": "Đã tin cậy kèm cảnh báo: {issues}"
   },
   "common": {
     "app_name": "Sea Lantern",
@@ -1291,7 +1293,6 @@
     "mode_join": "Tham gia",
     "share_link": "Liên kết chia sẻ",
     "copy_link": "Sao chép liên kết",
-
     "copied": "Đã sao chép",
     "stop": "Dừng Tunnel",
     "host_title": "Chủ nhà",
@@ -1539,6 +1540,89 @@
       "features": "Features",
       "faq": "FAQ",
       "contributor": "Contributors"
+    }
+  },
+  "trust_dialog": {
+    "title": "Tin cậy máy chủ",
+    "loading": "Đang kiểm tra thư mục máy chủ…",
+    "loading_hint": "Đọc cấu hình, quét thư mục, đối chiếu tệp máy chủ",
+    "section_directory": "Thư mục",
+    "section_blocking": "{count} vấn đề chặn",
+    "section_issues": "{count} cảnh báo",
+    "section_ok": "Kiểm tra đạt",
+    "ok_hint": "Cấu hình khớp với nội dung thư mục và có thể tin cậy.",
+    "section_config": "Cấu hình",
+    "section_candidates": "Phương án khởi động phát hiện được",
+    "field_name": "Tên",
+    "field_core_type": "Loại core",
+    "field_game_version": "Phiên bản trò chơi",
+    "field_port": "Cổng",
+    "field_max_memory": "Bộ nhớ tối đa (MiB)",
+    "field_min_memory": "Bộ nhớ tối thiểu (MiB)",
+    "field_java": "Đường dẫn Java",
+    "field_jvm_args": "Tham số JVM",
+    "field_jvm_args_hint": "mỗi dòng một tham số",
+    "field_startup_mode": "Chế độ khởi động",
+    "field_startup_target": "Mục tiêu khởi động",
+    "field_custom_command": "Lệnh tùy chỉnh",
+    "detected_value": "Phát hiện: {value}",
+    "apply_candidate": "Áp dụng",
+    "severity_warning": "Cảnh báo",
+    "severity_blocking": "Chặn",
+    "action_cancel": "Hủy",
+    "action_trust": "Tin cậy",
+    "action_trust_anyway": "Vẫn tin cậy",
+    "mode_custom": "Tùy chỉnh",
+    "action_retry": "Thử lại",
+    "success": "Đã tin cậy máy chủ",
+    "list_separator": ", ",
+    "error_load": "Không tải được thông tin kiểm tra: {reason}",
+    "error_trust": "Không thể tin cậy: {reason}",
+    "error_context": {
+      "load": "Tải thông tin kiểm tra",
+      "trust": "Tin cậy máy chủ"
+    }
+  },
+  "trust_issue": {
+    "startup_target_missing": {
+      "title": "Không tìm thấy mục tiêu khởi động",
+      "message": "Không tìm thấy {path} trong thư mục; khởi động sẽ thất bại."
+    },
+    "startup_target_outside_directory": {
+      "title": "Mục tiêu khởi động nằm ngoài thư mục phiên bản",
+      "message": "{path} trỏ ra ngoài thư mục phiên bản và sẽ bị từ chối."
+    },
+    "java_executable_missing": {
+      "title": "Không tìm thấy đường dẫn Java",
+      "message": "{path} không tồn tại; khởi động sẽ thất bại."
+    },
+    "java_version_too_low": {
+      "title": "Phiên bản Java quá thấp",
+      "message": "Cần Java {required} trở lên, phát hiện {actual}."
+    },
+    "artifact_unrecognized": {
+      "title": "Không nhận diện được tệp máy chủ",
+      "message": "Không tìm thấy tệp máy chủ có thể nhận diện; hãy kiểm tra lại thư mục."
+    },
+    "core_type_mismatch": {
+      "title": "Loại core không khớp nội dung thư mục",
+      "message": "Cấu hình là {configured}, nhưng phát hiện {detected}."
+    },
+    "invalid_memory_range": {
+      "title": "Khoảng bộ nhớ không hợp lệ",
+      "message": "Bộ nhớ tối thiểu {min} MiB lớn hơn bộ nhớ tối đa {max} MiB."
+    },
+    "invalid_port": {
+      "title": "Cổng không hợp lệ",
+      "message": "Cổng phải lớn hơn 0."
+    },
+    "custom_command_missing": {
+      "title": "Thiếu lệnh tùy chỉnh",
+      "message": "Chế độ khởi động tùy chỉnh cần lệnh hoặc tệp thực thi."
+    },
+    "invalid_configuration": {
+      "title": "Cấu hình không dùng được",
+      "message": "{message}"
     }
   }
 }

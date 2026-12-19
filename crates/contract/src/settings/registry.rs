@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use super::app::SettingsValidationError;
+use crate::instance::TrustIssueCode;
 
 /// 实例注册表：主资源目录、附加服务器目录与信任状态。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -31,6 +32,45 @@ pub struct InstanceRegistrySection {
     /// 忽略绑定的是目录路径而非实例 id：同一份目录拷贝到别处会被当作新的
     /// 待处理实例重新提示（忽略的是"这个位置的目录"）。
     pub ignored_dirs: Vec<PathBuf>,
+
+    /// 信任时未通过预检的实例记录。
+    ///
+    /// 用户可以在确认「问题」后仍然信任。此字段保存当时的检查项，供界面
+    /// 标记「这个实例没通过预检」，并在用户修正配置后清除。只记录检查项
+    /// 代码，不保存路径或自然语言，避免把主机细节写进 `settings.json`。
+    pub unverified_trust: Vec<UnverifiedTrustEntry>,
+}
+
+/// 一条「带问题信任」的记录。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct UnverifiedTrustEntry {
+    /// 实例标识。
+    pub id: String,
+    /// 信任时未通过的检查项。
+    pub issues: Vec<TrustIssueCode>,
+    /// 信任时间（Unix 秒）。
+    pub trusted_at_unix_secs: u64,
+}
+
+impl UnverifiedTrustEntry {
+    /// 构造一条记录，检查项去重并保持首次出现的顺序。
+    pub fn new(
+        id: impl Into<String>,
+        issues: Vec<TrustIssueCode>,
+        trusted_at_unix_secs: u64,
+    ) -> Self {
+        let mut seen = std::collections::HashSet::with_capacity(issues.len());
+        let issues = issues
+            .into_iter()
+            .filter(|code| seen.insert(*code))
+            .collect();
+        Self {
+            id: id.into(),
+            issues,
+            trusted_at_unix_secs,
+        }
+    }
 }
 
 impl InstanceRegistrySection {
@@ -60,6 +100,20 @@ impl InstanceRegistrySection {
             reject_empty_path("ignored_dirs", dir)?;
         }
         reject_duplicates(&self.ignored_dirs, "ignored_dirs")?;
+        for entry in &self.unverified_trust {
+            if entry.id.trim().is_empty() {
+                return Err(SettingsValidationError::new(
+                    "unverified_trust",
+                    "must not contain empty ids",
+                ));
+            }
+        }
+        let ids: Vec<&String> = self
+            .unverified_trust
+            .iter()
+            .map(|entry| &entry.id)
+            .collect();
+        reject_duplicates(&ids, "unverified_trust")?;
         Ok(())
     }
 }
@@ -103,6 +157,11 @@ mod tests {
             extra_server_dirs: vec![PathBuf::from("E:\\MyServers\\paper-a")],
             trusted_instances: vec!["a1b2c3".to_string()],
             ignored_dirs: vec![PathBuf::from("F:\\skip-me")],
+            unverified_trust: vec![UnverifiedTrustEntry::new(
+                "a1b2c3",
+                vec![TrustIssueCode::JavaExecutableMissing],
+                1_700_000_000,
+            )],
         };
 
         let json = serde_json::to_string(&registry).expect("registry should serialize");

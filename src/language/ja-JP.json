@@ -27,7 +27,8 @@
       "retry_load": "再読み込み",
       "trust": "信頼",
       "unignore": "無視を解除",
-      "untrust": "信頼を取り消す"
+      "untrust": "信頼を取り消す",
+      "reinspect": "設定を確認"
     },
     "add_extra_dir_title": "追加パスを追加",
     "empty": {
@@ -97,7 +98,8 @@
       "unrecognized": "未認識のフォルダー"
     },
     "server_directory": "サーバーフォルダー",
-    "unrecognized_missing_document": "このフォルダーには sl.json がないため、管理対象インスタンスとして認識されていません。"
+    "unrecognized_missing_document": "このフォルダーには sl.json がないため、管理対象インスタンスとして認識されていません。",
+    "unverified_trust": "警告付きで信頼済み：{issues}"
   },
   "common": {
     "app_name": "シーランタン",
@@ -1291,7 +1293,6 @@
     "mode_join": "参加",
     "share_link": "共有リンク",
     "copy_link": "リンクをコピー",
-
     "copied": "コピーしました",
     "stop": "トンネルを停止",
     "host_title": "ホスト",
@@ -1539,6 +1540,89 @@
       "features": "Features",
       "faq": "FAQ",
       "contributor": "Contributors"
+    }
+  },
+  "trust_dialog": {
+    "title": "サーバーを信頼",
+    "loading": "サーバーディレクトリを検査中…",
+    "loading_hint": "設定を読み込み、ディレクトリを走査し、成果物を照合しています",
+    "section_directory": "ディレクトリ",
+    "section_blocking": "{count} 件のブロック問題",
+    "section_issues": "{count} 件の警告",
+    "section_ok": "検査に合格しました",
+    "ok_hint": "設定とディレクトリの内容が一致しているため、信頼できます。",
+    "section_config": "設定",
+    "section_candidates": "検出された起動候補",
+    "field_name": "名前",
+    "field_core_type": "コア種類",
+    "field_game_version": "ゲームバージョン",
+    "field_port": "ポート",
+    "field_max_memory": "最大メモリ (MiB)",
+    "field_min_memory": "最小メモリ (MiB)",
+    "field_java": "Java パス",
+    "field_jvm_args": "JVM 引数",
+    "field_jvm_args_hint": "1 行に 1 つ",
+    "field_startup_mode": "起動方式",
+    "field_startup_target": "起動ターゲット",
+    "field_custom_command": "カスタムコマンド",
+    "detected_value": "検出値：{value}",
+    "apply_candidate": "採用",
+    "severity_warning": "警告",
+    "severity_blocking": "ブロック",
+    "action_cancel": "キャンセル",
+    "action_trust": "信頼",
+    "action_trust_anyway": "このまま信頼",
+    "mode_custom": "カスタム",
+    "action_retry": "再試行",
+    "success": "サーバーを信頼しました",
+    "list_separator": "、",
+    "error_load": "検査情報の読み込みに失敗しました：{reason}",
+    "error_trust": "信頼に失敗しました：{reason}",
+    "error_context": {
+      "load": "検査情報の読み込み",
+      "trust": "サーバーを信頼"
+    }
+  },
+  "trust_issue": {
+    "startup_target_missing": {
+      "title": "起動ターゲットが見つかりません",
+      "message": "{path} がディレクトリ内に見つかりません。起動時に失敗します。"
+    },
+    "startup_target_outside_directory": {
+      "title": "起動ターゲットがインスタンスディレクトリ外です",
+      "message": "{path} はインスタンスディレクトリ外を指しているため拒否されます。"
+    },
+    "java_executable_missing": {
+      "title": "Java パスが見つかりません",
+      "message": "{path} が存在しません。起動時に失敗します。"
+    },
+    "java_version_too_low": {
+      "title": "Java バージョンが低すぎます",
+      "message": "Java {required} 以上が必要ですが、{actual} が見つかりました。"
+    },
+    "artifact_unrecognized": {
+      "title": "サーバー成果物を認識できません",
+      "message": "認識できるサーバーファイルが見つかりません。正しいサーバーディレクトリか確認してください。"
+    },
+    "core_type_mismatch": {
+      "title": "コア種類がディレクトリ内容と一致しません",
+      "message": "設定は {configured} ですが、ディレクトリでは {detected} が検出されました。"
+    },
+    "invalid_memory_range": {
+      "title": "メモリ範囲が不正です",
+      "message": "最小メモリ {min} MiB が最大メモリ {max} MiB を超えています。"
+    },
+    "invalid_port": {
+      "title": "ポートが不正です",
+      "message": "ポートは 0 より大きい必要があります。"
+    },
+    "custom_command_missing": {
+      "title": "カスタムコマンドがありません",
+      "message": "カスタム起動方式にはコマンドまたは実行ファイルが必要です。"
+    },
+    "invalid_configuration": {
+      "title": "設定を使用できません",
+      "message": "{message}"
     }
   }
 }

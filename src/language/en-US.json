@@ -13,6 +13,89 @@
       "korean": "한국어",
       "french": "Français"
     },
+    "trust_dialog": {
+      "title": "Trust Server",
+      "loading": "Inspecting server directory…",
+      "loading_hint": "Reading config, scanning directory, checking artifacts",
+      "section_directory": "Directory",
+      "section_blocking": "{count} blocking issue(s)",
+      "section_issues": "{count} warning(s)",
+      "section_ok": "Inspection passed",
+      "ok_hint": "The configuration matches the directory contents and can be trusted.",
+      "section_config": "Configuration",
+      "section_candidates": "Detected launch candidates",
+      "field_name": "Name",
+      "field_core_type": "Core type",
+      "field_game_version": "Game version",
+      "field_port": "Port",
+      "field_max_memory": "Max memory (MiB)",
+      "field_min_memory": "Min memory (MiB)",
+      "field_java": "Java path",
+      "field_jvm_args": "JVM arguments",
+      "field_jvm_args_hint": "one per line",
+      "field_startup_mode": "Startup mode",
+      "field_startup_target": "Startup target",
+      "field_custom_command": "Custom command",
+      "detected_value": "Detected: {value}",
+      "apply_candidate": "Use",
+      "severity_warning": "Warning",
+      "severity_blocking": "Blocking",
+      "action_cancel": "Cancel",
+      "action_trust": "Trust",
+      "action_trust_anyway": "Trust anyway",
+      "mode_custom": "Custom",
+      "action_retry": "Retry",
+      "success": "Server trusted",
+      "list_separator": ", ",
+      "error_load": "Failed to load inspection: {reason}",
+      "error_trust": "Failed to trust: {reason}",
+      "error_context": {
+        "load": "Load inspection",
+        "trust": "Trust server"
+      }
+    },
+    "trust_issue": {
+      "startup_target_missing": {
+        "title": "Startup target not found",
+        "message": "{path} was not found in the directory; starting will fail."
+      },
+      "startup_target_outside_directory": {
+        "title": "Startup target outside the instance directory",
+        "message": "{path} points outside the instance directory and will be rejected."
+      },
+      "java_executable_missing": {
+        "title": "Java path not found",
+        "message": "{path} does not exist; starting will fail."
+      },
+      "java_version_too_low": {
+        "title": "Java version too low",
+        "message": "Requires Java {required} or newer, found {actual}."
+      },
+      "artifact_unrecognized": {
+        "title": "No server artifact recognized",
+        "message": "No recognizable server files were found; check that this is the correct directory."
+      },
+      "core_type_mismatch": {
+        "title": "Core type does not match the directory",
+        "message": "Configured as {configured}, but {detected} was detected."
+      },
+      "invalid_memory_range": {
+        "title": "Invalid memory range",
+        "message": "Minimum memory {min} MiB is greater than maximum memory {max} MiB."
+      },
+      "invalid_port": {
+        "title": "Invalid port",
+        "message": "Port must be greater than 0."
+      },
+      "custom_command_missing": {
+        "title": "Missing custom command",
+        "message": "Custom startup mode requires a command or executable."
+      },
+      "invalid_configuration": {
+        "title": "Configuration is unusable",
+        "message": "{message}"
+      }
+    },
     "instance_management_page": {
       "action": {
         "add": "Add",
@@ -28,7 +111,8 @@
         "retry_load": "Retry",
         "trust": "Trust",
         "unignore": "Unignore",
-        "untrust": "Revoke Trust"
+        "untrust": "Revoke Trust",
+        "reinspect": "Check config"
       },
       "add_extra_dir_title": "Add Extra Path",
       "empty": {
@@ -98,7 +182,8 @@
         "unrecognized": "Unrecognized Folders"
       },
       "server_directory": "Server Folder",
-      "unrecognized_missing_document": "This folder has no sl.json and has not been recognized as a managed instance."
+      "unrecognized_missing_document": "This folder has no sl.json and has not been recognized as a managed instance.",
+      "unverified_trust": "Trusted with warnings: {issues}"
     },
     "common": {
       "app_name": "Sea Lantern",
@@ -303,7 +388,6 @@
       "mode_join": "Join",
       "share_link": "Share link",
       "copy_link": "Copy link",
-
       "copied": "Copied",
       "stop": "Stop Tunnel",
       "host_title": "Host",
