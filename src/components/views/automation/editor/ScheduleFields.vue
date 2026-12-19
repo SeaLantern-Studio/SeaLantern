@@ -3,7 +3,11 @@
 import { computed, ref } from "vue";
 import { CalendarClock, CalendarDays, ChevronDown } from "lucide-vue-next";
 import { i18n } from "@language";
-import { validateSchedule, type ScheduleForm, type ScheduleKind } from "@components/views/automation/cronSchedule";
+import {
+  validateSchedule,
+  type ScheduleForm,
+  type ScheduleKind,
+} from "@components/views/automation/cronSchedule";
 import { toDateKey } from "@utils/dateKey";
 import {
   describeSchedule,
