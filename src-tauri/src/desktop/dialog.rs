@@ -6,13 +6,32 @@
 //! `desktop_pick_folder` / `desktop_pick_image_file` / `desktop_open_folder`。
 //!
 //! 对话框由 `tauri-plugin-dialog` 提供，采用回调 + 通道转发结果：
-//! 选中返回路径字符串，取消返回 `null`。
+//! 选中返回路径字符串，取消返回 `null`。标题和文件类型名按软件语言显示（`crates/i18n`）。
 
 use std::path::Path;
 
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
 use tokio::sync::oneshot;
+
+/// 软件的语言（对话框标题和文件类型名按它显示）。
+async fn app_language(app: &tauri::AppHandle) -> String {
+    use sealantern_application::port::SettingsService;
+    use tauri::Manager;
+    match app.try_state::<sealantern_application::services::AppServices>() {
+        Some(services) => services
+            .settings()
+            .get()
+            .await
+            .map(|settings| settings.language)
+            .unwrap_or_default(),
+        None => String::new(),
+    }
+}
+
+fn text(language: &str, key: &str) -> String {
+    sealantern_i18n::t(language, key, &[])
+}
 
 async fn await_dialog<T>(receiver: oneshot::Receiver<T>) -> Result<T, String> {
     receiver
@@ -25,13 +44,14 @@ async fn await_dialog<T>(receiver: oneshot::Receiver<T>) -> Result<T, String> {
 /// 返回选中文件的路径，取消则返回 `null`。
 #[tauri::command(rename_all = "snake_case")]
 pub async fn desktop_pick_jar_file(app: tauri::AppHandle) -> Result<Option<String>, String> {
+    let language = app_language(&app).await;
     let (tx, rx) = oneshot::channel();
 
     app.dialog()
         .file()
-        .set_title("Select server JAR file")
-        .add_filter("JAR Files", &["jar"])
-        .add_filter("All Files", &["*"])
+        .set_title(text(&language, "dialog.select_server_jar"))
+        .add_filter(text(&language, "filter.jar"), &["jar"])
+        .add_filter(text(&language, "filter.all"), &["*"])
         .pick_file(move |path| {
             let _ = tx.send(path.map(|p| p.to_string()));
         });
@@ -44,17 +64,18 @@ pub async fn desktop_pick_jar_file(app: tauri::AppHandle) -> Result<Option<Strin
 /// 返回选中文件的路径，取消则返回 `null`。
 #[tauri::command(rename_all = "snake_case")]
 pub async fn desktop_pick_archive_file(app: tauri::AppHandle) -> Result<Option<String>, String> {
+    let language = app_language(&app).await;
     let (tx, rx) = oneshot::channel();
 
     app.dialog()
         .file()
-        .set_title("Select server file")
-        .add_filter("Server Files", &["jar", "zip", "tar", "tgz", "gz"])
-        .add_filter("JAR Files", &["jar"])
-        .add_filter("ZIP Files", &["zip"])
-        .add_filter("TAR Files", &["tar"])
-        .add_filter("Compressed TAR", &["tgz", "gz"])
-        .add_filter("All Files", &["*"])
+        .set_title(text(&language, "dialog.select_server_file"))
+        .add_filter(text(&language, "filter.server"), &["jar", "zip", "tar", "tgz", "gz"])
+        .add_filter(text(&language, "filter.jar"), &["jar"])
+        .add_filter(text(&language, "filter.zip"), &["zip"])
+        .add_filter(text(&language, "filter.tar"), &["tar"])
+        .add_filter(text(&language, "filter.compressed_tar"), &["tgz", "gz"])
+        .add_filter(text(&language, "filter.all"), &["*"])
         .pick_file(move |path| {
             let _ = tx.send(path.map(|p| p.to_string()));
         });
@@ -71,6 +92,7 @@ pub async fn desktop_pick_startup_file(
     app: tauri::AppHandle,
     mode: String,
 ) -> Result<Option<String>, String> {
+    let language = app_language(&app).await;
     let (tx, rx) = oneshot::channel();
     let mode = mode.to_ascii_lowercase();
 
@@ -78,23 +100,23 @@ pub async fn desktop_pick_startup_file(
     match mode.as_str() {
         "bat" => {
             dialog = dialog
-                .set_title("Select server BAT file")
-                .add_filter("BAT Files", &["bat"]);
+                .set_title(text(&language, "dialog.select_server_bat"))
+                .add_filter(text(&language, "filter.bat"), &["bat"]);
         }
         "sh" => {
             dialog = dialog
-                .set_title("Select server SH file")
-                .add_filter("Shell Scripts", &["sh"]);
+                .set_title(text(&language, "dialog.select_server_sh"))
+                .add_filter(text(&language, "filter.shell"), &["sh"]);
         }
         _ => {
             dialog = dialog
-                .set_title("Select server JAR file")
-                .add_filter("JAR Files", &["jar"]);
+                .set_title(text(&language, "dialog.select_server_jar"))
+                .add_filter(text(&language, "filter.jar"), &["jar"]);
         }
     }
 
     dialog
-        .add_filter("All Files", &["*"])
+        .add_filter(text(&language, "filter.all"), &["*"])
         .pick_file(move |path| {
             let _ = tx.send(path.map(|p| p.to_string()));
         });
@@ -109,16 +131,17 @@ pub async fn desktop_pick_startup_file(
 pub async fn desktop_pick_server_executable(
     app: tauri::AppHandle,
 ) -> Result<Option<(String, String)>, String> {
+    let language = app_language(&app).await;
     let (tx, rx) = oneshot::channel();
 
     app.dialog()
         .file()
-        .set_title("Select server executable")
-        .add_filter("Server Files", &["jar", "bat", "sh"])
-        .add_filter("JAR Files", &["jar"])
-        .add_filter("Batch Files", &["bat"])
-        .add_filter("Shell Scripts", &["sh"])
-        .add_filter("All Files", &["*"])
+        .set_title(text(&language, "dialog.select_server_executable"))
+        .add_filter(text(&language, "filter.server"), &["jar", "bat", "sh"])
+        .add_filter(text(&language, "filter.jar"), &["jar"])
+        .add_filter(text(&language, "filter.bat"), &["bat"])
+        .add_filter(text(&language, "filter.shell"), &["sh"])
+        .add_filter(text(&language, "filter.all"), &["*"])
         .pick_file(move |path| {
             let result = path.map(|p| {
                 let path_str = p.to_string();
@@ -146,15 +169,19 @@ pub async fn desktop_pick_server_executable(
 /// 返回选中文件的路径，取消则返回 `null`。
 #[tauri::command(rename_all = "snake_case")]
 pub async fn desktop_pick_java_file(app: tauri::AppHandle) -> Result<Option<String>, String> {
+    let language = app_language(&app).await;
     let (tx, rx) = oneshot::channel();
 
     #[cfg(target_os = "windows")]
-    let dialog = app.dialog().file().add_filter("Java Executable", &["exe"]);
+    let dialog = app
+        .dialog()
+        .file()
+        .add_filter(text(&language, "filter.java"), &["exe"]);
     #[cfg(not(target_os = "windows"))]
     let dialog = app.dialog().file();
 
     dialog
-        .add_filter("All Files", &["*"])
+        .add_filter(text(&language, "filter.all"), &["*"])
         .pick_file(move |path| {
             let _ = tx.send(path.map(|p| p.to_string()));
         });
@@ -167,11 +194,12 @@ pub async fn desktop_pick_java_file(app: tauri::AppHandle) -> Result<Option<Stri
 /// 返回保存路径，取消则返回 `null`。
 #[tauri::command(rename_all = "snake_case")]
 pub async fn desktop_pick_save_file(app: tauri::AppHandle) -> Result<Option<String>, String> {
+    let language = app_language(&app).await;
     let (tx, rx) = oneshot::channel();
 
     app.dialog()
         .file()
-        .set_title("Save File")
+        .set_title(text(&language, "dialog.save_file"))
         .save_file(move |path| {
             let _ = tx.send(path.map(|p| p.to_string()));
         });
@@ -184,11 +212,12 @@ pub async fn desktop_pick_save_file(app: tauri::AppHandle) -> Result<Option<Stri
 /// 返回选中的文件夹路径，取消则返回 `null`。
 #[tauri::command(rename_all = "snake_case")]
 pub async fn desktop_pick_folder(app: tauri::AppHandle) -> Result<Option<String>, String> {
+    let language = app_language(&app).await;
     let (tx, rx) = oneshot::channel();
 
     app.dialog()
         .file()
-        .set_title("Select folder")
+        .set_title(text(&language, "dialog.select_folder"))
         .pick_folder(move |path| {
             let _ = tx.send(path.map(|p| p.to_string()));
         });
@@ -201,13 +230,14 @@ pub async fn desktop_pick_folder(app: tauri::AppHandle) -> Result<Option<String>
 /// 返回选中文件的路径，取消则返回 `null`。
 #[tauri::command(rename_all = "snake_case")]
 pub async fn desktop_pick_image_file(app: tauri::AppHandle) -> Result<Option<String>, String> {
+    let language = app_language(&app).await;
     let (tx, rx) = oneshot::channel();
 
     app.dialog()
         .file()
-        .set_title("Select image")
-        .add_filter("Images", &["png", "jpg", "jpeg", "gif", "webp", "bmp"])
-        .add_filter("All Files", &["*"])
+        .set_title(text(&language, "dialog.select_image"))
+        .add_filter(text(&language, "filter.images"), &["png", "jpg", "jpeg", "gif", "webp", "bmp"])
+        .add_filter(text(&language, "filter.all"), &["*"])
         .pick_file(move |path| {
             let _ = tx.send(path.map(|p| p.to_string()));
         });

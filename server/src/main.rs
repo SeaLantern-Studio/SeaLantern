@@ -5,6 +5,7 @@
 
 use std::net::SocketAddr;
 
+use sealantern_application::host::HostCapabilities;
 use sealantern_application::services::AppServices;
 use sealantern_server::adapter::http::build_router;
 use sealantern_server::observability;
@@ -71,7 +72,8 @@ fn default_addr() -> SocketAddr {
 pub async fn main() {
     observability::init();
 
-    let services = match AppServices::build().await {
+    // 独立服务端：没有桌面
+    let services = match AppServices::build(HostCapabilities::default()).await {
         Ok(services) => services,
         Err(error) => {
             tracing::error!(error = %error, "failed to assemble application services");

@@ -9,7 +9,7 @@
 use std::sync::Arc;
 
 use sealantern_application::service::{
-    CoreConsoleService, CoreCronTaskService, CoreDownloadService, CoreInstanceService,
+    CoreAutomationService, CoreConsoleService, CoreDownloadService, CoreInstanceService,
     CorePlayerPositionService, CoreProvisioningService, CoreServerService, CoreSettingsService,
     CoreSystemService, CoreUpdateCheckService, CoreWorldMapService,
 };
@@ -54,9 +54,9 @@ impl AppState {
         self.services.settings().clone()
     }
 
-    /// 访问服务器定时任务服务（`Arc` 共享句柄，clone 廉价）。
-    pub fn cron(&self) -> Arc<CoreCronTaskService> {
-        self.services.cron().clone()
+    /// 访问服务器自动任务服务（`Arc` 共享句柄，clone 廉价）。
+    pub fn automation(&self) -> Arc<CoreAutomationService> {
+        self.services.automation().clone()
     }
 
     /// 访问系统资源信息服务（`Arc` 共享句柄，clone 廉价）。

@@ -1,0 +1,599 @@
+/* 自动任务列表页：工具栏、筛选菜单、任务卡片 */
+
+.auto-view {
+  container-type: inline-size;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sl-space-md);
+  padding-bottom: var(--sl-space-xl);
+}
+
+/* ------------------------------------------------------------------ 工具栏 */
+
+/* 不换行：两个标签页的工具栏项数不同，换行会让切换时整行跳动；空间不够时先压缩搜索框 */
+.auto-toolbar {
+  display: flex;
+  align-items: center;
+  gap: var(--sl-space-sm);
+}
+
+.auto-toolbar > * {
+  flex-shrink: 0;
+}
+
+/* 工具栏右边的按钮和搜索框、筛选按钮同高，切换标签时工具栏不会跳 */
+.auto-toolbar-btn.cmz-button {
+  flex-shrink: 0;
+  height: 34px;
+  min-height: 34px;
+  padding: 0 var(--sl-space-md);
+}
+
+/* 内容区很窄时工具栏右边的按钮只留图标（要写在上面那条后面才盖得住） */
+@container (max-width: 600px) {
+  .auto-create-label {
+    display: none;
+  }
+
+  .auto-toolbar-btn.cmz-button {
+    justify-content: center;
+    width: 34px;
+    padding: 0;
+  }
+
+  .auto-toolbar-btn svg {
+    flex-shrink: 0;
+  }
+}
+
+.auto-tabs.cmz-tab-bar {
+  flex-shrink: 0;
+  box-sizing: border-box;
+  width: fit-content;
+  height: 34px;
+  margin-bottom: 0;
+  padding: 2px;
+  justify-content: center;
+  container-type: normal;
+}
+
+.auto-search {
+  display: flex;
+  align-items: center;
+  gap: var(--sl-space-xs);
+  flex: 0 1 260px;
+  min-width: 120px;
+  height: 34px;
+  padding: 0 var(--sl-space-sm);
+  border: 1px solid var(--sl-border);
+  border-radius: var(--sl-radius-md);
+  background: var(--sl-surface);
+  color: var(--sl-text-tertiary);
+  transition: border-color 0.15s ease;
+}
+
+.auto-toolbar > .auto-search {
+  flex-shrink: 1;
+}
+
+.auto-search:focus-within {
+  border-color: var(--sl-primary);
+}
+
+.auto-search input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  font: inherit;
+  font-size: var(--sl-font-size-sm);
+  color: var(--sl-text-primary);
+}
+
+.auto-search-clear {
+  display: grid;
+  place-items: center;
+  padding: 2px;
+  border: none;
+  border-radius: var(--sl-radius-sm);
+  background: transparent;
+  color: var(--sl-text-tertiary);
+  cursor: pointer;
+}
+
+.auto-search-clear:hover {
+  color: var(--sl-text-primary);
+}
+
+/* 工具栏里的下拉按钮（筛选、时间） */
+.auto-tool-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 var(--sl-space-md);
+  border: 1px solid var(--sl-border);
+  border-radius: var(--sl-radius-md);
+  background: var(--sl-surface);
+  font: inherit;
+  font-size: var(--sl-font-size-sm);
+  color: var(--sl-text-secondary);
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    border-color 0.15s ease,
+    background 0.15s ease,
+    color 0.15s ease;
+}
+
+.auto-tool-btn:hover,
+.auto-tool-btn.is-open {
+  border-color: color-mix(in srgb, var(--sl-primary) 40%, var(--sl-border));
+  color: var(--sl-text-primary);
+}
+
+/* 有筛选条件时：主题色浅底 */
+.auto-tool-btn.is-active {
+  border-color: color-mix(in srgb, var(--sl-primary) 45%, transparent);
+  background: var(--sl-primary-bg);
+  color: var(--sl-primary);
+}
+
+.auto-chips {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--sl-space-xs) var(--sl-space-sm);
+  margin-top: calc(var(--sl-space-xs) * -1);
+}
+
+.auto-filter-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 4px 2px var(--sl-space-sm);
+  border-radius: var(--sl-radius-full);
+  background: var(--sl-primary-bg);
+  font-size: var(--sl-font-size-xs);
+  color: var(--sl-primary);
+}
+
+.auto-filter-chip button {
+  display: grid;
+  place-items: center;
+  padding: 2px;
+  border: none;
+  border-radius: var(--sl-radius-full);
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.auto-filter-chip button:hover {
+  background: color-mix(in srgb, var(--sl-primary) 15%, transparent);
+}
+
+/* ------------------------------------------------------------------ 复合筛选菜单 */
+
+.auto-filter {
+  display: flex;
+  width: 440px;
+  max-width: calc(100vw - 32px);
+  height: 300px;
+}
+
+.auto-filter-categories {
+  display: flex;
+  flex-direction: column;
+  flex: 0 0 150px;
+  padding: var(--sl-space-xs);
+  border-right: 1px solid var(--sl-border-light);
+}
+
+.auto-filter-category {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px var(--sl-space-sm);
+  border: none;
+  border-radius: var(--sl-radius-sm);
+  background: transparent;
+  font: inherit;
+  font-size: var(--sl-font-size-sm);
+  color: var(--sl-text-secondary);
+  text-align: left;
+  cursor: pointer;
+}
+
+.auto-filter-category > span:first-child {
+  flex: 1;
+}
+
+.auto-filter-category.is-active {
+  background: var(--sl-bg-secondary);
+  color: var(--sl-text-primary);
+}
+
+.auto-filter-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--sl-radius-full);
+  background: var(--sl-primary);
+}
+
+.auto-filter-chevron {
+  color: var(--sl-text-tertiary);
+}
+
+.auto-filter-footer {
+  margin-top: auto;
+  padding: var(--sl-space-xs) var(--sl-space-sm);
+}
+
+.auto-filter-options {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+}
+
+.auto-filter-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: var(--sl-space-xs);
+  padding: 6px var(--sl-space-sm);
+  border: 1px solid var(--sl-border);
+  border-radius: var(--sl-radius-sm);
+  color: var(--sl-text-tertiary);
+}
+
+.auto-filter-search input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  font: inherit;
+  font-size: var(--sl-font-size-sm);
+  color: var(--sl-text-primary);
+}
+
+.auto-filter-scroll {
+  flex: 1;
+  overflow-y: auto;
+  padding: var(--sl-space-xs);
+}
+
+.auto-filter-group + .auto-filter-group {
+  margin-top: var(--sl-space-xs);
+}
+
+.auto-filter-group-label {
+  display: block;
+  padding: 4px var(--sl-space-sm) 2px;
+  font-size: var(--sl-font-size-xs);
+  color: var(--sl-text-tertiary);
+}
+
+.auto-filter-option {
+  display: flex;
+  align-items: center;
+  gap: var(--sl-space-sm);
+  width: 100%;
+  padding: 6px var(--sl-space-sm);
+  border: none;
+  border-radius: var(--sl-radius-sm);
+  background: transparent;
+  font: inherit;
+  font-size: var(--sl-font-size-sm);
+  color: var(--sl-text-primary);
+  text-align: left;
+  cursor: pointer;
+}
+
+.auto-filter-option:hover {
+  background: var(--sl-bg-secondary);
+}
+
+.auto-filter-option-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.auto-check {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 16px;
+  height: 16px;
+  border: 1.5px solid var(--sl-border);
+  border-radius: 4px;
+  color: var(--sl-text-inverse);
+  transition:
+    background 0.12s ease,
+    border-color 0.12s ease;
+}
+
+.auto-check.is-checked {
+  border-color: var(--sl-primary);
+  background: var(--sl-primary);
+}
+
+.auto-filter-empty {
+  margin: var(--sl-space-md);
+  font-size: var(--sl-font-size-sm);
+  color: var(--sl-text-tertiary);
+  text-align: center;
+}
+
+/* ------------------------------------------------------------------ 时间下拉 */
+
+.auto-range {
+  display: flex;
+  flex-direction: column;
+}
+
+.auto-range-body {
+  display: flex;
+}
+
+.auto-range-presets {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 128px;
+  padding: var(--sl-space-sm);
+  border-right: 1px solid var(--sl-border-light);
+}
+
+.auto-range-preset {
+  padding: 7px var(--sl-space-sm);
+  border: none;
+  border-radius: var(--sl-radius-sm);
+  background: transparent;
+  font: inherit;
+  font-size: var(--sl-font-size-sm);
+  color: var(--sl-text-primary);
+  text-align: left;
+  cursor: pointer;
+}
+
+.auto-range-preset:hover {
+  background: var(--sl-bg-secondary);
+}
+
+.auto-range-preset.is-active {
+  background: var(--sl-primary-bg);
+  color: var(--sl-primary);
+  font-weight: 500;
+}
+
+.auto-range-calendar {
+  padding: var(--sl-space-md) var(--sl-space-md) var(--sl-space-sm);
+}
+
+.auto-range-footer {
+  display: flex;
+  align-items: center;
+  gap: var(--sl-space-sm);
+  padding: var(--sl-space-sm) var(--sl-space-md);
+  border-top: 1px solid var(--sl-border-light);
+}
+
+.auto-range-summary {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--sl-font-size-sm);
+  font-variant-numeric: tabular-nums;
+  color: var(--sl-text-primary);
+}
+
+.auto-range-summary.is-hint {
+  color: var(--sl-text-tertiary);
+}
+
+/* ------------------------------------------------------------------ 表面、空状态 */
+
+.auto-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--sl-space-sm);
+  padding: var(--sl-space-xl) var(--sl-space-lg);
+  text-align: center;
+}
+
+.auto-empty-icon {
+  display: grid;
+  place-items: center;
+  width: 56px;
+  height: 56px;
+  margin-bottom: var(--sl-space-xs);
+  border-radius: var(--sl-radius-full);
+  background: var(--sl-primary-bg);
+  color: var(--sl-primary);
+}
+
+.auto-empty-title {
+  font-size: var(--sl-font-size-base);
+  font-weight: 600;
+  color: var(--sl-text-primary);
+}
+
+.auto-empty-desc {
+  max-width: 380px;
+  margin-bottom: var(--sl-space-sm);
+  font-size: var(--sl-font-size-sm);
+  color: var(--sl-text-secondary);
+}
+
+/* ------------------------------------------------------------------ 任务卡片 */
+
+.auto-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sl-space-sm);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.auto-card {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sl-space-md);
+  padding: var(--sl-space-md);
+  transition:
+    border-color 0.2s ease,
+    box-shadow 0.2s ease;
+}
+
+.auto-card:hover {
+  border-color: color-mix(in srgb, var(--sl-primary) 35%, var(--sl-border));
+}
+
+.auto-card.is-highlighted {
+  border-color: var(--sl-primary);
+  box-shadow:
+    0 0 0 3px color-mix(in srgb, var(--sl-primary) 18%, transparent),
+    var(--sl-shadow-elevated);
+}
+
+.auto-card.is-paused .auto-card-icon,
+.auto-card.is-paused .auto-card-main {
+  opacity: 0.6;
+}
+
+.auto-card-icon {
+  flex-shrink: 0;
+}
+
+/* 写坏了的任务文件：警告色图标，原因和右上角的标记用错误色 */
+.auto-broken-icon {
+  width: 40px;
+  height: 40px;
+  background: color-mix(in srgb, var(--sl-warning) 14%, transparent);
+  color: var(--sl-warning);
+}
+
+.auto-broken-reason {
+  font-size: var(--sl-font-size-sm);
+  color: var(--sl-error);
+  overflow-wrap: anywhere;
+}
+
+/* 占开关的位置（组件库开关固定 44×24），图标在里面居中，和别的卡片的开关中心对齐 */
+.auto-broken-mark {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 24px;
+  color: var(--sl-error);
+}
+
+/* ------------------------------------------------------------------ 任务图标 */
+
+.auto-card-main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.auto-card-name {
+  overflow: hidden;
+  font-size: var(--sl-font-size-base);
+  font-weight: 600;
+  color: var(--sl-text-primary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.auto-card-trigger {
+  font-size: var(--sl-font-size-sm);
+  color: var(--sl-text-secondary);
+}
+
+.auto-card-steps {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 2px;
+}
+
+.auto-card-step {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px var(--sl-space-sm);
+  border-radius: var(--sl-radius-sm);
+  background: var(--sl-bg-secondary);
+  font-size: var(--sl-font-size-xs);
+  color: var(--sl-text-secondary);
+}
+
+.auto-card-step-arrow {
+  color: var(--sl-text-tertiary);
+}
+
+.auto-card-step-more {
+  font-size: var(--sl-font-size-xs);
+  color: var(--sl-text-tertiary);
+}
+
+.auto-card-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sl-space-xs) var(--sl-space-sm);
+  margin-top: var(--sl-space-xs);
+}
+
+.auto-chip-action {
+  margin-left: 4px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  font: inherit;
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.auto-chip-action:disabled {
+  opacity: 0.5;
+  cursor: default;
+  /* 不能点时说明在外面的悬停提示里：禁用的按钮收不到鼠标，让悬停落到外层 */
+  pointer-events: none;
+}
+
+/* 卡片上操作失败的控件标红，原因在它的悬停提示里 */
+.auto-action-error,
+.auto-action-error .cmz-button {
+  color: var(--sl-error);
+}
+
+/* 组件库的开关 invalid 只加 aria-invalid、没有样式，轨道自己标红；
+   开了材质时 cmz-fallback.css 用 !important 设轨道颜色，这里也得用 */
+.auto-card-side .auto-action-error .cmz-toggle .cmz-toggle__switch-track {
+  background: var(--sl-error) !important;
+  border-color: var(--sl-error) !important;
+}
+
+.auto-card-side {
+  display: flex;
+  flex-shrink: 0;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--sl-space-sm);
+}
+
+.auto-card-actions {
+  display: flex;
+  gap: 2px;
+}

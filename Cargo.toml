@@ -5,6 +5,7 @@ members = [
     "crates/infra",
     "crates/feature",
     "crates/contract",
+    "crates/i18n",
     "server",
     "src-tauri",
     "crates/vendor/java-manager",

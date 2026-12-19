@@ -17,7 +17,7 @@ SeaLantern 的普通业务使用 RESTful RPC：
 ## 当前状态
 
 - `server/src/main.rs` 只创建一个 `TcpListener`，并把 `build_router` 交给 `axum::serve`。
-- `application/src/services.rs` 的 `AppServices::build()` 只由宿主启动装配调用；Desktop 通过 Tauri `State` 持有，Web 通过 `AppState` 传入 handler；两个宿主在退出路径调用 `AppServices::shutdown()`。
+- `application/src/services.rs` 的 `AppServices::build(宿主能力)` 只由宿主启动装配调用；Desktop 通过 Tauri `State` 持有，Web 通过 `AppState` 传入 handler；两个宿主在退出路径调用 `AppServices::shutdown()`。
 - `server/src/adapter/http/router.rs` 是生产路由入口，已挂载普通业务 REST 路由和插件 v2 RPC 路由。
 - `server/src/rpc/router.rs` 仍保留旧的通用 RPC 方法注册器，当前只被 RPC 模块自己的测试使用，没有被生产入口嵌套。这是迁移残留，不是第二个监听服务，也不是普通业务的目标架构。
 - `src/api/invoke.ts` 是前端的统一调用入口，负责 Tauri invoke 与 Axum REST 映射；`src/api/rpc.ts` 没有生产调用方，待调用清理后删除。

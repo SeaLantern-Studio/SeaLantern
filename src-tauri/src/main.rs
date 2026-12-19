@@ -8,20 +8,27 @@ pub mod adapter;
 pub mod desktop;
 pub mod observability;
 
+use sealantern_application::host::HostCapabilities;
 use sealantern_application::port::SettingsService;
 use sealantern_application::services::AppServices;
 use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 
+use adapter::tauri::commands::automation::{
+    cancel_automation_run, create_automation_task, delete_automation_task, dequeue_automation_runs,
+    format_automation_condition, get_automation_default_settings, get_automation_log_format,
+    get_automation_run, get_automation_task, inspect_automation_draft, list_automation_active_runs,
+    list_automation_file_problems, list_automation_planned_between, list_automation_runs,
+    list_automation_skipped, list_automation_skipped_between, list_automation_task_runs,
+    list_automation_tasks, mark_automation_skipped_seen, parse_automation_condition,
+    run_automation_task, set_automation_log_prefix, set_automation_task_enabled,
+    test_automation_log_prefix, test_automation_pattern, update_automation_task,
+};
 use adapter::tauri::commands::backup::{
     create_backup, delete_backup, get_backup_dir, get_backup_list, get_backup_settings,
     restore_backup, update_backup_settings,
 };
 use adapter::tauri::commands::catalog::{catalog_details, catalog_server_types, catalog_versions};
 use adapter::tauri::commands::console::get_server_logs;
-use adapter::tauri::commands::cron::{
-    create_cron_task, delete_cron_task, list_cron_tasks, run_cron_task, set_cron_task_enabled,
-    update_cron_task,
-};
 use adapter::tauri::commands::download::{
     download_cancel, download_clear, download_create, download_list, download_query,
 };
@@ -67,8 +74,8 @@ use adapter::tauri::commands::server_plugin::{
 };
 use adapter::tauri::commands::server_startup::{read_sl_config, write_sl_config};
 use adapter::tauri::commands::settings::{
-    export_settings, get_settings, get_system_fonts, import_settings, reset_settings,
-    settings_overview, update_settings, update_settings_partial,
+    export_settings, get_settings, get_settings_number_limits, get_system_fonts, import_settings,
+    reset_settings, settings_overview, update_settings, update_settings_partial,
 };
 use adapter::tauri::commands::system::{
     get_default_run_path, get_server_resource_usage, get_system_snapshot, get_temp_download_dir,
@@ -131,6 +138,15 @@ fn main() {
         .on_window_event(|window, event| {
             if window.label() != "main" {
                 return;
+            }
+            match event {
+                WindowEvent::Focused(true) => {
+                    desktop::automation_notice::on_main_window_focused(window.app_handle());
+                }
+                WindowEvent::Destroyed => {
+                    desktop::automation_notice::on_main_window_destroyed(window.app_handle());
+                }
+                _ => {}
             }
 
             if let WindowEvent::CloseRequested { api, .. } = event {
@@ -202,6 +218,7 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_http::init())
         .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_notification::init())
         .plugin(
             tauri_plugin_window_state::Builder::new()
                 .with_state_flags(window_state_flags())
@@ -255,13 +272,35 @@ fn main() {
             //实例启动配置（sl.json 的 startup 段）命令
             read_sl_config,
             write_sl_config,
-            //服务器定时任务契约命令
-            create_cron_task,
-            delete_cron_task,
-            list_cron_tasks,
-            run_cron_task,
-            set_cron_task_enabled,
-            update_cron_task,
+            //服务器自动任务契约命令
+            list_automation_tasks,
+            list_automation_file_problems,
+            get_automation_task,
+            create_automation_task,
+            update_automation_task,
+            delete_automation_task,
+            set_automation_task_enabled,
+            run_automation_task,
+            cancel_automation_run,
+            list_automation_active_runs,
+            dequeue_automation_runs,
+            mark_automation_skipped_seen,
+            list_automation_runs,
+            list_automation_task_runs,
+            get_automation_run,
+            list_automation_skipped,
+            list_automation_skipped_between,
+            list_automation_planned_between,
+            get_automation_log_format,
+            set_automation_log_prefix,
+            test_automation_log_prefix,
+            test_automation_pattern,
+            inspect_automation_draft,
+            format_automation_condition,
+            parse_automation_condition,
+            get_automation_default_settings,
+            desktop::automation_notice::take_automation_open_target,
+            desktop::automation_notice::take_automation_page_notices,
             //服务器类型目录契约命令
             catalog_details,
             catalog_server_types,
@@ -318,6 +357,7 @@ fn main() {
             download_query,
             export_settings,
             get_settings,
+            get_settings_number_limits,
             get_system_fonts,
             import_settings,
             reset_settings,
@@ -387,9 +427,11 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let app_handle = app.handle().clone();
 
     let services = tauri::async_runtime::block_on(async {
-        let services = AppServices::build().await.map_err(|error| {
-            std::io::Error::other(format!("failed to assemble application services: {error}"))
-        })?;
+        let services = AppServices::build(HostCapabilities::DESKTOP)
+            .await
+            .map_err(|error| {
+                std::io::Error::other(format!("failed to assemble application services: {error}"))
+            })?;
         if let Err(error) = services.initialize_network_settings().await {
             // 网络设置同步失败不阻止启动：网络运行时保持默认直连，
             // 系统代理恢复后由轮询与后续设置操作的重试自动跟上。
@@ -398,17 +440,24 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
                 "failed to initialize persisted network settings; continuing with direct network"
             );
         }
-        match services.settings().get().await {
-            Ok(settings) => app_handle
-                .state::<AutoLightweightState>()
-                .configure(settings.auto_lightweight_minutes),
-            Err(error) => tracing::error!(
-                error = %error,
-                "failed to initialize automatic lightweight mode setting"
-            ),
-        }
-        Ok::<AppServices, std::io::Error>(services)
+        let language = match services.settings().get().await {
+            Ok(settings) => {
+                app_handle
+                    .state::<AutoLightweightState>()
+                    .configure(settings.auto_lightweight_minutes);
+                settings.language
+            }
+            Err(error) => {
+                tracing::error!(
+                    error = %error,
+                    "failed to initialize automatic lightweight mode setting"
+                );
+                String::new()
+            }
+        };
+        Ok::<(AppServices, String), std::io::Error>((services, language))
     })?;
+    let (services, language) = services;
 
     // 前端提供自定义标题栏；macOS 仍使用 Overlay 承载系统交通灯。
     #[cfg(not(target_os = "macos"))]
@@ -419,11 +468,15 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         return Err(error.into());
     }
 
-    if let Err(error) = desktop::tray::setup(app) {
+    if let Err(error) = desktop::tray::setup(app, &language) {
         shutdown_services(&services);
         return Err(error);
     }
 
+    // 先接收通知的点击，再开始转发提醒：之前发出的通知点了不会报告
+    desktop::notification::setup(&app_handle);
+    desktop::automation_notice::setup(&app_handle);
+    adapter::tauri::events::automation::forward(app_handle.clone(), &services);
     app.manage(services);
 
     let handle_for_server_log = app_handle.clone();
@@ -460,12 +513,32 @@ fn shutdown_services(services: &AppServices) {
 #[cfg(test)]
 mod tests {
     const SNAKE_CASE_SERVICE_COMMANDS: &[&str] = &[
-        "create_cron_task",
-        "delete_cron_task",
-        "list_cron_tasks",
-        "run_cron_task",
-        "set_cron_task_enabled",
-        "update_cron_task",
+        "list_automation_tasks",
+        "list_automation_file_problems",
+        "get_automation_task",
+        "create_automation_task",
+        "update_automation_task",
+        "delete_automation_task",
+        "set_automation_task_enabled",
+        "run_automation_task",
+        "cancel_automation_run",
+        "list_automation_active_runs",
+        "dequeue_automation_runs",
+        "mark_automation_skipped_seen",
+        "list_automation_runs",
+        "list_automation_task_runs",
+        "get_automation_run",
+        "list_automation_skipped",
+        "list_automation_skipped_between",
+        "list_automation_planned_between",
+        "get_automation_log_format",
+        "set_automation_log_prefix",
+        "test_automation_log_prefix",
+        "test_automation_pattern",
+        "inspect_automation_draft",
+        "format_automation_condition",
+        "parse_automation_condition",
+        "get_automation_default_settings",
         "get_default_run_path",
         "get_server_resource_usage",
         "get_system_snapshot",
@@ -499,6 +572,7 @@ mod tests {
         "download_query",
         "export_settings",
         "get_settings",
+        "get_settings_number_limits",
         "get_system_fonts",
         "import_settings",
         "reset_settings",

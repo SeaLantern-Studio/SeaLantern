@@ -31,39 +31,63 @@ impl std::fmt::Display for PlayerLookupError {
 
 impl std::error::Error for PlayerLookupError {}
 
-/// 服务器定时任务操作失败的契约错误类别。
+/// 自动任务操作失败的契约错误类别。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
-pub enum CronTaskServiceError {
+pub enum AutomationServiceError {
     /// 指定的任务不存在。
     TaskNotFound,
-    /// 任务配置或标识不合法。
+    /// 指定的服务器不存在或不受信任。
+    ServerNotFound,
+    /// 任务内容不合法。
     InvalidInput,
-    /// JSON 持久化读写失败。
+    /// 任务正在执行（包括还有排队）：不能删除；没设成排队等待时也不能再手动执行。
+    TaskRunning,
+    /// 正在执行时手动执行，但排队已经满了。
+    QueueFull,
+    /// 单次任务的时间已经过了，不能启用。
+    OncePassed,
+    /// 读写任务定义或执行记录失败。
     StorageFailed,
-    /// 任务对应的服务器动作执行失败。
-    ExecutionFailed,
-    /// 未分类的内部操作失败。
-    OperationFailed,
-    /// 该能力尚未实现。
-    Unsupported,
+    /// 任务文件在打开之后被软件外面改过（或改坏、删掉），不覆盖。
+    FileChanged,
+    /// 正在执行的最后一步不能中途停止，取消已经没有作用。
+    NotCancellable,
+    /// 任务文件有误（列表里是「文件有误」卡片），改好之前不能编辑。
+    FileInvalid,
+    /// 写出来的任务文件会超过大小上限（重新读时会当成文件有误）：没有写，原来的文件不变。
+    TaskTooLarge,
+    /// 这台服务器正在恢复备份：恢复期间不开始新的执行。
+    ServerRestoring,
+    /// 开始执行时写不进执行记录：写下记录是执行的一部分，所以没有执行。
+    RecordFailed,
+    /// 要移出的那次已经开始执行了，没能移出。
+    AlreadyStarted,
 }
 
-impl std::fmt::Display for CronTaskServiceError {
+impl std::fmt::Display for AutomationServiceError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let message = match self {
-            Self::TaskNotFound => "cron task not found",
-            Self::InvalidInput => "invalid cron task input",
-            Self::StorageFailed => "cron task storage failed",
-            Self::ExecutionFailed => "cron task execution failed",
-            Self::OperationFailed => "cron task operation failed",
-            Self::Unsupported => "operation not supported",
+            Self::TaskNotFound => "automation task not found",
+            Self::ServerNotFound => "server not found",
+            Self::InvalidInput => "invalid automation task",
+            Self::TaskRunning => "automation task is running",
+            Self::QueueFull => "automation task queue is full",
+            Self::OncePassed => "one-time schedule is in the past",
+            Self::StorageFailed => "automation storage failed",
+            Self::FileChanged => "automation task file was changed outside the app",
+            Self::NotCancellable => "the last step cannot be stopped midway",
+            Self::FileInvalid => "the automation task file has errors",
+            Self::TaskTooLarge => "the automation task file would exceed the size limit",
+            Self::ServerRestoring => "the server is restoring a backup",
+            Self::RecordFailed => "the run could not be recorded, so it did not run",
+            Self::AlreadyStarted => "the queued run has already started",
         };
         formatter.write_str(message)
     }
 }
 
-impl std::error::Error for CronTaskServiceError {}
+impl std::error::Error for AutomationServiceError {}
 
 /// 实例管理操作失败的契约错误类别。
 ///
@@ -736,7 +760,8 @@ mod tests {
     #[test]
     fn public_service_errors_serialize_as_snake_case() {
         let cases = [
-            (serde_json::to_string(&CronTaskServiceError::TaskNotFound), "\"task_not_found\""),
+            (serde_json::to_string(&AutomationServiceError::TaskRunning), "\"task_running\""),
+            (serde_json::to_string(&AutomationServiceError::QueueFull), "\"queue_full\""),
             (serde_json::to_string(&InstanceServiceError::InvalidInput), "\"invalid_input\""),
             (serde_json::to_string(&ServerServiceError::InvalidState), "\"invalid_state\""),
             (

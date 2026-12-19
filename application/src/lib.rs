@@ -6,6 +6,8 @@
 
 /// 应用层错误类型。
 pub mod error;
+/// 宿主能力（有没有桌面等），由入口说明。
+pub mod host;
 /// 可观测性（日志/指标）事件与常量。
 pub mod observability;
 /// 插件安全策略和运行状态服务。

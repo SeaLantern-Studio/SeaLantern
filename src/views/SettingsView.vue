@@ -3,6 +3,7 @@
 // 左侧竖向 tabbar 使用 cmzya 0.6.2 的 scrollSpy 联动:点击滚动到区块,滚动更新指示
 import { ref, computed, onMounted, onUnmounted, onActivated, onDeactivated } from "vue";
 import AppearanceCard from "@components/views/paint/AppearanceCard.vue";
+import AutomationSettingsCard from "@components/views/settings/AutomationSettingsCard.vue";
 import ConsoleSettingsCard from "@components/views/settings/ConsoleSettingsCard.vue";
 import GeneralSettingsCard from "@components/views/settings/GeneralSettingsCard.vue";
 import ServerDefaultsCard from "@components/views/settings/ServerDefaultsCard.vue";
@@ -11,7 +12,13 @@ import DeveloperModeCard from "@components/views/settings/DeveloperModeCard.vue"
 import SettingsActions from "@components/views/settings/SettingsActions.vue";
 import ImportSettingsModal from "@components/views/settings/ImportSettingsModal.vue";
 import ResetConfirmModal from "@components/views/settings/ResetConfirmModal.vue";
-import { settingsApi, getSystemFonts, type AppSettings, type SettingsGroup } from "@api/settings";
+import {
+  settingsApi,
+  getSystemFonts,
+  type AppSettings,
+  type NumberLimit,
+  type SettingsGroup,
+} from "@api/settings";
 import { systemApi } from "@api/system";
 import { i18n } from "@language";
 import { handleError } from "@utils/errorHandler";
@@ -41,6 +48,7 @@ const consoleFontSize = ref("13");
 const consoleFontFamily = ref("");
 const consoleLetterSpacing = ref("0");
 const maxLogLines = ref("5000");
+const skipKeep = ref("500");
 const bgOpacity = ref("0.3");
 const bgBlur = ref("0");
 const bgBrightness = ref("1.0");
@@ -51,6 +59,27 @@ const maxMem = ref("2048");
 const minMem = ref("512");
 const port = ref("25565");
 const defaultRunPath = ref("");
+
+// 直接输入数字的几项：范围由后端给（保存时后端按同一份检查），这里输入时就提示
+const numberLimits = ref<Record<string, NumberLimit>>({});
+
+/** 输入框里的数字超出范围或不是整数时返回提示；拿不到范围（网页端）时不检查。 */
+function rangeError(field: string, text: string): string | undefined {
+  const limit = numberLimits.value[field];
+  if (!limit) return undefined;
+  const value = text.trim();
+  if (/^\d+$/.test(value) && Number(value) >= limit.min && Number(value) <= limit.max) {
+    return undefined;
+  }
+  return i18n.t("settings.number_range", { min: limit.min, max: limit.max });
+}
+
+const numberErrors = computed(() => ({
+  maxMemory: rangeError("default_max_memory", maxMem.value),
+  minMemory: rangeError("default_min_memory", minMem.value),
+  port: rangeError("default_port", port.value),
+  skipKeep: rangeError("automation_skip_keep", skipKeep.value),
+}));
 
 const fontFamilyOptions = ref<{ label: string; value: string }[]>([
   { label: i18n.t("settings.font_family_default"), value: "" },
@@ -87,12 +116,14 @@ const sectionTabs = computed(() => [
   { key: "appearance", label: i18n.t("settings.appearance") },
   { key: "console", label: i18n.t("settings.console") },
   { key: "server", label: i18n.t("settings.server_defaults") },
+  { key: "automation", label: i18n.t("settings.automation") },
   { key: "network", label: i18n.t("settings.network") },
   { key: "developer", label: i18n.t("settings.developer_mode") },
   { key: "actions", label: i18n.t("settings.actions") },
 ]);
 
 onMounted(async () => {
+  void settingsApi.numberLimits().then((limits) => (numberLimits.value = limits));
   await loadSettings();
   await loadSystemFonts();
 });
@@ -116,8 +147,15 @@ onUnmounted(() => {
 });
 
 function handleSettingsUpdateEvent(e: CustomEvent<SettingsUpdateEvent>) {
+  // 有提示的数字项没有保存：同步时保留输入框里的内容，提示不消失
+  const errors = numberErrors.value;
+  const typed = [maxMem.value, minMem.value, port.value, skipKeep.value];
   settings.value = e.detail.settings;
   syncLocalValues(e.detail.settings);
+  if (errors.maxMemory) maxMem.value = typed[0];
+  if (errors.minMemory) minMem.value = typed[1];
+  if (errors.port) port.value = typed[2];
+  if (errors.skipKeep) skipKeep.value = typed[3];
 }
 
 function syncLocalValues(s: AppSettings) {
@@ -126,6 +164,7 @@ function syncLocalValues(s: AppSettings) {
   consoleFontFamily.value = s.console_font_family || "";
   consoleLetterSpacing.value = String(s.console_letter_spacing ?? 0);
   maxLogLines.value = String(s.max_log_lines);
+  skipKeep.value = String(s.automation_skip_keep ?? 500);
   bgOpacity.value = String(s.background_opacity);
   bgBlur.value = String(s.background_blur);
   bgBrightness.value = String(s.background_brightness);
@@ -312,13 +351,16 @@ async function saveSettings() {
   settings.value.console_font_family = consoleFontFamily.value;
   settings.value.console_letter_spacing = parseInt(consoleLetterSpacing.value) || 0;
   settings.value.max_log_lines = parseInt(maxLogLines.value) || 5000;
+  // 有提示的数字项不写回，保留上次保存的值，其他设置照常保存
+  const errors = numberErrors.value;
+  if (!errors.skipKeep) settings.value.automation_skip_keep = parseInt(skipKeep.value) || 500;
   settings.value.background_opacity = parseFloat(bgOpacity.value) || 0.3;
   settings.value.background_blur = parseInt(bgBlur.value) || 0;
   settings.value.background_brightness = parseFloat(bgBrightness.value) || 1.0;
   settings.value.font_size = parseInt(fontSize.value) || 14;
-  settings.value.default_max_memory = parseInt(maxMem.value) || 2048;
-  settings.value.default_min_memory = parseInt(minMem.value) || 512;
-  settings.value.default_port = parseInt(port.value) || 25565;
+  if (!errors.maxMemory) settings.value.default_max_memory = parseInt(maxMem.value) || 2048;
+  if (!errors.minMemory) settings.value.default_min_memory = parseInt(minMem.value) || 512;
+  if (!errors.port) settings.value.default_port = parseInt(port.value) || 25565;
   settings.value.last_run_path = defaultRunPath.value;
   settings.value.color = settings.value.color || "default";
   settings.value.developer_mode = settings.value.developer_mode || false;
@@ -498,6 +540,7 @@ async function handleImport(json: string) {
             v-model:max-memory="maxMem"
             v-model:min-memory="minMem"
             v-model:port="port"
+            :errors="numberErrors"
             v-model:default-java-path="settings.default_java_path"
             v-model:default-jvm-args="settings.default_jvm_args"
             v-model:default-run-path="defaultRunPath"
@@ -505,6 +548,14 @@ async function handleImport(json: string) {
             @javaInstalled="handleJavaInstalled"
             @browseJavaPath="handleBrowseJavaPath"
             @browseRunPath="handleBrowseRunPath"
+          />
+        </section>
+
+        <section data-settings-section="automation" class="settings-section">
+          <AutomationSettingsCard
+            v-model:skip-keep="skipKeep"
+            :skip-keep-error="numberErrors.skipKeep"
+            @change="markChanged"
           />
         </section>
 
