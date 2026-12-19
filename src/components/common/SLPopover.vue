@@ -55,11 +55,15 @@ function onKeydown(event: KeyboardEvent) {
 }
 
 let observer: ResizeObserver | null = null;
+let unmounted = false;
 
 watch(open, async (value) => {
   if (value) {
     style.value = { visibility: "hidden" };
     await nextTick();
+    // 等的这一下里可能已经关上或卸载了（清理已经跑过）；重复打开时先把上一次的清掉
+    cleanup();
+    if (!open.value || unmounted) return;
     position();
     observer = new ResizeObserver(position);
     if (panelRef.value) observer.observe(panelRef.value);
@@ -82,7 +86,10 @@ function cleanup() {
   window.removeEventListener("scroll", position, true);
 }
 
-onUnmounted(cleanup);
+onUnmounted(() => {
+  unmounted = true;
+  cleanup();
+});
 
 function toggle() {
   open.value = !open.value;
