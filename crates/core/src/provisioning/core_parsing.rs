@@ -7,6 +7,15 @@ use super::server_inspection::{
     server_implementation_outcome,
 };
 
+/// 让服务器停止的一条控制台命令（见 [`CoreKind::stop_commands`]）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StopCommand {
+    /// 命令名，不分大小写。
+    pub name: &'static str,
+    /// 后面带别的内容（比如停服理由）也照样停服。
+    pub rest_allowed: bool,
+}
+
 /// 一个可识别的服务端核心系列。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -80,6 +89,82 @@ impl CoreKind {
             Self::Travertine => "travertine",
             Self::Pumpkin => "pumpkin",
             Self::Unknown => "unknown",
+        }
+    }
+
+    /// BungeeCord 一类代理端（BungeeCord 和它的分支）。
+    pub fn is_bungee_proxy(self) -> bool {
+        matches!(self, Self::BungeeCord | Self::Lightfall | Self::Travertine)
+    }
+
+    /// 让服务器停止的控制台命令（按各核心源码核实过）：
+    /// - 游戏服都是 `stop`，后面不能带内容（1.13 起多写内容只会报参数错误，不停服）；
+    /// - Bukkit 系（含 Folia 和带 Bukkit 的混合核心）还认带命名空间的 `minecraft:stop`；
+    /// - Spigot 带的 `restart`（`spigot:restart`）也会停服：配了重启脚本就停服后再跑脚本，
+    ///   没配也照样停服，后面带的内容不管。Spigot、Paper 和它的分支、带 Spigot 的混合核心
+    ///   都有；Folia 把它去掉了，CraftBukkit（Bukkit）本身没有。Mohist 只有 1.16.5 及更早的
+    ///   版本有，核心类型不分版本，按有算；
+    /// - BungeeCord 一类只有 `end`（BungeeCord 的 `CommandEnd`，没有别名），后面可以带停服理由；
+    /// - Velocity 是 `shutdown`，别名 `end`、`stop`（`VelocityServer` 注册时的 `aliases`），
+    ///   后面可以带停服理由；
+    /// - 认不出的核心以上都算：宁可多认，不让管理员停服务器被当成崩溃。多认的代价只是
+    ///   状态显示「正在停止」一会儿，没停下来就恢复成运行中。
+    pub fn stop_commands(self) -> &'static [StopCommand] {
+        const fn exact(name: &'static str) -> StopCommand {
+            StopCommand { name, rest_allowed: false }
+        }
+        const fn with_rest(name: &'static str) -> StopCommand {
+            StopCommand { name, rest_allowed: true }
+        }
+        const SPIGOT: &[StopCommand] = &[
+            exact("stop"),
+            exact("minecraft:stop"),
+            with_rest("restart"),
+            with_rest("spigot:restart"),
+        ];
+        const BUKKIT: &[StopCommand] = &[exact("stop"), exact("minecraft:stop")];
+        const BUNGEE: &[StopCommand] = &[with_rest("end")];
+        const VELOCITY: &[StopCommand] =
+            &[with_rest("shutdown"), with_rest("end"), with_rest("stop")];
+        const UNKNOWN: &[StopCommand] = &[
+            with_rest("stop"),
+            with_rest("end"),
+            with_rest("shutdown"),
+            exact("minecraft:stop"),
+            with_rest("restart"),
+            with_rest("spigot:restart"),
+        ];
+        const GAME: &[StopCommand] = &[exact("stop")];
+        match self {
+            Self::BungeeCord | Self::Lightfall | Self::Travertine => BUNGEE,
+            Self::Velocity => VELOCITY,
+            Self::Spigot
+            | Self::Paper
+            | Self::Purpur
+            | Self::Pufferfish
+            | Self::PufferfishPurpur
+            | Self::Leaves
+            | Self::Leaf
+            | Self::Mohist
+            | Self::CatServer
+            | Self::Youer
+            | Self::Banner
+            | Self::ArclightForge
+            | Self::ArclightNeoForge
+            | Self::ArclightFabric => SPIGOT,
+            Self::Bukkit | Self::Folia => BUKKIT,
+            Self::Unknown => UNKNOWN,
+            _ => GAME,
+        }
+    }
+
+    /// 软件自己停这个服务器时发的命令（停止按钮、重启、自动任务的停止服务器）：
+    /// BungeeCord 一类只认 `end`，其余都发 `stop`（Velocity 认 `stop` 这个别名）。
+    pub fn stop_command(self) -> &'static str {
+        if self.is_bungee_proxy() {
+            "end"
+        } else {
+            "stop"
         }
     }
 

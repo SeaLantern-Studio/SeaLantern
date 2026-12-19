@@ -93,8 +93,16 @@ mod tests {
         let mut daemon = Daemon::spawn(&mut command).expect("子进程应启动成功");
         let mut terminal = Terminal::from_daemon_with_input(&mut daemon, false);
         let stdout = terminal.take_output(TerminalStream::Stdout);
-        let recorder =
-            LogRecorder::start("instance-bridge", directory.path(), stdout, None, true).await;
+        let recorder = LogRecorder::start(
+            "instance-bridge",
+            1,
+            directory.path(),
+            stdout,
+            None,
+            true,
+            String::new(),
+        )
+        .await;
 
         let mut saw_line = false;
         for _ in 0..12 {

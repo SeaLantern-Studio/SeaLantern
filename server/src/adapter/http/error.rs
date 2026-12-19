@@ -10,9 +10,9 @@ use axum::response::{IntoResponse, Response};
 use serde::Serialize;
 
 use sealantern_contract::{
-    ConsoleServiceError, CronTaskServiceError, DownloadServiceError, InstanceServiceError,
-    ProvisioningServiceError, ServerServiceError, SettingsServiceError, SystemServiceError,
-    UpdateCheckServiceError,
+    AutomationServiceError, ConsoleServiceError, DownloadServiceError, InstanceServiceError,
+    PlayerPositionServiceError, ProvisioningServiceError, ServerServiceError, SettingsServiceError,
+    SystemServiceError, UpdateCheckServiceError, WorldMapServiceError,
 };
 
 /// 展平的 HTTP 错误响应体。
@@ -52,40 +52,31 @@ impl HttpError {
         }
     }
 
-    /// 由定时任务契约错误构建 HTTP 错误。
-    pub fn from_cron_error(error: CronTaskServiceError) -> Self {
-        match error {
-            CronTaskServiceError::TaskNotFound => Self {
-                status: StatusCode::NOT_FOUND,
-                code: "cron_task_not_found",
-                message: error.to_string(),
-            },
-            CronTaskServiceError::InvalidInput => Self {
-                status: StatusCode::BAD_REQUEST,
-                code: "invalid_cron_task",
-                message: error.to_string(),
-            },
-            CronTaskServiceError::StorageFailed => Self {
-                status: StatusCode::INTERNAL_SERVER_ERROR,
-                code: "cron_task_storage_failed",
-                message: error.to_string(),
-            },
-            CronTaskServiceError::ExecutionFailed => Self {
-                status: StatusCode::INTERNAL_SERVER_ERROR,
-                code: "cron_task_execution_failed",
-                message: error.to_string(),
-            },
-            CronTaskServiceError::OperationFailed => Self {
-                status: StatusCode::INTERNAL_SERVER_ERROR,
-                code: "cron_task_operation_failed",
-                message: error.to_string(),
-            },
-            CronTaskServiceError::Unsupported => Self {
-                status: StatusCode::NOT_IMPLEMENTED,
-                code: "operation_unsupported",
-                message: error.to_string(),
-            },
-        }
+    /// 由自动任务契约错误构建 HTTP 错误。错误代码与 Tauri 模式一致。
+    pub fn from_automation_error(error: AutomationServiceError) -> Self {
+        let (status, code) = match error {
+            AutomationServiceError::TaskNotFound => (StatusCode::NOT_FOUND, "task_not_found"),
+            AutomationServiceError::ServerNotFound => (StatusCode::NOT_FOUND, "server_not_found"),
+            AutomationServiceError::InvalidInput => (StatusCode::BAD_REQUEST, "invalid_input"),
+            AutomationServiceError::TaskRunning => (StatusCode::CONFLICT, "task_running"),
+            AutomationServiceError::QueueFull => (StatusCode::CONFLICT, "queue_full"),
+            AutomationServiceError::OncePassed => (StatusCode::CONFLICT, "once_passed"),
+            AutomationServiceError::FileChanged => (StatusCode::CONFLICT, "file_changed"),
+            AutomationServiceError::NotCancellable => (StatusCode::CONFLICT, "not_cancellable"),
+            AutomationServiceError::FileInvalid => (StatusCode::CONFLICT, "file_invalid"),
+            AutomationServiceError::TaskTooLarge => {
+                (StatusCode::UNPROCESSABLE_ENTITY, "task_too_large")
+            }
+            AutomationServiceError::ServerRestoring => (StatusCode::CONFLICT, "server_restoring"),
+            AutomationServiceError::AlreadyStarted => (StatusCode::CONFLICT, "already_started"),
+            AutomationServiceError::RecordFailed => {
+                (StatusCode::INTERNAL_SERVER_ERROR, "record_failed")
+            }
+            AutomationServiceError::StorageFailed => {
+                (StatusCode::INTERNAL_SERVER_ERROR, "storage_failed")
+            }
+        };
+        Self { status, code, message: error.to_string() }
     }
 
     /// 由接口契约错误构建 HTTP 错误。
@@ -213,6 +204,11 @@ impl HttpError {
                 code: "invalid_settings",
                 message: error.to_string(),
             },
+            SettingsServiceError::InvalidDownloadConnections => Self {
+                status: StatusCode::BAD_REQUEST,
+                code: "invalid_download_connections",
+                message: error.to_string(),
+            },
             SettingsServiceError::StorageFailed => Self {
                 status: StatusCode::INTERNAL_SERVER_ERROR,
                 code: "settings_storage_failed",
@@ -296,9 +292,24 @@ impl HttpError {
                 code: "download_task_not_found",
                 message: error.to_string(),
             },
+            DownloadServiceError::TaskNotFinished => Self {
+                status: StatusCode::CONFLICT,
+                code: "download_task_not_finished",
+                message: error.to_string(),
+            },
             DownloadServiceError::InvalidInput => Self {
                 status: StatusCode::BAD_REQUEST,
                 code: "invalid_input",
+                message: error.to_string(),
+            },
+            DownloadServiceError::PathInUse => Self {
+                status: StatusCode::CONFLICT,
+                code: "download_path_in_use",
+                message: error.to_string(),
+            },
+            DownloadServiceError::FileExists => Self {
+                status: StatusCode::CONFLICT,
+                code: "download_file_exists",
                 message: error.to_string(),
             },
             DownloadServiceError::OperationFailed => Self {
@@ -335,6 +346,83 @@ impl HttpError {
         }
     }
 
+    /// 由世界地图渲染服务契约错误构建 HTTP 错误。
+    pub fn from_map_error(error: WorldMapServiceError) -> Self {
+        match error {
+            WorldMapServiceError::InstanceNotFound => Self {
+                status: StatusCode::NOT_FOUND,
+                code: "instance_not_found",
+                message: error.to_string(),
+            },
+            WorldMapServiceError::WorldNotFound => Self {
+                status: StatusCode::NOT_FOUND,
+                code: "map_world_not_found",
+                message: error.to_string(),
+            },
+            WorldMapServiceError::RegionNotFound => Self {
+                status: StatusCode::NOT_FOUND,
+                code: "map_region_not_found",
+                message: error.to_string(),
+            },
+            WorldMapServiceError::RenderFailed => Self {
+                status: StatusCode::INTERNAL_SERVER_ERROR,
+                code: "map_render_failed",
+                message: error.to_string(),
+            },
+            WorldMapServiceError::OperationFailed => Self {
+                status: StatusCode::INTERNAL_SERVER_ERROR,
+                code: "map_operation_failed",
+                message: error.to_string(),
+            },
+        }
+    }
+
+    /// 把玩家实时位置服务的错误映射成 HTTP 错误。
+    ///
+    /// 区分 4xx/5xx 的依据是「谁能修」：没开 RCON 属于服务端配置问题，
+    /// 用 409 让前端能给出「去设置里打开 RCON」的提示；连不上说明服务器
+    /// 没在运行，用 503；密码错误是 401，属于排查方向完全不同的一类。
+    pub fn from_player_position_error(error: PlayerPositionServiceError) -> Self {
+        match error {
+            PlayerPositionServiceError::InstanceNotFound => Self {
+                status: StatusCode::NOT_FOUND,
+                code: "instance_not_found",
+                message: error.to_string(),
+            },
+            PlayerPositionServiceError::RconDisabled => Self {
+                status: StatusCode::CONFLICT,
+                code: "map_rcon_disabled",
+                message: error.to_string(),
+            },
+            PlayerPositionServiceError::RconUnreachable => Self {
+                status: StatusCode::SERVICE_UNAVAILABLE,
+                code: "map_rcon_unreachable",
+                message: error.to_string(),
+            },
+            PlayerPositionServiceError::RconUnauthorized => Self {
+                status: StatusCode::UNAUTHORIZED,
+                code: "map_rcon_unauthorized",
+                message: error.to_string(),
+            },
+            // 配置冲突，不是服务器的问题：409 让前端提示「去改 rcon.port」
+            PlayerPositionServiceError::RconPortConflict => Self {
+                status: StatusCode::CONFLICT,
+                code: "map_rcon_port_conflict",
+                message: error.to_string(),
+            },
+            PlayerPositionServiceError::MalformedResponse => Self {
+                status: StatusCode::BAD_GATEWAY,
+                code: "map_rcon_malformed_response",
+                message: error.to_string(),
+            },
+            PlayerPositionServiceError::OperationFailed => Self {
+                status: StatusCode::INTERNAL_SERVER_ERROR,
+                code: "map_player_position_failed",
+                message: error.to_string(),
+            },
+        }
+    }
+
     /// 构建一个客户端输入错误（400），带具体错误码。
     pub fn bad_request(code: &'static str, message: impl Into<String>) -> Self {
         Self {
@@ -360,9 +448,9 @@ impl From<InstanceServiceError> for HttpError {
     }
 }
 
-impl From<CronTaskServiceError> for HttpError {
-    fn from(error: CronTaskServiceError) -> Self {
-        Self::from_cron_error(error)
+impl From<AutomationServiceError> for HttpError {
+    fn from(error: AutomationServiceError) -> Self {
+        Self::from_automation_error(error)
     }
 }
 
@@ -405,6 +493,18 @@ impl From<UpdateCheckServiceError> for HttpError {
 impl From<ProvisioningServiceError> for HttpError {
     fn from(error: ProvisioningServiceError) -> Self {
         Self::from_provisioning_error(error)
+    }
+}
+
+impl From<WorldMapServiceError> for HttpError {
+    fn from(error: WorldMapServiceError) -> Self {
+        Self::from_map_error(error)
+    }
+}
+
+impl From<PlayerPositionServiceError> for HttpError {
+    fn from(error: PlayerPositionServiceError) -> Self {
+        Self::from_player_position_error(error)
     }
 }
 

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, computed } from "vue";
+import { useRouter } from "vue-router";
 import AppSidebar from "@components/layout/AppSidebar.vue";
 import AppHeader from "@components/layout/AppHeader.vue";
 import {
@@ -10,8 +11,22 @@ import {
 import { applyDeveloperMode } from "@utils/theme";
 import { enqueueAppearanceApply } from "@utils/appearance";
 import { isMacOSPlatform } from "@utils/platform";
+import { useKeepAliveCache } from "@composables/useKeepAliveCache";
 
 const settingsStore = useSettingsStore();
+
+// keep-alive 缓存的组件列表，支持按页面动态增删缓存
+const { cachedViews } = useKeepAliveCache();
+
+// 页面被 keep-alive 缓存时直接从文档里移走，触发元素收不到 mouseleave / focusout，
+// 挂在 body 上的 cmz-tooltip / SLTooltip 就会一直留在屏幕上。切换页面前统一让它们收起。
+const removeTooltipCleanup = useRouter().beforeEach(() => {
+  for (const trigger of document.querySelectorAll(".cmz-tooltip, .sl-tooltip")) {
+    trigger.dispatchEvent(new MouseEvent("mouseleave"));
+    trigger.dispatchEvent(new FocusEvent("focusout"));
+  }
+});
+onUnmounted(removeTooltipCleanup);
 
 const backgroundImage = computed(() => settingsStore.backgroundImage);
 const backgroundOpacity = computed(() => settingsStore.backgroundOpacity);
@@ -90,7 +105,7 @@ const backgroundStyle = computed(() => {
       <AppHeader />
       <main class="app-content">
         <router-view v-slot="{ Component }">
-          <keep-alive :max="5">
+          <keep-alive :include="cachedViews">
             <component :is="Component" />
           </keep-alive>
         </router-view>

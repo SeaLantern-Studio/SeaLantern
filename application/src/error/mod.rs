@@ -10,8 +10,6 @@ pub mod backup;
 pub mod config;
 /// 服务器控制台日志领域错误。
 pub mod console;
-/// 服务器定时任务领域错误。
-pub mod cron;
 /// 下载任务管理领域错误。
 pub mod download;
 /// 实例管理领域错误。
@@ -22,6 +20,10 @@ pub mod plugin;
 pub mod server;
 /// 服务器配置（server.properties）领域错误。
 pub mod server_config;
+/// 服务器插件管理领域错误。
+pub mod server_plugin;
+/// 实例启动配置领域错误。
+pub mod server_startup;
 /// 设置信息服务领域错误。
 pub mod settings;
 /// 系统资源信息领域错误。
@@ -32,12 +34,13 @@ pub mod update;
 pub use backup::BackupError;
 pub use config::ConfigError;
 pub use console::ConsoleError;
-pub use cron::CronTaskError;
 pub use download::DownloadError;
 pub use instance::InstanceError;
 pub use plugin::PluginError;
 pub use server::ServerError;
 pub use server_config::ServerConfigError;
+pub use server_plugin::ServerPluginError;
+pub use server_startup::ServerStartupError;
 pub use settings::SettingsError;
 pub use system::SystemError;
 pub use update::UpdateCheckError;

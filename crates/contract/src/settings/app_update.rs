@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+use crate::download::DownloadConnectionLimits;
 use crate::java::JavaInfo;
 use crate::proxy::ProxySettings;
 
@@ -59,6 +60,7 @@ pub struct PartialAppSettings {
     pub auto_lightweight_minutes: NullablePatch<u32>,
 
     pub proxy: Option<ProxySettings>,
+    pub download_connections: Option<DownloadConnectionLimits>,
 
     pub default_max_memory: Option<u32>,
     pub default_min_memory: Option<u32>,
@@ -72,6 +74,8 @@ pub struct PartialAppSettings {
     pub console_letter_spacing: Option<i32>,
     pub max_log_lines: Option<u32>,
     pub console_drop_empty_line: Option<bool>,
+
+    pub automation_skip_keep: Option<u32>,
 
     pub background_image: Option<String>,
     pub background_opacity: Option<f32>,
@@ -136,6 +140,9 @@ impl PartialAppSettings {
         if let Some(value) = &self.proxy {
             target.proxy.clone_from(value);
         }
+        if let Some(value) = self.download_connections {
+            target.download_connections = value;
+        }
         if let Some(value) = self.default_max_memory {
             target.default_max_memory = value;
         }
@@ -168,6 +175,9 @@ impl PartialAppSettings {
         }
         if let Some(value) = self.console_drop_empty_line {
             target.console_drop_empty_line = value;
+        }
+        if let Some(value) = self.automation_skip_keep {
+            target.automation_skip_keep = value;
         }
         if let Some(value) = &self.background_image {
             target.background_image.clone_from(value);

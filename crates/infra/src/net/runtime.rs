@@ -66,31 +66,38 @@ struct NetworkState {
     client_revision: u64,
 }
 
+impl NetworkState {
+    /// 当前客户端，标上客户端世代。
+    fn current_client(&self) -> NetClient {
+        self.client.clone().with_revision(self.client_revision)
+    }
+}
+
 impl NetworkRuntime {
     /// 创建尚未初始化的网络运行时。
     const fn new() -> Self {
         Self { state: RwLock::new(None) }
     }
 
-    /// 获取当前网络客户端的廉价克隆。
+    /// 获取当前网络客户端的廉价克隆，标上它的客户端世代。
     ///
     /// 首次获取时使用默认自适应策略和直连系统快照初始化第一代客户端。
     fn client(&self) -> Result<NetClient, NetError> {
         if let Some(client) = self
             .read_state()?
             .as_ref()
-            .map(|state| state.client.clone())
+            .map(NetworkState::current_client)
         {
             return Ok(client);
         }
 
         let mut state = self.write_state()?;
         if let Some(existing) = state.as_ref() {
-            return Ok(existing.client.clone());
+            return Ok(existing.current_client());
         }
 
         let initialized = build_state(ProxySettings::default(), SystemProxySnapshot::direct())?;
-        let client = initialized.client.clone();
+        let client = initialized.current_client();
         *state = Some(initialized);
         Ok(client)
     }
@@ -447,6 +454,23 @@ mod tests {
         assert_eq!(state.client_revision, 1);
         assert_eq!(state.controller.settings(), &ProxySettings::default());
         assert_eq!(state.controller.effective_proxy(), &EffectiveProxy::Direct);
+    }
+
+    #[test]
+    fn handed_out_clients_carry_the_client_revision() {
+        let runtime = NetworkRuntime::new();
+        let first = runtime.client().expect("default client should initialize");
+        assert_eq!(first.revision(), 1);
+
+        runtime
+            .apply_proxy_settings(
+                settings(ProxyMode::Manual { proxy_url: FIRST_PROXY.into() }),
+                SystemProxySnapshot::direct(),
+            )
+            .expect("manual proxy should apply");
+        let second = runtime.client().expect("client after proxy change");
+        assert_eq!(second.revision(), runtime_state(&runtime).client_revision);
+        assert!(second.revision() > first.revision(), "换了代理，世代要变");
     }
 
     #[test]

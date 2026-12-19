@@ -108,6 +108,11 @@ Copy-Item -LiteralPath $releaseExecutables[0].FullName -Destination $portableDir
 Get-ChildItem -Path $releaseDir -File -Filter '*.dll' -ErrorAction SilentlyContinue |
     ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $portableDir }
 Copy-Item -LiteralPath (Join-Path $repoDir 'LICENSE'), (Join-Path $repoDir 'NOTICE') -Destination $portableDir
+# Icon registered for system notifications (src-tauri/src/desktop/notification/app_id.rs);
+# same relative path as the installer resource.
+$portableIconDir = Join-Path $portableDir 'icons'
+New-Item -ItemType Directory -Path $portableIconDir | Out-Null
+Copy-Item -LiteralPath (Join-Path $repoDir 'src-tauri/icons/128x128.png') -Destination $portableIconDir
 
 $portablePath = Join-Path $assetDir "Sea.Lantern_${Version}_windows_${AssetArch}_portable.zip"
 Compress-Archive -Path (Join-Path $portableDir '*') -DestinationPath $portablePath

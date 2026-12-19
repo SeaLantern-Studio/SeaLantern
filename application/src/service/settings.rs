@@ -12,11 +12,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use sealantern_contract::SettingsServiceError;
 use sealantern_contract::settings::{
-    AppSettings, DEFAULT_ACRYLIC_BLUR_LEVEL, PartialAppSettings, SettingsEntry, SettingsEntryType,
-    SettingsGroupInfo, SettingsOption, SettingsOverview, UpdateResult,
+    AppSettings, DEFAULT_ACRYLIC_BLUR_LEVEL, InstanceRegistrySection, PartialAppSettings,
+    SettingsEntry, SettingsEntryType, SettingsGroupInfo, SettingsOption, SettingsOverview,
+    UpdateResult,
 };
 use sealantern_feature::config::SettingsManager;
-use sealantern_infra::platform::collect_system_fonts;
+use sealantern_infra::platform::{AppLayout, collect_system_fonts};
 
 use crate::error::SettingsError;
 use crate::port::SettingsService;
@@ -57,6 +58,19 @@ impl CoreSettingsService {
         }
     }
 
+    /// 从指定设置文件路径加载管理器并构造服务。
+    ///
+    /// 供测试与需要受控设置根的下游宿主使用（避免直接依赖 feature 的
+    /// `SettingsManager`）；`path` 为 `settings.json` 的完整路径。
+    pub async fn with_settings_file(
+        path: impl Into<std::path::PathBuf>,
+    ) -> Result<Self, SettingsError> {
+        let manager = SettingsManager::load(path.into())
+            .await
+            .map_err(SettingsError::from)?;
+        Ok(Self::with_manager(manager))
+    }
+
     #[cfg(test)]
     fn with_manager_and_runtime(
         manager: SettingsManager,
@@ -92,6 +106,33 @@ impl CoreSettingsService {
         Ok(manager)
     }
 
+    /// 当前生效的应用目录布局。
+    ///
+    /// 首次调用完成设置加载（含旧文件名迁移）；主资源目录取自
+    /// `registry.main_resource_dir`，未设置时与主配置目录同址。
+    /// 每次访问都从最新设置现构造，目录覆盖值的运行时改动立即生效。
+    pub async fn layout(&self) -> Result<AppLayout, SettingsError> {
+        Ok(self.manager().await?.lock().await.layout())
+    }
+
+    /// 实例注册表分区快照（主资源目录 / 附加目录 / 信任与忽略名单）。
+    ///
+    /// 供实例发现层读取「本机登记了哪些目录与信任状态」；发现是纯读操作，
+    /// 快照即可满足——写路径由信任原语经 `lock_manager` 单独走。
+    pub async fn registry(&self) -> Result<InstanceRegistrySection, SettingsError> {
+        Ok(self.manager().await?.lock().await.get().registry.clone())
+    }
+
+    /// 借用设置管理器写锁。
+    ///
+    /// 供实例服务的信任原语（`trust_instance`/`ignore_dir` 等）在持锁期间
+    /// 调用 `update_registry`；调用方不得在持锁期间执行长耗时 IO。
+    pub(crate) async fn lock_manager(
+        &self,
+    ) -> Result<tokio::sync::MutexGuard<'_, SettingsManager>, SettingsError> {
+        Ok(self.manager().await?.lock().await)
+    }
+
     /// 加载持久化设置并同步代理运行时，供网络消费者建立启动屏障。
     pub async fn initialize(&self) -> Result<(), SettingsServiceError> {
         self.lock_synchronized_manager()
@@ -106,6 +147,8 @@ impl CoreSettingsService {
         let manager = self.manager().await?;
         let manager = manager.lock().await;
         self.repair_network_if_needed(manager.get())?;
+        // 设置文件可能被其他进程改过：每次操作都把当前的连接数上限交给下载引擎。
+        apply_download_limits(manager.get());
         Ok(manager)
     }
 
@@ -182,6 +225,7 @@ impl CoreSettingsService {
             build_general_group(),
             build_server_defaults_group(),
             build_console_group(),
+            build_automation_group(),
             build_appearance_group(),
             build_window_group(),
             build_developer_group(),
@@ -250,6 +294,7 @@ impl SettingsService for CoreSettingsService {
             .await
             .map_err(SettingsError::from)
             .map_err(Self::contract_error)?;
+        apply_download_limits(&result.settings);
         self.commit_proxy_change(prepared, &previous_proxy, &result.settings.proxy)
             .map_err(Self::contract_error)?;
         Ok(result)
@@ -277,6 +322,7 @@ impl SettingsService for CoreSettingsService {
             .await
             .map_err(SettingsError::from)
             .map_err(Self::contract_error)?;
+        apply_download_limits(&result.settings);
         self.commit_proxy_change(prepared, &previous_proxy, &result.settings.proxy)
             .map_err(Self::contract_error)?;
         Ok(result)
@@ -297,6 +343,7 @@ impl SettingsService for CoreSettingsService {
             .await
             .map_err(SettingsError::from)
             .map_err(Self::contract_error)?;
+        apply_download_limits(&settings);
         if settings.proxy != previous_proxy {
             let prepared = match prepared {
                 Some(prepared) => prepared,
@@ -349,10 +396,16 @@ impl SettingsService for CoreSettingsService {
             .await
             .map_err(SettingsError::from)
             .map_err(Self::contract_error)?;
+        apply_download_limits(&result.settings);
         self.commit_proxy_change(prepared, &previous_proxy, &result.settings.proxy)
             .map_err(Self::contract_error)?;
         Ok(result)
     }
+}
+
+/// 把设置里的下载连接数上限交给下载引擎；对新开的连接立刻生效。
+fn apply_download_limits(settings: &AppSettings) {
+    sealantern_infra::download::apply_connection_limits(settings.download_connections);
 }
 
 /// 构建常规设置分组。
@@ -493,6 +546,25 @@ fn build_server_defaults_group() -> SettingsGroupInfo {
                 options: vec![],
             },
         ],
+    }
+}
+
+/// 构建自动任务设置分组。
+fn build_automation_group() -> SettingsGroupInfo {
+    SettingsGroupInfo {
+        id: "Automation".to_string(),
+        display_name: "settings.group_automation".to_string(),
+        description: "settings.group_automation_desc".to_string(),
+        entries: vec![SettingsEntry {
+            id: "automation_skip_keep".to_string(),
+            display_name: "settings.automation_skip_keep".to_string(),
+            description: "settings.automation_skip_keep_desc".to_string(),
+            entry_type: SettingsEntryType::Integer,
+            required: false,
+            has_value: true,
+            default_value: Some("500".to_string()),
+            options: vec![],
+        }],
     }
 }
 

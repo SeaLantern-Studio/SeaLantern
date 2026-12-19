@@ -1,16 +1,16 @@
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted } from "vue";
+import { ref, computed } from "vue";
 import { useUpdateStore } from "@stores/updateStore";
+import { useDownloadStore } from "@stores/downloadStore";
 import { i18n } from "@language";
-import { downloadUpdate, installUpdate, onDownloadProgress } from "@api/update";
+import { downloadUpdate, installUpdate, UPDATE_ORIGIN } from "@api/update";
 import { serverApi } from "@api/server";
-import type { UnlistenFn } from "@tauri-apps/api/event";
 
 const updateStore = useUpdateStore();
+const downloadStore = useDownloadStore();
 
 const showInstallRiskConfirm = ref(false);
 const runningServerNames = ref<string[]>([]);
-let unlistenProgress: UnlistenFn | null = null;
 const isInstallLaunching = computed(() => updateStore.status === "installing");
 
 const buttonState = computed(() => {
@@ -42,23 +42,10 @@ const buttonState = computed(() => {
   };
 });
 
+// 进度来自下载列表里最新的更新任务；已结束的（如上一次取消的）不算，换源的间隙显示 0
 const progressPercent = computed(() => {
-  return Math.round(updateStore.downloadProgress);
-});
-
-onMounted(async () => {
-  unlistenProgress = await onDownloadProgress((progress) => {
-    // 事件只带 downloaded/total,按比例换算成 0-100 的进度百分比
-    updateStore.setDownloading(
-      progress.total > 0 ? Math.round((progress.downloaded / progress.total) * 100) : 0,
-    );
-  });
-});
-
-onUnmounted(() => {
-  if (unlistenProgress) {
-    unlistenProgress();
-  }
+  const task = downloadStore.latestOf(UPDATE_ORIGIN);
+  return task && !task.is_finished ? Math.round(task.progress) : 0;
 });
 
 async function handleUpdateClick() {
@@ -79,16 +66,25 @@ async function handleUpdateClick() {
     return;
   }
 
+  // 换源时会短暂没有进行中的任务，下载期间让下载列表一直轮询
+  const releasePolling = downloadStore.holdPolling();
   try {
-    updateStore.setDownloading(0);
-    const filePath = await downloadUpdate(
+    updateStore.setDownloading();
+    const result = await downloadUpdate(
       updateStore.updateInfo.download_url,
       updateStore.updateInfo.sha256,
       updateStore.updateInfo.latest_version,
+      updateStore.updateInfo.mirror_url,
     );
-    updateStore.setDownloaded(filePath);
+    if (result.outcome === "downloaded") {
+      updateStore.setDownloaded(result.file_path);
+    } else {
+      updateStore.setDownloadCancelled();
+    }
   } catch (error) {
     updateStore.setDownloadError(String(error));
+  } finally {
+    releasePolling();
   }
 }
 
@@ -277,7 +273,7 @@ function closeInstallRiskConfirm() {
         </cmz-button>
         <cmz-button
           variant="solid"
-          color="#ef4444"
+          color="var(--sl-error)"
           size="md"
           :disabled="isInstallLaunching"
           @click="handleForceAutoUpdate"

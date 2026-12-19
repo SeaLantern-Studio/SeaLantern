@@ -65,6 +65,9 @@ function logCreateServerDnd(message: string, payload?: unknown) {
   console.debug(message, payload);
 }
 
+// 不提示、直接停止创建流程：离开了页面，或自己的下载失败、被取消、从列表里没了（失败看任务球）
+class StopQuietly extends Error {}
+
 export function useCreateServerPage() {
   const router = useRouter();
   const serverstore = useServerStore();
@@ -108,21 +111,18 @@ export function useCreateServerPage() {
   let runPathConflictTimer: ReturnType<typeof setTimeout> | null = null;
   let runPathConflictRequestId = 0;
 
-  // 下载等待轮询句柄与取消回调:离开页面时中止等待
-  let downloadWaitTimer: ReturnType<typeof setInterval> | null = null;
-  let downloadWaitReject: ((reason: Error) => void) | null = null;
+  // 这个页面发起的下载任务编号，离开页面时取消它
+  let ownDownloadId: string | null = null;
+  // 离开页面时中止等待下载
+  const leavePage = new AbortController();
 
-  // 中止下载等待:清理定时器并 reject Promise,避免组件卸载后定时器残留
-  function downloadWaitResolved() {
-    if (downloadWaitTimer) {
-      clearInterval(downloadWaitTimer);
-      downloadWaitTimer = null;
-    }
-    if (downloadWaitReject) {
-      const reject = downloadWaitReject;
-      downloadWaitReject = null;
-      reject(new Error(i18n.t("downloadServerView.status.cancelled")));
-    }
+  // 离开页面:取消这个页面发起、还没结束的下载，中止等待
+  function abandonDownload() {
+    leavePage.abort();
+    const id = ownDownloadId;
+    ownDownloadId = null;
+    const task = id ? downloadStore.tasks.find((t) => t.id === id) : undefined;
+    if (task && !task.is_finished) void downloadStore.cancelEntry(task.id);
   }
 
   const serverName = ref("My Server");
@@ -279,8 +279,8 @@ export function useCreateServerPage() {
       unlistenSourceDropEvent();
       unlistenSourceDropEvent = null;
     }
-    // 下载等待轮询:离开页面时中止,避免定时器残留直到下载结束
-    downloadWaitResolved();
+    // 离开页面:取消这次下载并中止等待，不再弹“已取消”的提示
+    abandonDownload();
   });
 
   function scheduleRunPathConflictCheck() {
@@ -691,42 +691,34 @@ export function useCreateServerPage() {
             serverDownloadType.value,
             serverDownloadVersion.value,
           );
-          const defaultPath = await systemApi.getDefaultRunPath();
-          const tempDir = `${defaultPath.replace(/[\\/]+$/, "").replace(/\\/g, "/")}/temp`;
-          const fileName = info.fileName || "server.jar";
+          const tempDir = (await systemApi.getTempDownloadDir())
+            .replace(/[\\/]+$/, "")
+            .replace(/\\/g, "/");
+          // 固定下到临时目录的 server.jar；已有的一致时直接用，被别的任务占着时替换掉
+          const fileName = "server.jar";
           tempDownloadPath = `${tempDir}/${fileName}`;
 
           // 走全局下载 store，顶栏任务球才能显示下载进度
-          await downloadStore.startTask(
-            {
-              url: info.url,
-              save_path: tempDownloadPath,
-              thread_count: 32,
-            },
-            { filename: fileName, savePath: tempDownloadPath, origin: "server" },
-          );
-
-          // 等待下载完成
-          await new Promise<void>((resolve, reject) => {
-            downloadWaitReject = reject;
-            const checkInterval = setInterval(() => {
-              if (downloadStore.isFinished) {
-                clearInterval(checkInterval);
-                downloadWaitTimer = null;
-                downloadWaitReject = null;
-                if (downloadStore.isError) {
-                  reject(
-                    new Error(
-                      downloadStore.taskError || i18n.t("downloadServerView.status.failed"),
-                    ),
-                  );
-                } else {
-                  resolve();
-                }
-              }
-            }, 300);
-            downloadWaitTimer = checkInterval;
+          const task = await downloadStore.startTask({
+            url: info.url,
+            save_path: tempDownloadPath,
+            on_conflict: "replace",
+            origin: "create_server_view",
+            sha256: info.sha256,
           });
+          ownDownloadId = task.id;
+          // 创建期间已经离开页面：取消刚建好的下载
+          if (leavePage.signal.aborted) {
+            abandonDownload();
+            throw new StopQuietly();
+          }
+
+          // 按任务编号等自己的下载结束；离开页面时中止等待
+          const result = await downloadStore.waitForTask(task.id, leavePage.signal).catch(() => {
+            throw new StopQuietly();
+          });
+          ownDownloadId = null;
+          if (result.kind !== "completed") throw new StopQuietly();
 
           // 下载完成，扫描启动项
           sourcePath.value = tempDownloadPath;
@@ -749,7 +741,7 @@ export function useCreateServerPage() {
             scannedCoreType = serverDownloadType.value;
           }
         } catch (downloadError) {
-          toast.error(String(downloadError));
+          if (!(downloadError instanceof StopQuietly)) toast.error(String(downloadError));
           stopCreating();
           return;
         }

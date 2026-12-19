@@ -5,56 +5,7 @@
 
 use std::fmt::Display;
 
-use crate::config::sealantern::types::SettingsGroup;
-
-/// 服务器定时任务模块的 tracing 目标。
-pub const SERVER_CRON_TASK_TARGET: &str = "sealantern.feature.server.cron_task";
-
-/// Event: 定时任务开始执行。
-pub const EVENT_SERVER_CRON_TASK_STARTED: &str = "server_cron_task_started";
-/// Event: 定时任务执行成功。
-pub const EVENT_SERVER_CRON_TASK_COMPLETED: &str = "server_cron_task_completed";
-/// Event: 定时任务执行失败。
-pub const EVENT_SERVER_CRON_TASK_FAILED: &str = "server_cron_task_failed";
-
-pub(crate) fn server_cron_task_started(task_id: &str, server_id: &str, action: &str) {
-    tracing::info!(
-        target: SERVER_CRON_TASK_TARGET,
-        event_name = EVENT_SERVER_CRON_TASK_STARTED,
-        task_id,
-        server_id,
-        action,
-        "server cron task started"
-    );
-}
-
-pub(crate) fn server_cron_task_completed(task_id: &str, server_id: &str, action: &str) {
-    tracing::info!(
-        target: SERVER_CRON_TASK_TARGET,
-        event_name = EVENT_SERVER_CRON_TASK_COMPLETED,
-        task_id,
-        server_id,
-        action,
-        "server cron task completed"
-    );
-}
-
-pub(crate) fn server_cron_task_failed(
-    task_id: &str,
-    server_id: &str,
-    action: &str,
-    error: &dyn Display,
-) {
-    tracing::error!(
-        target: SERVER_CRON_TASK_TARGET,
-        event_name = EVENT_SERVER_CRON_TASK_FAILED,
-        task_id,
-        server_id,
-        action,
-        error = %error,
-        "server cron task failed"
-    );
-}
+use crate::models::SettingsGroup;
 
 /// 应用插件执行内核的 tracing 目标。
 pub const APP_PLUGIN_TARGET: &str = "sealantern.feature.app_plugin";
@@ -477,6 +428,10 @@ pub const EVENT_UPDATE_HASH_VERIFIED: &str = "update_hash_verified";
 pub const EVENT_UPDATE_HASH_MISMATCH: &str = "update_hash_mismatch";
 /// Event: 更新 API 请求失败。
 pub const EVENT_UPDATE_API_REQUEST_FAILED: &str = "update_api_request_failed";
+/// Event: 更新下载切换到镜像源。
+pub const EVENT_UPDATE_DOWNLOAD_MIRROR_USED: &str = "update_download_mirror_used";
+/// Event: 更新检查降级到 CNB 镜像页。
+pub const EVENT_UPDATE_CHECK_CNB_FALLBACK: &str = "update_check_cnb_fallback";
 
 /// 记录更新检查开始。
 pub fn update_check_started(source: &str, current_version: &str) {
@@ -498,6 +453,19 @@ pub fn update_check_completed(source: &str, has_update: bool, latest_version: Op
         has_update,
         latest_version,
         "update check completed"
+    );
+}
+
+/// 记录更新检查降级到 CNB 镜像页。
+///
+/// 该路径依赖镜像页的 Next.js 数据结构，属于脆弱兜底；若长期不触发，
+/// 可据此判断是否还能继续简化这条链路。
+pub fn update_check_cnb_fallback_triggered(github_error: &dyn Display) {
+    tracing::warn!(
+        target: UPDATE_TARGET,
+        event_name = EVENT_UPDATE_CHECK_CNB_FALLBACK,
+        error = %github_error,
+        "update check fell back to cnb"
     );
 }
 
@@ -532,6 +500,20 @@ pub fn update_download_failed(url: &str, error: &dyn Display) {
     );
 }
 
+/// 记录更新下载切换到镜像源。
+///
+/// 该事件只在主地址失败后触发，可用来评估镜像回退的实际使用频率。
+pub fn update_download_mirror_used(primary_url: &str, mirror_url: &str, reason: &dyn Display) {
+    tracing::warn!(
+        target: UPDATE_TARGET,
+        event_name = EVENT_UPDATE_DOWNLOAD_MIRROR_USED,
+        primary_url,
+        mirror_url,
+        reason = %reason,
+        "update download switched to mirror"
+    );
+}
+
 /// 记录更新校验和验证通过。
 pub fn update_hash_verified(file_path: &str) {
     tracing::info!(
@@ -542,14 +524,14 @@ pub fn update_hash_verified(file_path: &str) {
     );
 }
 
-/// 记录更新校验和不匹配——文件可能损坏或被篡改。
-pub fn update_hash_mismatch(file_path: &str, expected: &str, got: &str) {
+/// 记录更新校验和不匹配——文件可能损坏或被篡改。`reason` 是下载引擎的诊断文本。
+pub fn update_hash_mismatch(file_path: &str, expected: &str, reason: &str) {
     tracing::error!(
         target: UPDATE_TARGET,
         event_name = EVENT_UPDATE_HASH_MISMATCH,
         file_path,
         expected,
-        got,
+        reason,
         "update hash mismatch"
     );
 }

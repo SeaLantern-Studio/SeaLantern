@@ -3,6 +3,7 @@
 // 左侧竖向 tabbar 使用 cmzya 0.6.2 的 scrollSpy 联动:点击滚动到区块,滚动更新指示
 import { ref, computed, onMounted, onUnmounted, onActivated, onDeactivated } from "vue";
 import AppearanceCard from "@components/views/paint/AppearanceCard.vue";
+import AutomationSettingsCard from "@components/views/settings/AutomationSettingsCard.vue";
 import ConsoleSettingsCard from "@components/views/settings/ConsoleSettingsCard.vue";
 import GeneralSettingsCard from "@components/views/settings/GeneralSettingsCard.vue";
 import ServerDefaultsCard from "@components/views/settings/ServerDefaultsCard.vue";
@@ -11,7 +12,13 @@ import DeveloperModeCard from "@components/views/settings/DeveloperModeCard.vue"
 import SettingsActions from "@components/views/settings/SettingsActions.vue";
 import ImportSettingsModal from "@components/views/settings/ImportSettingsModal.vue";
 import ResetConfirmModal from "@components/views/settings/ResetConfirmModal.vue";
-import { settingsApi, getSystemFonts, type AppSettings, type SettingsGroup } from "@api/settings";
+import {
+  settingsApi,
+  getSystemFonts,
+  type AppSettings,
+  type NumberLimit,
+  type SettingsGroup,
+} from "@api/settings";
 import { systemApi } from "@api/system";
 import { i18n } from "@language";
 import { handleError } from "@utils/errorHandler";
@@ -24,7 +31,6 @@ import {
 import { usePluginStore } from "@stores/pluginStore";
 import { useToast } from "cmzya-modern-ui";
 import { useLoading } from "@composables/useAsync";
-import { supportsNativeWindowMaterial } from "@utils/platform";
 import {
   dispatchSettingsUpdate,
   SETTINGS_UPDATE_EVENT,
@@ -33,7 +39,6 @@ import {
 
 const toast = useToast();
 const { loading, start: startLoading, stop: stopLoading } = useLoading();
-const nativeMaterialSupported = supportsNativeWindowMaterial();
 
 const settings = ref<AppSettings | null>(null);
 
@@ -43,6 +48,7 @@ const consoleFontSize = ref("13");
 const consoleFontFamily = ref("");
 const consoleLetterSpacing = ref("0");
 const maxLogLines = ref("5000");
+const skipKeep = ref("500");
 const bgOpacity = ref("0.3");
 const bgBlur = ref("0");
 const bgBrightness = ref("1.0");
@@ -53,6 +59,27 @@ const maxMem = ref("2048");
 const minMem = ref("512");
 const port = ref("25565");
 const defaultRunPath = ref("");
+
+// 直接输入数字的几项：范围由后端给（保存时后端按同一份检查），这里输入时就提示
+const numberLimits = ref<Record<string, NumberLimit>>({});
+
+/** 输入框里的数字超出范围或不是整数时返回提示；拿不到范围（网页端）时不检查。 */
+function rangeError(field: string, text: string): string | undefined {
+  const limit = numberLimits.value[field];
+  if (!limit) return undefined;
+  const value = text.trim();
+  if (/^\d+$/.test(value) && Number(value) >= limit.min && Number(value) <= limit.max) {
+    return undefined;
+  }
+  return i18n.t("settings.number_range", { min: limit.min, max: limit.max });
+}
+
+const numberErrors = computed(() => ({
+  maxMemory: rangeError("default_max_memory", maxMem.value),
+  minMemory: rangeError("default_min_memory", minMem.value),
+  port: rangeError("default_port", port.value),
+  skipKeep: rangeError("automation_skip_keep", skipKeep.value),
+}));
 
 const fontFamilyOptions = ref<{ label: string; value: string }[]>([
   { label: i18n.t("settings.font_family_default"), value: "" },
@@ -89,12 +116,14 @@ const sectionTabs = computed(() => [
   { key: "appearance", label: i18n.t("settings.appearance") },
   { key: "console", label: i18n.t("settings.console") },
   { key: "server", label: i18n.t("settings.server_defaults") },
+  { key: "automation", label: i18n.t("settings.automation") },
   { key: "network", label: i18n.t("settings.network") },
   { key: "developer", label: i18n.t("settings.developer_mode") },
   { key: "actions", label: i18n.t("settings.actions") },
 ]);
 
 onMounted(async () => {
+  void settingsApi.numberLimits().then((limits) => (numberLimits.value = limits));
   await loadSettings();
   await loadSystemFonts();
 });
@@ -118,8 +147,15 @@ onUnmounted(() => {
 });
 
 function handleSettingsUpdateEvent(e: CustomEvent<SettingsUpdateEvent>) {
+  // 有提示的数字项没有保存：同步时保留输入框里的内容，提示不消失
+  const errors = numberErrors.value;
+  const typed = [maxMem.value, minMem.value, port.value, skipKeep.value];
   settings.value = e.detail.settings;
   syncLocalValues(e.detail.settings);
+  if (errors.maxMemory) maxMem.value = typed[0];
+  if (errors.minMemory) minMem.value = typed[1];
+  if (errors.port) port.value = typed[2];
+  if (errors.skipKeep) skipKeep.value = typed[3];
 }
 
 function syncLocalValues(s: AppSettings) {
@@ -128,6 +164,7 @@ function syncLocalValues(s: AppSettings) {
   consoleFontFamily.value = s.console_font_family || "";
   consoleLetterSpacing.value = String(s.console_letter_spacing ?? 0);
   maxLogLines.value = String(s.max_log_lines);
+  skipKeep.value = String(s.automation_skip_keep ?? 500);
   bgOpacity.value = String(s.background_opacity);
   bgBlur.value = String(s.background_blur);
   bgBrightness.value = String(s.background_brightness);
@@ -314,13 +351,16 @@ async function saveSettings() {
   settings.value.console_font_family = consoleFontFamily.value;
   settings.value.console_letter_spacing = parseInt(consoleLetterSpacing.value) || 0;
   settings.value.max_log_lines = parseInt(maxLogLines.value) || 5000;
+  // 有提示的数字项不写回，保留上次保存的值，其他设置照常保存
+  const errors = numberErrors.value;
+  if (!errors.skipKeep) settings.value.automation_skip_keep = parseInt(skipKeep.value) || 500;
   settings.value.background_opacity = parseFloat(bgOpacity.value) || 0.3;
   settings.value.background_blur = parseInt(bgBlur.value) || 0;
   settings.value.background_brightness = parseFloat(bgBrightness.value) || 1.0;
   settings.value.font_size = parseInt(fontSize.value) || 14;
-  settings.value.default_max_memory = parseInt(maxMem.value) || 2048;
-  settings.value.default_min_memory = parseInt(minMem.value) || 512;
-  settings.value.default_port = parseInt(port.value) || 25565;
+  if (!errors.maxMemory) settings.value.default_max_memory = parseInt(maxMem.value) || 2048;
+  if (!errors.minMemory) settings.value.default_min_memory = parseInt(minMem.value) || 512;
+  if (!errors.port) settings.value.default_port = parseInt(port.value) || 25565;
   settings.value.last_run_path = defaultRunPath.value;
   settings.value.color = settings.value.color || "default";
   settings.value.developer_mode = settings.value.developer_mode || false;
@@ -433,11 +473,11 @@ async function handleImport(json: string) {
       <div class="settings-main">
         <section data-settings-section="general" class="settings-section">
           <GeneralSettingsCard
-            v-model:closeServersOnExit="settings.close_servers_on_exit"
-            v-model:closeServersOnUpdate="settings.close_servers_on_update"
-            v-model:autoAcceptEula="settings.auto_accept_eula"
-            v-model:autoLightweightMinutes="settings.auto_lightweight_minutes"
-            v-model:closeAction="closeActionModel"
+            v-model:close-servers-on-exit="settings.close_servers_on_exit"
+            v-model:close-servers-on-update="settings.close_servers_on_update"
+            v-model:auto-accept-eula="settings.auto_accept_eula"
+            v-model:auto-lightweight-minutes="settings.auto_lightweight_minutes"
+            v-model:close-action="closeActionModel"
             @change="markChanged"
           />
         </section>
@@ -451,7 +491,6 @@ async function handleImport(json: string) {
             :font-family-options="fontFamilyOptions"
             :fonts-loading="fontsLoading"
             :acrylic-enabled="settings.acrylic_enabled"
-            :native-material-supported="nativeMaterialSupported"
             :is-theme-proxied="isThemeProxied"
             :theme-proxy-plugin-name="themeProxyPluginName"
             :background-image="settings.background_image"
@@ -486,24 +525,25 @@ async function handleImport(json: string) {
 
         <section data-settings-section="console" class="settings-section">
           <ConsoleSettingsCard
-            v-model:consoleFontSize="consoleFontSize"
-            v-model:consoleFontFamily="consoleFontFamily"
-            v-model:consoleLetterSpacing="consoleLetterSpacing"
-            v-model:maxLogLines="maxLogLines"
-            :fontFamilyOptions="fontFamilyOptions"
-            :fontsLoading="fontsLoading"
+            v-model:console-font-size="consoleFontSize"
+            v-model:console-font-family="consoleFontFamily"
+            v-model:console-letter-spacing="consoleLetterSpacing"
+            v-model:max-log-lines="maxLogLines"
+            :font-family-options="fontFamilyOptions"
+            :fonts-loading="fontsLoading"
             @change="markChanged"
           />
         </section>
 
         <section data-settings-section="server" class="settings-section">
           <ServerDefaultsCard
-            v-model:maxMemory="maxMem"
-            v-model:minMemory="minMem"
+            v-model:max-memory="maxMem"
+            v-model:min-memory="minMem"
             v-model:port="port"
-            v-model:defaultJavaPath="settings.default_java_path"
-            v-model:defaultJvmArgs="settings.default_jvm_args"
-            v-model:defaultRunPath="defaultRunPath"
+            :errors="numberErrors"
+            v-model:default-java-path="settings.default_java_path"
+            v-model:default-jvm-args="settings.default_jvm_args"
+            v-model:default-run-path="defaultRunPath"
             @change="markChanged"
             @javaInstalled="handleJavaInstalled"
             @browseJavaPath="handleBrowseJavaPath"
@@ -511,13 +551,24 @@ async function handleImport(json: string) {
           />
         </section>
 
+        <section data-settings-section="automation" class="settings-section">
+          <AutomationSettingsCard
+            v-model:skip-keep="skipKeep"
+            :skip-keep-error="numberErrors.skipKeep"
+            @change="markChanged"
+          />
+        </section>
+
         <section data-settings-section="network" class="settings-section">
-          <NetworkSettingsCard :proxy="settings.proxy" />
+          <NetworkSettingsCard
+            :proxy="settings.proxy"
+            :connections="settings.download_connections"
+          />
         </section>
 
         <section data-settings-section="developer" class="settings-section">
           <DeveloperModeCard
-            v-model:developerMode="settings.developer_mode"
+            v-model:developer-mode="settings.developer_mode"
             @change="markChanged"
           />
         </section>

@@ -8,12 +8,13 @@ interface Props {
   message?: string;
   confirmText?: string;
   cancelText?: string;
-  confirmVariant?: "primary" | "danger" | "secondary";
   requireInput?: boolean;
   inputPlaceholder?: string;
   expectedInput?: string;
   loading?: boolean;
   dangerous?: boolean;
+  /** 确认后操作失败的原因，显示在说明下面，弹窗不关。 */
+  error?: string;
 }
 
 const props = withDefaults(defineProps<Props>(), {
@@ -21,12 +22,12 @@ const props = withDefaults(defineProps<Props>(), {
   message: "",
   confirmText: () => i18n.t("common.confirm"),
   cancelText: () => i18n.t("common.cancel"),
-  confirmVariant: "primary",
   requireInput: false,
   inputPlaceholder: "",
   expectedInput: "",
   loading: false,
   dangerous: false,
+  error: "",
 });
 
 const emit = defineEmits<{
@@ -48,14 +49,8 @@ const isConfirmDisabled = computed(() => {
   return false;
 });
 
-// 映射 SL 的 confirmVariant 到 CmzYa 属性
-const confirmBtnVariant = computed(() => {
-  if (props.confirmVariant === "secondary") return "outline";
-  return "solid";
-});
-
 const confirmBtnColor = computed(() => {
-  if (props.confirmVariant === "danger") return "#ef4444";
+  if (props.dangerous) return "var(--sl-error)";
   return undefined;
 });
 
@@ -101,6 +96,7 @@ function handleKeydown(event: KeyboardEvent): void {
       @keydown="handleKeydown"
     >
       <p v-if="message" class="confirm-message" v-html="message"></p>
+      <p v-if="error" class="confirm-error">{{ error }}</p>
 
       <div v-if="requireInput" class="confirm-input-group">
         <cmz-input
@@ -119,7 +115,7 @@ function handleKeydown(event: KeyboardEvent): void {
         {{ cancelText }}
       </cmz-button>
       <cmz-button
-        :variant="confirmBtnVariant"
+        variant="solid"
         :color="confirmBtnColor"
         :loading="loading"
         :disabled="isConfirmDisabled"

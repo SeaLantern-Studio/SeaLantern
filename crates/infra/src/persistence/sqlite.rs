@@ -135,34 +135,6 @@ impl SqliteDatabase {
         result
     }
 
-    /// 使用默认选项打开或创建数据库，并执行初始化 SQL。
-    ///
-    /// 数据库文件不存在时会在目标路径创建（含父目录）；`schema_sql` 在
-    /// 每次打开时执行，调用方应保证其幂等（如使用 `CREATE TABLE IF NOT EXISTS`）。
-    pub async fn open_with_schema(
-        path: impl Into<PathBuf>,
-        schema_sql: impl Into<String>,
-    ) -> Result<Self, PersistenceError> {
-        Self::open_with_options_and_schema(path, SqliteOptions::default(), schema_sql).await
-    }
-
-    /// 使用显式选项打开或创建数据库，并执行初始化 SQL。
-    ///
-    /// 在 [`Self::open_with_options`] 的基础上执行建表等初始化语句：
-    /// 数据库文件不存在时会在目标路径创建（含父目录），随后按选项配置
-    /// pragma 并执行 `schema_sql`。`schema_sql` 在每次打开时执行，
-    /// 调用方应保证其幂等（如使用 `CREATE TABLE IF NOT EXISTS`）。
-    pub async fn open_with_options_and_schema(
-        path: impl Into<PathBuf>,
-        options: SqliteOptions,
-        schema_sql: impl Into<String>,
-    ) -> Result<Self, PersistenceError> {
-        let database = Self::open_with_options(path, options).await?;
-        let schema_sql = schema_sql.into();
-        database.execute_batch(schema_sql).await?;
-        Ok(database)
-    }
-
     /// 返回数据库文件路径。
     pub fn path(&self) -> &Path {
         &self.path
@@ -666,55 +638,6 @@ mod tests {
         assert!(!database.column_exists("records", "missing").await.unwrap());
         assert!(!database.column_exists("missing", "id").await.unwrap());
         drop(database);
-        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
-    }
-
-    #[tokio::test]
-    async fn open_with_schema_creates_database_and_initializes_schema() {
-        let path = database_path("sqlite-open-with-schema");
-        let schema = "CREATE TABLE IF NOT EXISTS records (\
-             id INTEGER PRIMARY KEY AUTOINCREMENT,\
-             name TEXT NOT NULL\
-         )";
-        let database = SqliteDatabase::open_with_schema(&path, schema)
-            .await
-            .unwrap();
-        assert!(path.exists(), "数据库文件应在目标路径创建");
-
-        let inserted = database
-            .insert("INSERT INTO records (name) VALUES (?1)", [SqlValue::Text("first".to_owned())])
-            .await
-            .unwrap();
-        assert!(inserted > 0);
-        drop(database);
-        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
-    }
-
-    #[tokio::test]
-    async fn open_with_schema_is_idempotent_across_reopens() {
-        let path = database_path("sqlite-open-with-schema-idempotent");
-        let schema = "CREATE TABLE IF NOT EXISTS records (id INTEGER PRIMARY KEY)";
-        let first = SqliteDatabase::open_with_schema(&path, schema)
-            .await
-            .unwrap();
-        first
-            .execute("INSERT INTO records (id) VALUES (?1)", [SqlValue::Integer(1)])
-            .await
-            .unwrap();
-        drop(first);
-
-        // 幂等 schema 允许重复打开且不丢数据。
-        let second = SqliteDatabase::open_with_schema(&path, schema)
-            .await
-            .unwrap();
-        let count = second
-            .query_one("SELECT COUNT(*) FROM records", std::iter::empty(), |row| {
-                row.get::<_, i64>(0)
-            })
-            .await
-            .unwrap();
-        assert_eq!(count, Some(1));
-        drop(second);
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 

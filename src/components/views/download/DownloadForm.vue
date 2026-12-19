@@ -8,10 +8,9 @@ interface Props {
   filename: string;
   threadCount: string;
   threadCountInvalid: boolean;
-  isDownloading: boolean;
 }
 
-const props = defineProps<Props>();
+defineProps<Props>();
 
 const emit = defineEmits<{
   (e: "update:url", value: string): void;
@@ -23,7 +22,6 @@ const emit = defineEmits<{
 }>();
 
 function handlePickFolder() {
-  if (props.isDownloading) return;
   emit("pickFolder");
 }
 </script>
@@ -36,8 +34,7 @@ function handlePickFolder() {
         :model-value="url"
         type="text"
         :placeholder="i18n.t('download-file.url_placeholder')"
-        :disabled="isDownloading"
-        @update:modelValue="emit('update:url', $event)"
+        @update:model-value="emit('update:url', $event)"
       >
         <template #prefix>
           <Link :size="16" class="input-icon" />
@@ -49,7 +46,6 @@ function handlePickFolder() {
       <label>{{ i18n.t("download-file.save_path") }}</label>
       <div
         class="path-picker"
-        :class="{ disabled: isDownloading }"
         role="button"
         tabindex="0"
         @click="handlePickFolder"
@@ -62,12 +58,7 @@ function handlePickFolder() {
             {{ savePath.replace(/\\/g, "/") || i18n.t("download-file.select_folder") }}
           </div>
         </div>
-        <cmz-button
-          variant="outline"
-          size="sm"
-          :disabled="isDownloading"
-          @click.stop="handlePickFolder"
-        >
+        <cmz-button variant="outline" size="sm" @click.stop="handlePickFolder">
           {{ i18n.t("download-file.pick_folder") }}
         </cmz-button>
       </div>
@@ -79,8 +70,7 @@ function handlePickFolder() {
         :model-value="filename"
         type="text"
         :placeholder="i18n.t('download-file.filename_placeholder')"
-        :disabled="isDownloading"
-        @update:modelValue="emit('update:filename', $event)"
+        @update:model-value="emit('update:filename', $event)"
       >
         <template #prefix>
           <FileText :size="16" class="input-icon" />
@@ -95,10 +85,9 @@ function handlePickFolder() {
         :class="{ 'thread-count-input--invalid': threadCountInvalid }"
         :model-value="threadCount"
         type="text"
-        placeholder="32"
-        :disabled="isDownloading"
+        placeholder="8"
         :aria-invalid="threadCountInvalid"
-        @update:modelValue="emit('update:threadCount', $event)"
+        @update:model-value="emit('update:threadCount', $event)"
         @focusout="emit('checkThreadCount')"
       >
         <template #prefix>
@@ -162,11 +151,6 @@ function handlePickFolder() {
 .path-picker:hover {
   border-color: var(--sl-primary);
   background: var(--sl-primary-bg);
-}
-
-.path-picker.disabled {
-  opacity: 0.65;
-  cursor: not-allowed;
 }
 
 .path-icon {

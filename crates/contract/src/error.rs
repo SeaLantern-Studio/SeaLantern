@@ -31,39 +31,63 @@ impl std::fmt::Display for PlayerLookupError {
 
 impl std::error::Error for PlayerLookupError {}
 
-/// 服务器定时任务操作失败的契约错误类别。
+/// 自动任务操作失败的契约错误类别。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
-pub enum CronTaskServiceError {
+pub enum AutomationServiceError {
     /// 指定的任务不存在。
     TaskNotFound,
-    /// 任务配置或标识不合法。
+    /// 指定的服务器不存在或不受信任。
+    ServerNotFound,
+    /// 任务内容不合法。
     InvalidInput,
-    /// JSON 持久化读写失败。
+    /// 任务正在执行（包括还有排队）：不能删除；没设成排队等待时也不能再手动执行。
+    TaskRunning,
+    /// 正在执行时手动执行，但排队已经满了。
+    QueueFull,
+    /// 单次任务的时间已经过了，不能启用。
+    OncePassed,
+    /// 读写任务定义或执行记录失败。
     StorageFailed,
-    /// 任务对应的服务器动作执行失败。
-    ExecutionFailed,
-    /// 未分类的内部操作失败。
-    OperationFailed,
-    /// 该能力尚未实现。
-    Unsupported,
+    /// 任务文件在打开之后被软件外面改过（或改坏、删掉），不覆盖。
+    FileChanged,
+    /// 正在执行的最后一步不能中途停止，取消已经没有作用。
+    NotCancellable,
+    /// 任务文件有误（列表里是「文件有误」卡片），改好之前不能编辑。
+    FileInvalid,
+    /// 写出来的任务文件会超过大小上限（重新读时会当成文件有误）：没有写，原来的文件不变。
+    TaskTooLarge,
+    /// 这台服务器正在恢复备份：恢复期间不开始新的执行。
+    ServerRestoring,
+    /// 开始执行时写不进执行记录：写下记录是执行的一部分，所以没有执行。
+    RecordFailed,
+    /// 要移出的那次已经开始执行了，没能移出。
+    AlreadyStarted,
 }
 
-impl std::fmt::Display for CronTaskServiceError {
+impl std::fmt::Display for AutomationServiceError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let message = match self {
-            Self::TaskNotFound => "cron task not found",
-            Self::InvalidInput => "invalid cron task input",
-            Self::StorageFailed => "cron task storage failed",
-            Self::ExecutionFailed => "cron task execution failed",
-            Self::OperationFailed => "cron task operation failed",
-            Self::Unsupported => "operation not supported",
+            Self::TaskNotFound => "automation task not found",
+            Self::ServerNotFound => "server not found",
+            Self::InvalidInput => "invalid automation task",
+            Self::TaskRunning => "automation task is running",
+            Self::QueueFull => "automation task queue is full",
+            Self::OncePassed => "one-time schedule is in the past",
+            Self::StorageFailed => "automation storage failed",
+            Self::FileChanged => "automation task file was changed outside the app",
+            Self::NotCancellable => "the last step cannot be stopped midway",
+            Self::FileInvalid => "the automation task file has errors",
+            Self::TaskTooLarge => "the automation task file would exceed the size limit",
+            Self::ServerRestoring => "the server is restoring a backup",
+            Self::RecordFailed => "the run could not be recorded, so it did not run",
+            Self::AlreadyStarted => "the queued run has already started",
         };
         formatter.write_str(message)
     }
 }
 
-impl std::error::Error for CronTaskServiceError {}
+impl std::error::Error for AutomationServiceError {}
 
 /// 实例管理操作失败的契约错误类别。
 ///
@@ -190,6 +214,8 @@ pub enum SettingsServiceError {
     NotFound,
     /// 客户端提供的设置或导入内容不合法。
     InvalidInput,
+    /// 下载连接数设置不合法：须满足 单任务 ≤ 单服务器 ≤ 总连接数，且各项在取值范围内。
+    InvalidDownloadConnections,
     /// 底层配置加载、锁定或持久化失败。
     StorageFailed,
     /// 设置服务暂时不可用或尚未完成装配。
@@ -209,8 +235,14 @@ pub enum SettingsServiceError {
 pub enum DownloadServiceError {
     /// 指定的下载任务不存在。
     TaskNotFound,
+    /// 任务还没结束（下载中或等待中），不能清除，要先取消。
+    TaskNotFinished,
     /// 客户端提供的输入不合法（如空 URL）。
     InvalidInput,
+    /// 目标路径正被另一个进行中（或等待中）的下载任务占着。
+    PathInUse,
+    /// 磁盘上已有同名文件。
+    FileExists,
     /// 底层网络 / IO 操作失败。
     OperationFailed,
     /// 该能力尚未实现（占位）。
@@ -222,6 +254,7 @@ impl std::fmt::Display for SettingsServiceError {
         let message = match self {
             Self::NotFound => "settings not found",
             Self::InvalidInput => "invalid settings input",
+            Self::InvalidDownloadConnections => "invalid download connection limits",
             Self::StorageFailed => "settings storage failed",
             Self::Unavailable => "settings service unavailable",
             Self::OperationFailed => "settings operation failed",
@@ -235,7 +268,10 @@ impl std::fmt::Display for DownloadServiceError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let message = match self {
             Self::TaskNotFound => "download task not found",
+            Self::TaskNotFinished => "download task has not finished",
             Self::InvalidInput => "invalid input",
+            Self::PathInUse => "another download is using this path",
+            Self::FileExists => "a file with this name already exists",
             Self::OperationFailed => "download operation failed",
             Self::Unsupported => "operation not supported",
         };
@@ -374,6 +410,56 @@ impl std::fmt::Display for ServerConfigServiceError {
 
 impl std::error::Error for ServerConfigServiceError {}
 
+/// 服务器插件管理失败的契约错误类别。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ServerPluginServiceError {
+    /// 指定的目标实例不存在。
+    InstanceNotFound,
+    /// 客户端提供的输入不合法（如文件名含路径分量、非 jar 文件名）。
+    InvalidInput,
+    /// 指定的插件不在实例的 plugins 目录中。
+    PluginNotFound,
+    /// 底层文件操作失败。
+    OperationFailed,
+}
+
+impl std::fmt::Display for ServerPluginServiceError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let message = match self {
+            Self::InstanceNotFound => "server instance not found",
+            Self::InvalidInput => "invalid server plugin input",
+            Self::PluginNotFound => "server plugin not found",
+            Self::OperationFailed => "server plugin operation failed",
+        };
+        formatter.write_str(message)
+    }
+}
+
+impl std::error::Error for ServerPluginServiceError {}
+
+/// 实例启动配置管理失败的契约错误类别。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ServerStartupServiceError {
+    /// 客户端提供的输入不合法（如最小内存大于最大内存）。
+    InvalidInput,
+    /// 底层配置文件读写失败。
+    OperationFailed,
+}
+
+impl std::fmt::Display for ServerStartupServiceError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let message = match self {
+            Self::InvalidInput => "invalid server startup config",
+            Self::OperationFailed => "server startup config operation failed",
+        };
+        formatter.write_str(message)
+    }
+}
+
+impl std::error::Error for ServerStartupServiceError {}
+
 /// 应用更新检查失败的契约错误类别。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -509,9 +595,13 @@ impl std::fmt::Display for OnlineTunnelServiceError {
 
 impl std::error::Error for OnlineTunnelServiceError {}
 
-/// 玩家列表查询失败的契约错误类别。
+/// 玩家列表**查询**失败的契约错误类别。
 ///
-/// 用于在线玩家、白名单、封禁、OP 列表等通过控制台命令捕获的服务。
+/// 在线玩家通过控制台命令捕获（适用 [`Self::ServerNotRunning`] 与
+/// [`Self::CaptureFailed`]）；白名单、封禁、OP 列表通过读取服务器本地
+/// 配置文件（适用 [`Self::ServiceUnavailable`]）。
+///
+/// 写操作（增删白名单、封禁/解封、授予/撤销 OP、踢人）见 [`PlayerAdminError`]。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PlayerListError {
@@ -538,6 +628,131 @@ impl std::fmt::Display for PlayerListError {
 
 impl std::error::Error for PlayerListError {}
 
+/// 世界地图渲染失败的契约错误类别。
+///
+/// 与其它契约错误一致：不携带主机路径、世界内容等细节，底层失败原因由应用层
+/// 写入受控日志。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorldMapServiceError {
+    /// 指定的实例不存在。
+    InstanceNotFound,
+    /// 找不到世界目录或 `level-name` 指向的目录。
+    WorldNotFound,
+    /// 指定的 region 文件不存在。
+    RegionNotFound,
+    /// 渲染或写出图片失败。
+    RenderFailed,
+    /// 未分类的内部操作失败。
+    OperationFailed,
+}
+
+impl std::fmt::Display for WorldMapServiceError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let message = match self {
+            Self::InstanceNotFound => "instance not found",
+            Self::WorldNotFound => "world not found",
+            Self::RegionNotFound => "region not found",
+            Self::RenderFailed => "world map render failed",
+            Self::OperationFailed => "world map operation failed",
+        };
+        formatter.write_str(message)
+    }
+}
+
+impl std::error::Error for WorldMapServiceError {}
+
+/// 玩家实时位置查询失败的契约错误类别。
+///
+/// `RconDisabled` 与 `RconUnreachable` 分开报，是因为处置方式完全不同：
+/// 前者要去 `server.properties` 打开 `enable-rcon` 并重启，后者多半是服务器
+/// 没在运行或者端口被占，开配置没用。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlayerPositionServiceError {
+    /// 指定的实例不存在。
+    InstanceNotFound,
+    /// 服务器没有启用 RCON（`enable-rcon=false` 或缺少密码）。
+    RconDisabled,
+    /// RCON 端口连不上（服务器未运行或端口不可达）。
+    RconUnreachable,
+    /// RCON 认证失败（密码不对）。
+    RconUnauthorized,
+    /// 同一个 RCON 端口被另一个正在运行的实例占着。
+    ///
+    /// 与 [`Self::RconUnreachable`] 分开报：那个是「连不上」，这个是「连上了
+    /// 但那是别人的服务器」。处置方式也不同 —— 去改 `rcon.port`，而不是去启动服务器。
+    RconPortConflict,
+    /// 命令有返回但解析不出任何玩家位置。
+    MalformedResponse,
+    /// 未分类的内部操作失败。
+    OperationFailed,
+}
+
+impl std::fmt::Display for PlayerPositionServiceError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let message = match self {
+            Self::InstanceNotFound => "instance not found",
+            Self::RconDisabled => "rcon is not enabled for this server",
+            Self::RconUnreachable => "rcon port is unreachable",
+            Self::RconUnauthorized => "rcon authentication failed",
+            Self::RconPortConflict => "rcon port is used by another running instance",
+            Self::MalformedResponse => "rcon response could not be parsed",
+            Self::OperationFailed => "player position operation failed",
+        };
+        formatter.write_str(message)
+    }
+}
+
+impl std::error::Error for PlayerPositionServiceError {}
+
+/// 玩家管理**写操作**失败的契约错误类别。
+///
+/// 所有写操作（增删白名单、封禁/解封、授予/撤销 OP、踢人）都通过向运行中的
+/// 服务器发送控制台命令实现：服务器未运行返回 [`Self::ServerNotRunning`]，
+/// 命令发出但未收到回显返回 [`Self::CaptureFailed`]，玩家名不合法返回
+/// [`Self::InvalidInput`]。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlayerAdminError {
+    /// 客户端提供的输入不合法（如玩家名不符合 Minecraft 规则、空服务器 ID）。
+    InvalidInput,
+    /// 服务器未在运行（无法写入 stdin 发送命令）。
+    ServerNotRunning,
+    /// 服务装配层不可用。
+    ServiceUnavailable,
+    /// 命令已发出但未在超时内收到回显。
+    CaptureFailed,
+    /// 服务器拒绝了命令（玩家不存在、目标不在线等），或命令执行后最终状态
+    /// 未达到预期（由配置文件 / 在线列表验证得出）。
+    OperationFailed,
+}
+
+impl std::fmt::Display for PlayerAdminError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::InvalidInput => "invalid player admin input",
+            Self::ServerNotRunning => "server is not running",
+            Self::ServiceUnavailable => "player admin service unavailable",
+            Self::CaptureFailed => "command capture failed or timed out",
+            Self::OperationFailed => "player admin command was rejected by the server",
+        })
+    }
+}
+
+impl std::error::Error for PlayerAdminError {}
+
+impl From<PlayerListError> for PlayerAdminError {
+    fn from(err: PlayerListError) -> Self {
+        match err {
+            PlayerListError::InvalidInput => PlayerAdminError::InvalidInput,
+            PlayerListError::ServerNotRunning => PlayerAdminError::ServerNotRunning,
+            PlayerListError::ServiceUnavailable => PlayerAdminError::ServiceUnavailable,
+            PlayerListError::CaptureFailed => PlayerAdminError::CaptureFailed,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -545,7 +760,8 @@ mod tests {
     #[test]
     fn public_service_errors_serialize_as_snake_case() {
         let cases = [
-            (serde_json::to_string(&CronTaskServiceError::TaskNotFound), "\"task_not_found\""),
+            (serde_json::to_string(&AutomationServiceError::TaskRunning), "\"task_running\""),
+            (serde_json::to_string(&AutomationServiceError::QueueFull), "\"queue_full\""),
             (serde_json::to_string(&InstanceServiceError::InvalidInput), "\"invalid_input\""),
             (serde_json::to_string(&ServerServiceError::InvalidState), "\"invalid_state\""),
             (
@@ -558,6 +774,10 @@ mod tests {
                 "\"storage_failed\"",
             ),
             (serde_json::to_string(&DownloadServiceError::TaskNotFound), "\"task_not_found\""),
+            (
+                serde_json::to_string(&DownloadServiceError::TaskNotFinished),
+                "\"task_not_finished\"",
+            ),
             (
                 serde_json::to_string(&SystemServiceError::ProcessNotFound),
                 "\"process_not_found\"",

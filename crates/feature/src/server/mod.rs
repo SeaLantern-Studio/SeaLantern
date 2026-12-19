@@ -1,6 +1,8 @@
 //! 服务器扩展功能。
 
-pub mod cron_task;
+pub mod automation;
+pub mod database;
 pub mod log;
 
-pub use log::{LOG_DATABASE_FILE, LogLine, LogSource, LogWriter};
+pub use database::{InstanceDatabase, instance_database_exists, open_instance_database};
+pub use log::{LogLine, LogSource, LogWriter};

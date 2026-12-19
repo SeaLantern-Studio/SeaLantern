@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import JavaDownloader from "@components/JavaDownloader.vue";
+import JavaDownloader from "@components/views/settings/JavaDownloader.vue";
+import SettingsNumberInput from "@components/views/settings/SettingsNumberInput.vue";
 import { i18n } from "@language";
 
 defineProps<{
@@ -9,6 +10,8 @@ defineProps<{
   defaultJavaPath: string;
   defaultJvmArgs: string;
   defaultRunPath: string;
+  /** 各数字项的错误提示，键为 maxMemory、minMemory、port */
+  errors?: Partial<Record<"maxMemory" | "minMemory" | "port", string>>;
 }>();
 
 const emit = defineEmits<{
@@ -36,18 +39,16 @@ const emit = defineEmits<{
           <span class="settings-entry-title">{{ i18n.t("settings.default_memory") }} (MB)</span>
           <span class="settings-entry-desc">{{ i18n.t("settings.max_memory_desc") }}</span>
         </div>
-        <div class="sl-input-sm">
-          <cmz-input
-            :model-value="maxMemory"
-            type="number"
-            @update:model-value="
-              (v: string) => {
-                emit('update:maxMemory', v);
-                emit('change');
-              }
-            "
-          />
-        </div>
+        <SettingsNumberInput
+          :model-value="maxMemory"
+          :error="errors?.maxMemory"
+          @update:model-value="
+            (v: string) => {
+              emit('update:maxMemory', v);
+              emit('change');
+            }
+          "
+        />
       </div>
 
       <div class="settings-entry">
@@ -55,18 +56,16 @@ const emit = defineEmits<{
           <span class="settings-entry-title">{{ i18n.t("settings.min_memory") }}</span>
           <span class="settings-entry-desc">{{ i18n.t("settings.min_memory_desc") }}</span>
         </div>
-        <div class="sl-input-sm">
-          <cmz-input
-            :model-value="minMemory"
-            type="number"
-            @update:model-value="
-              (v: string) => {
-                emit('update:minMemory', v);
-                emit('change');
-              }
-            "
-          />
-        </div>
+        <SettingsNumberInput
+          :model-value="minMemory"
+          :error="errors?.minMemory"
+          @update:model-value="
+            (v: string) => {
+              emit('update:minMemory', v);
+              emit('change');
+            }
+          "
+        />
       </div>
 
       <div class="settings-entry">
@@ -74,18 +73,16 @@ const emit = defineEmits<{
           <span class="settings-entry-title">{{ i18n.t("settings.default_port") }}</span>
           <span class="settings-entry-desc">{{ i18n.t("settings.port_desc") }}</span>
         </div>
-        <div class="sl-input-sm">
-          <cmz-input
-            :model-value="port"
-            type="number"
-            @update:model-value="
-              (v: string) => {
-                emit('update:port', v);
-                emit('change');
-              }
-            "
-          />
-        </div>
+        <SettingsNumberInput
+          :model-value="port"
+          :error="errors?.port"
+          @update:model-value="
+            (v: string) => {
+              emit('update:port', v);
+              emit('change');
+            }
+          "
+        />
       </div>
 
       <div class="settings-entry">

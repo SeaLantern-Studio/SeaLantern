@@ -7,16 +7,29 @@ export type SettingsGroup =
   | "Network"
   | "ServerDefaults"
   | "Console"
+  | "Automation"
   | "Appearance"
   | "Window"
   | "Developer"
-  | "Tunnel";
+  | "Tunnel"
+  | "PluginCommands"
+  | "Registry";
 
 export type ProxySettings =
   | { mode: "adaptive" }
   | { mode: "preserve" }
   | { mode: "manual"; proxy_url: string }
   | { mode: "disabled" };
+
+/** 下载连接数上限：单任务 ≤ 单服务器 ≤ 总连接数。 */
+export interface DownloadConnectionLimits {
+  /** 全部下载任务合计（1–256）。 */
+  total: number;
+  /** 单个任务（1–64）；下载页的连接数输入框以它为初始值。 */
+  per_task: number;
+  /** 同一个下载服务器（1–64）。 */
+  per_server: number;
+}
 
 export interface AppSettings {
   close_servers_on_exit: boolean;
@@ -32,6 +45,8 @@ export interface AppSettings {
   console_font_family: string;
   console_letter_spacing: number;
   max_log_lines: number;
+  /** 每个自动任务最多保留几条未执行记录。 */
+  automation_skip_keep: number;
   cached_java_list: JavaInfo[];
   background_image: string;
   background_opacity: number;
@@ -53,6 +68,7 @@ export interface AppSettings {
   developer_mode: boolean;
   close_action: string;
   proxy: ProxySettings;
+  download_connections: DownloadConnectionLimits;
   last_run_path: string;
   minimal_mode: boolean;
   agreed_to_terms: boolean;
@@ -82,6 +98,7 @@ export interface PartialSettings {
   console_font_family?: string;
   console_letter_spacing?: number;
   max_log_lines?: number;
+  automation_skip_keep?: number;
   cached_java_list?: JavaInfo[];
   background_image?: string;
   background_opacity?: number;
@@ -102,6 +119,7 @@ export interface PartialSettings {
   developer_mode?: boolean;
   close_action?: string;
   proxy?: ProxySettings;
+  download_connections?: DownloadConnectionLimits;
   last_run_path?: string;
   minimal_mode?: boolean;
   agreed_to_terms?: boolean;
@@ -118,9 +136,19 @@ export interface UpdateSettingsResult {
   changed_groups: SettingsGroup[];
 }
 
+/** 设置页直接输入数字的几项的取值范围（含两端），保存时后端按同一份检查。 */
+export interface NumberLimit {
+  min: number;
+  max: number;
+}
+
 export const settingsApi = {
   async get(): Promise<AppSettings> {
     return invoke("get_settings");
+  },
+  /** 键是设置项字段名（如 default_port）。网页端没有这个接口，拿不到时为空，只靠保存时的检查。 */
+  async numberLimits(): Promise<Record<string, NumberLimit>> {
+    return invoke("get_settings_number_limits", {}, { silent: true, defaultValue: {} });
   },
   async save(settings: AppSettings): Promise<void> {
     // 后端 update_settings 返回 UpdateResult，这里只关心副作用，丢弃结果

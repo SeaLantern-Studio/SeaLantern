@@ -14,7 +14,8 @@ use async_trait::async_trait;
 use sealantern_contract::ConsoleServiceError;
 use sealantern_contract::console::ConsoleLogLine;
 use sealantern_core::instance::InstanceId;
-use sealantern_feature::server::log::{open_log_database, read_logs};
+use sealantern_feature::server::log::read_logs;
+use sealantern_feature::server::open_instance_database;
 
 use super::CoreInstanceService;
 use crate::error::ConsoleError;
@@ -53,7 +54,7 @@ impl ConsoleService for CoreConsoleService {
             .await
             .map_err(ConsoleError::from)?
             .ok_or(ConsoleError::InstanceNotFound)?;
-        let database = open_log_database(&instance.directory)
+        let database = open_instance_database(&instance.directory)
             .await
             .map_err(ConsoleError::from)?;
         let lines = read_logs(&database, since, recent_limit)
@@ -90,10 +91,23 @@ mod tests {
     use std::path::PathBuf;
 
     use sealantern_core::instance::{InstanceSpec, LocalLaunch, StartupMode};
-    use sealantern_feature::server::log::{LogSource, open_log_database};
+    use sealantern_feature::config::SettingsManager;
+    use sealantern_feature::server::log::LogSource;
+    use sealantern_feature::server::open_instance_database;
     use sealantern_infra::persistence::SqlValue;
 
     use super::*;
+
+    /// 以给定路径的父目录作为设置根装配实例服务（该根下 `instances/`
+    /// 即主实例容器）。
+    async fn test_instance_service(settings_file: PathBuf) -> CoreInstanceService {
+        let manager = SettingsManager::load(settings_file)
+            .await
+            .expect("实例服务应创建成功");
+        CoreInstanceService::with_settings(crate::service::CoreSettingsService::with_manager(
+            manager,
+        ))
+    }
 
     fn sample_spec(id: &str, directory: PathBuf) -> InstanceSpec {
         InstanceSpec {
@@ -103,6 +117,7 @@ mod tests {
             core_type: "paper".into(),
             core_version: "1.20.4".into(),
             game_version: "1.20.4".into(),
+            required_java: None,
             directory: directory.clone(),
             port: 25565,
             max_memory_mib: 2048,
@@ -128,18 +143,15 @@ mod tests {
         let instance_dir = temp.path().join("server-a");
         std::fs::create_dir_all(&instance_dir).expect("实例目录应创建成功");
 
-        let instance_service = Arc::new(
-            CoreInstanceService::with_path(temp.path().join("instances.json"))
-                .await
-                .expect("实例服务应创建成功"),
-        );
+        let instance_service =
+            Arc::new(test_instance_service(temp.path().join("settings.json")).await);
         instance_service
             .create(sample_spec("a", instance_dir.clone()))
             .await
             .expect("实例应创建成功");
 
         // 预置日志数据（模拟输出管线写入）。
-        let database = open_log_database(&instance_dir)
+        let database = open_instance_database(&instance_dir)
             .await
             .expect("日志库应初始化");
         database
@@ -168,13 +180,9 @@ mod tests {
 
     #[tokio::test]
     async fn logs_rejects_negative_since() {
-        let instance_service = Arc::new(
-            CoreInstanceService::with_path(
-                std::env::temp_dir().join("sealantern-console-neg-since.json"),
-            )
-            .await
-            .expect("实例服务应创建成功"),
-        );
+        let root = tempfile::tempdir().expect("临时目录应创建成功");
+        let instance_service =
+            Arc::new(test_instance_service(root.path().join("settings.json")).await);
         let console = CoreConsoleService::new(instance_service);
 
         let result = console
@@ -185,13 +193,9 @@ mod tests {
 
     #[tokio::test]
     async fn logs_rejects_non_positive_recent_limit() {
-        let instance_service = Arc::new(
-            CoreInstanceService::with_path(
-                std::env::temp_dir().join("sealantern-console-neg-limit.json"),
-            )
-            .await
-            .expect("实例服务应创建成功"),
-        );
+        let root = tempfile::tempdir().expect("临时目录应创建成功");
+        let instance_service =
+            Arc::new(test_instance_service(root.path().join("settings.json")).await);
         let console = CoreConsoleService::new(instance_service);
 
         for invalid in [Some(0), Some(-3)] {
@@ -204,13 +208,9 @@ mod tests {
 
     #[tokio::test]
     async fn logs_reports_missing_instance() {
-        let instance_service = Arc::new(
-            CoreInstanceService::with_path(
-                std::env::temp_dir().join("sealantern-console-missing.json"),
-            )
-            .await
-            .expect("实例服务应创建成功"),
-        );
+        let root = tempfile::tempdir().expect("临时目录应创建成功");
+        let instance_service =
+            Arc::new(test_instance_service(root.path().join("settings.json")).await);
         let console = CoreConsoleService::new(instance_service);
 
         let result = console
