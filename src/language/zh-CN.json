@@ -302,6 +302,8 @@
       "maximize": "最大化",
       "restore": "还原",
       "close": "关闭",
+      "prev_month": "上个月",
+      "next_month": "下个月",
       "confirm_action": "确认操作",
       "confirm": "确认",
       "cancel": "取消",
@@ -1580,6 +1582,10 @@
       "copy_failed": "复制失败",
       "open_folder": "打开文件夹",
       "open_folder_failed": "打开文件夹失败"
+    },
+    "automation": {
+      "time_input_hour": "小时",
+      "time_input_minute": "分钟"
     },
     "dev_test": {
       "title": "开发者测试工具",

@@ -213,6 +213,8 @@
     "minimize": "Réduire",
     "maximize": "Agrandir",
     "close": "Fermer",
+    "prev_month": "Mois précédent",
+    "next_month": "Mois suivant",
     "confirm_action": "Confirmer l'action",
     "confirm": "Confirmer",
     "cancel": "Annuler",
@@ -1497,6 +1499,10 @@
     "copy_failed": "Échec de la copie",
     "open_folder": "Ouvrir le dossier",
     "open_folder_failed": "Impossible d'ouvrir le dossier"
+  },
+  "automation": {
+    "time_input_hour": "Heure",
+    "time_input_minute": "Minute"
   },
   "dev_test": {
     "title": "Developer Test Tools",

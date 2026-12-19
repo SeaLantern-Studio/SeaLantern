@@ -213,6 +213,8 @@
     "minimize": "最小化",
     "maximize": "最大化",
     "close": "關閉",
+    "prev_month": "上個月",
+    "next_month": "下個月",
     "confirm_action": "確認操作",
     "confirm": "確認",
     "cancel": "取消",
@@ -1497,6 +1499,10 @@
     "copy_failed": "複製失敗",
     "open_folder": "開啟資料夾",
     "open_folder_failed": "開啟資料夾失敗"
+  },
+  "automation": {
+    "time_input_hour": "小時",
+    "time_input_minute": "分鐘"
   },
   "dev_test": {
     "title": "Developer Test Tools",

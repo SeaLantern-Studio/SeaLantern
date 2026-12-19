@@ -213,6 +213,8 @@
     "minimize": "최소화",
     "maximize": "최대화",
     "close": "닫기",
+    "prev_month": "이전 달",
+    "next_month": "다음 달",
     "confirm_action": "작업 확인",
     "confirm": "확인",
     "cancel": "취소",
@@ -1497,6 +1499,10 @@
     "copy_failed": "복사 실패",
     "open_folder": "폴더 열기",
     "open_folder_failed": "폴더를 열 수 없습니다"
+  },
+  "automation": {
+    "time_input_hour": "시",
+    "time_input_minute": "분"
   },
   "dev_test": {
     "title": "Developer Test Tools",

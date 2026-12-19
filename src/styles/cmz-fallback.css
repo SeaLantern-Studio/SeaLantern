@@ -95,7 +95,8 @@
    (透 + 磨砂 + 噪声),只有描边和阴影,不加遮罩。off 时走库的 bg-secondary
    纯色降级,不在此覆盖 */
 :root[data-acrylic="on"] .cmz-toast,
-:root[data-acrylic="on"] .cmz-tooltip__content {
+:root[data-acrylic="on"] .cmz-tooltip__content,
+:root[data-acrylic="on"] .sl-tooltip-content {
   background: var(--sl-acrylic-bg);
   border-color: var(--sl-acrylic-border);
 }
@@ -107,6 +108,7 @@
 :root[data-acrylic="on"] .cmz-modal.cmz-modal,
 :root[data-acrylic="on"] .cmz-toast,
 :root[data-acrylic="on"] .cmz-tooltip__content,
+:root[data-acrylic="on"] .sl-tooltip-content,
 [data-acrylic="on"] .cmz-select-dropdown {
   background-image: var(--sl-acrylic-noise);
 }
@@ -129,6 +131,19 @@
 [data-acrylic="on"] .cmz-toggle--checked .cmz-toggle__switch-track {
   background: var(--sl-primary) !important;
   border-color: var(--sl-primary) !important;
+}
+
+/* 库的深色轨道底色规则和“选中”规则特异性相同、排在后面，会把选中的蓝色盖掉，
+   关闭高级材质时开关看起来像没打开。html 前缀多一级特异性，压过库的普通态和悬停态规则 */
+html[data-theme="dark"] .cmz-toggle--checked .cmz-toggle__switch-track {
+  background: var(--sl-primary);
+}
+
+html[data-theme="dark"]
+  .cmz-toggle:not(.cmz-toggle--disabled):not(.cmz-toggle--readonly).cmz-toggle--checked
+  .cmz-toggle__switch:hover
+  .cmz-toggle__switch-track {
+  background: var(--sl-primary-dark);
 }
 
 /* 复选框未选中态可见性:亮色下底色与描边同为 #e2e8f0(无轮廓),

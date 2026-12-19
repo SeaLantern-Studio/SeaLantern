@@ -213,6 +213,8 @@
     "minimize": "Minimieren",
     "maximize": "Maximieren",
     "close": "Schließen",
+    "prev_month": "Vorheriger Monat",
+    "next_month": "Nächster Monat",
     "confirm_action": "Aktion bestätigen",
     "confirm": "Bestätigen",
     "cancel": "Abbrechen",
@@ -1497,6 +1499,10 @@
     "copy_failed": "Kopieren fehlgeschlagen",
     "open_folder": "Ordner öffnen",
     "open_folder_failed": "Ordner konnte nicht geöffnet werden"
+  },
+  "automation": {
+    "time_input_hour": "Stunde",
+    "time_input_minute": "Minute"
   },
   "dev_test": {
     "title": "Developer Test Tools",
