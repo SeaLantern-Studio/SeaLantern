@@ -125,6 +125,8 @@
     "minimize": "Minimizar",
     "maximize": "Maximizar",
     "close": "Cerrar",
+    "prev_month": "Mes anterior",
+    "next_month": "Mes siguiente",
     "confirm_action": "Confirmar acción",
     "confirm": "Confirmar",
     "cancel": "Cancelar",
@@ -1409,6 +1411,10 @@
     "copy_failed": "Error al copiar",
     "open_folder": "Abrir carpeta",
     "open_folder_failed": "No se pudo abrir la carpeta"
+  },
+  "automation": {
+    "time_input_hour": "Hora",
+    "time_input_minute": "Minuto"
   },
   "dev_test": {
     "title": "Developer Test Tools",
