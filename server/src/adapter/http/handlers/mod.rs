@@ -6,6 +6,7 @@ pub mod console;
 pub mod cron;
 pub mod download;
 pub mod instance;
+pub mod legacy_migration;
 pub mod map;
 pub mod provisioning;
 pub mod server;
@@ -26,6 +27,9 @@ pub use instance::{
     ignore_instance_dir, import_existing_instance, inspect_trust, list_instances,
     reassign_instance_id, remove_extra_instance_dir, rename_instance, trust_instance,
     unignore_instance_dir, untrust_instance, update_instance_path,
+};
+pub use legacy_migration::{
+    dismiss_legacy_migration, legacy_migration_status, migrate_legacy_config,
 };
 pub use map::{world_map_image, world_map_info, world_map_players, world_map_regions};
 pub use provisioning::inspect_server;

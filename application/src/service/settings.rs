@@ -126,6 +126,26 @@ impl CoreSettingsService {
         Ok(manager.get().registry.clone())
     }
 
+    /// 是否已关闭旧版实例配置迁移提示。
+    ///
+    /// 只读快照；先刷新磁盘最新值，调用方不持有管理器锁。
+    pub async fn legacy_migration_dismissed(&self) -> Result<bool, SettingsError> {
+        let manager = self.store.manager().await?;
+        let mut manager = manager.lock().await;
+        manager.refresh().await?;
+        Ok(manager.get().legacy_migration_dismissed)
+    }
+
+    /// 记录用户已关闭旧版实例配置迁移提示。
+    ///
+    /// 只触碰该标志位，不改变其他偏好或注册表；重复写入幂等。
+    pub async fn dismiss_legacy_migration(&self) -> Result<(), SettingsError> {
+        let manager = self.store.manager().await?;
+        let mut manager = manager.lock().await;
+        manager.update_legacy_migration_dismissed(true).await?;
+        Ok(())
+    }
+
     /// 加载持久化设置并同步代理运行时，供网络消费者建立启动屏障。
     pub async fn initialize(&self) -> Result<(), SettingsServiceError> {
         self.lock_synchronized_manager()

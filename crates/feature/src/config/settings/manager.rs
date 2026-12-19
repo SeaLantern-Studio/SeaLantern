@@ -388,6 +388,31 @@ impl SettingsManager {
         Ok(updated)
     }
 
+    /// 记录用户已关闭旧版实例配置迁移提示。
+    ///
+    /// 与偏好/注册表写入共用文件事务：锁内重读磁盘、校验版本，只修改这一个
+    /// 布尔字段，不会覆盖其他进程对偏好或注册表的并发修改。幂等：已为
+    /// `true` 时不写盘。
+    pub async fn update_legacy_migration_dismissed(
+        &mut self,
+        dismissed: bool,
+    ) -> Result<bool, SettingsError> {
+        if !dismissed {
+            return Ok(false);
+        }
+        let mut changed = false;
+        self.transact(|settings| {
+            if settings.legacy_migration_dismissed {
+                return Ok(false);
+            }
+            settings.legacy_migration_dismissed = true;
+            changed = true;
+            Ok(true)
+        })
+        .await?;
+        Ok(changed)
+    }
+
     /// 更新持久化的 Java 检测结果。
     ///
     /// Java 信息通过设置文件统一保存，旧缓存缺失置信度字段时由 serde

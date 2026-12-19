@@ -32,6 +32,9 @@ use adapter::tauri::commands::instance::{
     unignore_instance_dir, untrust_instance, update_instance_path,
 };
 use adapter::tauri::commands::java::{java_detect, java_validate};
+use adapter::tauri::commands::legacy_migration::{
+    dismiss_legacy_migration, legacy_migration_status, migrate_legacy_config,
+};
 use adapter::tauri::commands::logging::share_logs;
 use adapter::tauri::commands::map::{
     get_map_player_positions, get_world_map_info, list_world_map_regions, render_world_map,
@@ -300,6 +303,10 @@ fn main() {
             unignore_instance_dir,
             untrust_instance,
             update_instance_path,
+            //旧版实例配置迁移（检测 / 执行 / 不再提示）
+            dismiss_legacy_migration,
+            legacy_migration_status,
+            migrate_legacy_config,
             //Java 运行时检测与校验
             java_detect,
             java_validate,
@@ -487,6 +494,9 @@ mod tests {
         "unignore_instance_dir",
         "untrust_instance",
         "update_instance_path",
+        "legacy_migration_status",
+        "migrate_legacy_config",
+        "dismiss_legacy_migration",
         "import_existing_server",
         "import_modpack",
         "online_tunnel_host",

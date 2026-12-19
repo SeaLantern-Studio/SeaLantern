@@ -6,6 +6,7 @@
 mod discovery;
 mod document;
 mod error;
+mod legacy;
 mod trust;
 
 pub use discovery::{
@@ -17,6 +18,11 @@ pub use document::{
     InstanceDocument, MemorySpec, StartupSpec,
 };
 pub use error::DocumentError;
+pub use legacy::{
+    LEGACY_APP_DIR_NAME, LEGACY_SERVERS_FILE_NAME, LegacyConfigError, LegacyMappingError,
+    LegacyServerInstance, LegacyServers, MappedLegacyServer, has_document,
+    legacy_servers_candidates, legacy_servers_path, read_legacy_servers,
+};
 pub use trust::{
     ClassifiedInstance, ClassifiedProblem, TrustReport, TrustState, apply_ignore_dir,
     apply_register_extra_dir, apply_trust, apply_trust_and_unignore, apply_unignore_dir,

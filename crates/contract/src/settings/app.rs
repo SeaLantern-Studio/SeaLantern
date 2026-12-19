@@ -153,6 +153,12 @@ pub struct AppSettings {
 
     /// 实例注册表：主资源目录、附加服务器目录与信任状态。
     pub registry: InstanceRegistrySection,
+
+    /// 用户已关闭旧版实例配置迁移提示（一次性弹窗的「不再提示」）。
+    ///
+    /// 属于机器级状态，**不进入 `AppPreferences`**：普通偏好保存、导入导出
+    /// 都不会触碰它。新增 `#[serde(default)]` 字段，不涉及 `config_version` 升级。
+    pub legacy_migration_dismissed: bool,
 }
 
 impl Default for AppSettings {
@@ -207,6 +213,7 @@ impl Default for AppSettings {
             plugin_allowed_commands: vec![],
             plugin_blocked_commands: vec![],
             registry: InstanceRegistrySection::default(),
+            legacy_migration_dismissed: false,
         }
     }
 }

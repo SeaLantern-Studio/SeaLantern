@@ -16,6 +16,7 @@ mod cron;
 mod download;
 mod instance;
 mod java;
+mod legacy_migration;
 mod log_recorder;
 mod map;
 mod network_settings;
@@ -43,6 +44,7 @@ pub use cron::CoreCronTaskService;
 pub use download::CoreDownloadService;
 pub use instance::CoreInstanceService;
 pub use java::CoreJavaService;
+pub use legacy_migration::CoreLegacyMigrationService;
 pub use log_recorder::{
     LogEvent, LogRecorder, deregister_capture_sender, forward_to_capture_senders,
     register_capture_sender, subscribe_log_events,

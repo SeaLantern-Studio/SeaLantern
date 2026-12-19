@@ -76,7 +76,10 @@ pub struct CoreInstanceService {
     /// `reassign_id` 会各自通过冲突扫描后写入不同文档，制造新的重复组；
     /// `trust` 的探查与登记之间也会被 `reassign` 插空，登记到过期的 id。
     /// 单文档锁只能串行化同一文件的更新，无法覆盖跨文件的唯一性判定。
-    instance_ops: tokio::sync::Mutex<()>,
+    ///
+    /// 以 `Arc` 共享给需要写实例文档的其他服务（旧版配置迁移），让它们与
+    /// 创建/删除/信任操作落在同一把操作锁上。
+    instance_ops: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl CoreInstanceService {
@@ -89,8 +92,16 @@ impl CoreInstanceService {
     pub fn with_registry_access(registry_access: Arc<InstanceRegistryAccess>) -> Self {
         Self {
             registry_access,
-            instance_ops: tokio::sync::Mutex::new(()),
+            instance_ops: Arc::new(tokio::sync::Mutex::new(())),
         }
+    }
+
+    /// 与创建/删除/信任等实例写操作共用的互斥锁。
+    ///
+    /// 供旧版配置迁移使用：迁移直接写 `sl.json` 与注册表，需要与实例写操作
+    /// 串行化，避免并发覆盖身份判定。
+    pub(crate) fn mutation_lock(&self) -> Arc<tokio::sync::Mutex<()>> {
+        self.instance_ops.clone()
     }
 
     /// 测试/独立装配用：以独占的设置服务构造。
