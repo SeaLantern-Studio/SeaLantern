@@ -125,6 +125,8 @@
     "minimize": "Минимизировать",
     "maximize": "Максимизировать",
     "close": "Закрыть",
+    "prev_month": "Предыдущий месяц",
+    "next_month": "Следующий месяц",
     "confirm_action": "Подтвердить действие",
     "confirm": "Подтвердить",
     "cancel": "Отмена",
@@ -1409,6 +1411,10 @@
     "copy_failed": "Не удалось скопировать",
     "open_folder": "Открыть папку",
     "open_folder_failed": "Не удалось открыть папку"
+  },
+  "automation": {
+    "time_input_hour": "Час",
+    "time_input_minute": "Минута"
   },
   "dev_test": {
     "title": "Developer Test Tools",

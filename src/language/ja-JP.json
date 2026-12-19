@@ -125,6 +125,8 @@
     "minimize": "最小化",
     "maximize": "最大化",
     "close": "閉じる",
+    "prev_month": "前月",
+    "next_month": "翌月",
     "confirm_action": "アクションを確認",
     "confirm": "確認",
     "cancel": "キャンセル",
@@ -1409,6 +1411,10 @@
     "copy_failed": "コピーに失敗しました",
     "open_folder": "フォルダーを開く",
     "open_folder_failed": "フォルダーを開けませんでした"
+  },
+  "automation": {
+    "time_input_hour": "時",
+    "time_input_minute": "分"
   },
   "dev_test": {
     "title": "Developer Test Tools",

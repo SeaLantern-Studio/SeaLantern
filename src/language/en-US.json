@@ -130,6 +130,8 @@
       "maximize": "Maximize",
       "restore": "Restore",
       "close": "Close",
+      "prev_month": "Previous month",
+      "next_month": "Next month",
       "confirm_action": "Confirm Action",
       "confirm": "Confirm",
       "cancel": "Cancel",
@@ -1402,6 +1404,10 @@
       "copy_failed": "Copy failed",
       "open_folder": "Open Folder",
       "open_folder_failed": "Failed to open folder"
+    },
+    "automation": {
+      "time_input_hour": "Hour",
+      "time_input_minute": "Minute"
     },
     "dev_test": {
       "title": "Developer Test Tools",
