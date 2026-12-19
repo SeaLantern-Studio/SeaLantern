@@ -31,7 +31,7 @@ import type {
   SkippedTrigger,
 } from "@api/automation";
 import { LOG_PARTS } from "@api/automation";
-import { parseExpression } from "@utils/cronSchedule";
+import { parseExpression } from "@components/views/automation/cronSchedule";
 import { describeSchedule, scheduleTimeZone, zoneLabel } from "./scheduleText";
 
 /** 事件分组：编辑器的事件选择和筛选菜单共用。 */

@@ -1,5 +1,5 @@
 import { i18n } from "@language";
-import type { ScheduleForm } from "@utils/cronSchedule";
+import type { ScheduleForm } from "@components/views/automation/cronSchedule";
 import { pad } from "@utils/dateKey";
 import { zoneCity } from "@utils/zoneCities";
 

@@ -18,7 +18,7 @@
  */
 
 // node 测试直接加载这个文件，相对导入要带扩展名
-import { pad, toDateKey } from "./dateKey.ts";
+import { pad, toDateKey } from "../../../utils/dateKey.ts";
 
 export type ScheduleKind = "once" | "interval" | "hourly" | "daily" | "weekly" | "custom";
 

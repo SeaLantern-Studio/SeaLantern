@@ -6,7 +6,7 @@ import {
   defaultScheduleForm,
   parseExpression,
   validateSchedule,
-} from "../src/utils/cronSchedule.ts";
+} from "../src/components/views/automation/cronSchedule.ts";
 
 const form = (patch) => ({ ...defaultScheduleForm(), ...patch });
 

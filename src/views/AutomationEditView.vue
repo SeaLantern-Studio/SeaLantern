@@ -32,7 +32,7 @@ import {
   parseExpression,
   validateSchedule,
   type ScheduleForm,
-} from "@utils/cronSchedule";
+} from "@components/views/automation/cronSchedule";
 import SLConfirmDialog from "@components/common/SLConfirmDialog.vue";
 import ScheduleFields from "@components/views/automation/editor/ScheduleFields.vue";
 import TaskIconPicker from "@components/views/automation/editor/TaskIconPicker.vue";
