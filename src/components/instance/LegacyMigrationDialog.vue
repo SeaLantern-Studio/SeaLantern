@@ -189,14 +189,15 @@ function handleOpenChange(open: boolean): void {
           class="legacy-dialog-archive"
           :class="{ 'legacy-dialog-archive--kept': !result.legacy_file_archived }"
         >
-          <AlertTriangle
-            v-if="!result.legacy_file_archived"
-            :size="14"
-            class="legacy-dialog-archive-icon"
-            aria-hidden="true"
-          />
-          <CheckCircle2 v-else :size="14" class="legacy-dialog-archive-icon" aria-hidden="true" />
-          <span>{{
+          <span class="legacy-dialog-archive-icon-wrap" aria-hidden="true">
+            <AlertTriangle
+              v-if="!result.legacy_file_archived"
+              :size="14"
+              class="legacy-dialog-archive-icon"
+            />
+            <CheckCircle2 v-else :size="14" class="legacy-dialog-archive-icon" />
+          </span>
+          <span class="legacy-dialog-archive-text">{{
             i18n.t(
               result.legacy_file_archived
                 ? "legacy_migration.result_archived"
@@ -605,26 +606,48 @@ function handleOpenChange(open: boolean): void {
   align-items: flex-start;
   gap: var(--sl-space-xs);
   margin: 0;
-  padding: var(--sl-space-sm);
-  border-radius: var(--sl-radius-sm);
-  background: var(--sl-success-bg, var(--sl-bg-tertiary));
+  padding: 9px 12px;
+  border: 1px solid color-mix(in srgb, var(--sl-success) 18%, var(--sl-border-light));
+  border-radius: var(--sl-radius-md);
+  background: color-mix(in srgb, var(--sl-success-bg) 52%, var(--sl-surface));
   color: var(--sl-text-secondary);
   font-size: var(--sl-font-size-xs);
   line-height: 1.6;
 }
 
 .legacy-dialog-archive--kept {
-  background: var(--sl-warning-bg, var(--sl-bg-tertiary));
+  border-color: color-mix(in srgb, var(--sl-warning) 24%, var(--sl-border-light));
+  background: color-mix(in srgb, var(--sl-warning-bg) 52%, var(--sl-surface));
+}
+
+.legacy-dialog-archive-icon-wrap {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  margin-top: 0;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--sl-success) 14%, transparent);
 }
 
 .legacy-dialog-archive-icon {
-  flex-shrink: 0;
-  margin-top: 1px;
   color: var(--sl-success);
 }
 
 .legacy-dialog-archive--kept .legacy-dialog-archive-icon {
   color: var(--sl-warning);
+}
+
+.legacy-dialog-archive--kept .legacy-dialog-archive-icon-wrap {
+  background: color-mix(in srgb, var(--sl-warning) 14%, transparent);
+}
+
+.legacy-dialog-archive-text {
+  min-width: 0;
+  padding-top: 1px;
+  overflow-wrap: anywhere;
 }
 
 .legacy-dialog-footer-left {

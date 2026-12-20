@@ -11,7 +11,16 @@
  * 由它负责焦点移入/归还、Esc 关闭与进出过渡。
  */
 import { computed, ref, watch } from "vue";
-import { AlertTriangle, Ban, CheckCircle2 } from "lucide-vue-next";
+import {
+  AlertTriangle,
+  Ban,
+  CheckCircle2,
+  ClipboardCheck,
+  FileCode2,
+  Server,
+  Settings2,
+  ShieldCheck,
+} from "lucide-vue-next";
 import { i18n } from "@language";
 import SLDialog from "@components/common/SLDialog.vue";
 import {
@@ -70,6 +79,25 @@ const warningIssues = computed(() =>
 );
 const hasBlocking = computed(() => blockingIssues.value.length > 0);
 const canSubmit = computed(() => !props.submitting && draft.value !== null);
+const inspectionState = computed(() => {
+  if (hasBlocking.value) return "blocking";
+  if (warningIssues.value.length > 0) return "warning";
+  return "ready";
+});
+const inspectionStateLabel = computed(() => {
+  if (inspectionState.value === "blocking") return i18n.t("trust_dialog.summary_status_blocking");
+  if (inspectionState.value === "warning") return i18n.t("trust_dialog.summary_status_warning");
+  return i18n.t("trust_dialog.summary_status_ready");
+});
+const inspectionStepDescription = computed(() => {
+  if (hasBlocking.value) {
+    return i18n.t("trust_dialog.section_blocking", { count: String(blockingIssues.value.length) });
+  }
+  if (warningIssues.value.length > 0) {
+    return i18n.t("trust_dialog.section_issues", { count: String(warningIssues.value.length) });
+  }
+  return i18n.t("trust_dialog.section_ok");
+});
 
 const startupModes = computed(() => [
   { label: "JAR", value: "jar" },
@@ -81,6 +109,23 @@ const startupModes = computed(() => [
 ]);
 
 const artifact = computed(() => props.inspection?.artifact ?? null);
+
+function startupModeLabel(mode: string): string {
+  switch (mode) {
+    case "jar":
+      return "JAR";
+    case "bat":
+      return "BAT";
+    case "sh":
+      return "SH";
+    case "ps1":
+      return "PS1";
+    case "starter":
+      return "Starter";
+    default:
+      return i18n.t("trust_dialog.mode_custom");
+  }
+}
 
 /** 检查项涉及的字段集合，用于高亮对应输入框。 */
 const flaggedFields = computed(() => {
@@ -157,10 +202,11 @@ function handleOpenChange(open: boolean) {
 
 <template>
   <SLDialog
+    class="trust-dialog-host"
     :open="visible"
     :title="i18n.t('trust_dialog.title')"
-    width="760px"
-    height="720px"
+    width="820px"
+    height="760px"
     :close-on-mask="false"
     @update:open="handleOpenChange"
   >
@@ -182,14 +228,67 @@ function handleOpenChange(open: boolean) {
       </div>
 
       <template v-else>
-        <!-- 目录 -->
-        <section class="trust-dialog-section">
-          <h4 class="trust-dialog-section-title">{{ i18n.t("trust_dialog.section_directory") }}</h4>
-          <code class="trust-dialog-path">{{ inspection.directory }}</code>
+        <section class="trust-summary">
+          <div class="trust-summary-icon" aria-hidden="true">
+            <Server :size="20" />
+          </div>
+          <div class="trust-summary-main">
+            <div class="trust-summary-heading">
+              <div class="trust-summary-title-group">
+                <span class="trust-summary-eyebrow">{{
+                  i18n.t("trust_dialog.summary_label")
+                }}</span>
+                <h3>{{ draft?.name || inspection.id }}</h3>
+              </div>
+              <span
+                class="trust-summary-status"
+                :class="`trust-summary-status--${inspectionState}`"
+              >
+                {{ inspectionStateLabel }}
+              </span>
+            </div>
+            <code class="trust-summary-path">{{ inspection.directory }}</code>
+            <div class="trust-summary-tags">
+              <span v-if="draft?.core_type">{{ draft.core_type }}</span>
+              <span v-if="draft?.startup_mode">{{ startupModeLabel(draft.startup_mode) }}</span>
+            </div>
+          </div>
         </section>
 
+        <ol class="trust-stepper" :aria-label="i18n.t('trust_dialog.title')">
+          <li class="trust-step trust-step--active" :class="`trust-step--${inspectionState}`">
+            <span class="trust-step-indicator">
+              <CheckCircle2 v-if="inspectionState === 'ready'" :size="15" />
+              <Ban v-else-if="inspectionState === 'blocking'" :size="15" />
+              <AlertTriangle v-else :size="15" />
+            </span>
+            <span class="trust-step-copy">
+              <strong>{{ i18n.t("trust_dialog.step_inspection") }}</strong>
+              <small>{{ inspectionStepDescription }}</small>
+            </span>
+          </li>
+          <li class="trust-step trust-step--active">
+            <span class="trust-step-indicator"><Settings2 :size="15" /></span>
+            <span class="trust-step-copy">
+              <strong>{{ i18n.t("trust_dialog.step_config") }}</strong>
+              <small>{{ i18n.t("trust_dialog.section_config") }}</small>
+            </span>
+          </li>
+          <li class="trust-step trust-step--active">
+            <span class="trust-step-indicator"><ShieldCheck :size="15" /></span>
+            <span class="trust-step-copy">
+              <strong>{{ i18n.t("trust_dialog.step_trust") }}</strong>
+              <small>{{ i18n.t("trust_dialog.action_trust") }}</small>
+            </span>
+          </li>
+        </ol>
+
         <!-- 阻断问题 -->
-        <section v-if="hasBlocking" class="trust-dialog-section">
+        <section v-if="hasBlocking" class="trust-dialog-section trust-dialog-section--inspection">
+          <div class="trust-dialog-section-heading">
+            <ClipboardCheck :size="17" aria-hidden="true" />
+            <h4 class="trust-dialog-section-title">{{ i18n.t("trust_dialog.step_inspection") }}</h4>
+          </div>
           <h4 class="trust-dialog-section-title">
             {{ i18n.t("trust_dialog.section_blocking", { count: String(blockingIssues.length) }) }}
           </h4>
@@ -208,7 +307,14 @@ function handleOpenChange(open: boolean) {
         </section>
 
         <!-- 警告 -->
-        <section v-if="warningIssues.length > 0" class="trust-dialog-section">
+        <section
+          v-if="warningIssues.length > 0"
+          class="trust-dialog-section trust-dialog-section--inspection"
+        >
+          <div class="trust-dialog-section-heading">
+            <ClipboardCheck :size="17" aria-hidden="true" />
+            <h4 class="trust-dialog-section-title">{{ i18n.t("trust_dialog.step_inspection") }}</h4>
+          </div>
           <h4 class="trust-dialog-section-title">
             {{ i18n.t("trust_dialog.section_issues", { count: String(warningIssues.length) }) }}
           </h4>
@@ -227,7 +333,14 @@ function handleOpenChange(open: boolean) {
         </section>
 
         <!-- 全通过 -->
-        <section v-if="issues.length === 0" class="trust-dialog-section">
+        <section
+          v-if="issues.length === 0"
+          class="trust-dialog-section trust-dialog-section--inspection"
+        >
+          <div class="trust-dialog-section-heading">
+            <ClipboardCheck :size="17" aria-hidden="true" />
+            <h4 class="trust-dialog-section-title">{{ i18n.t("trust_dialog.step_inspection") }}</h4>
+          </div>
           <div class="trust-dialog-ok">
             <CheckCircle2 :size="16" />
             <div>
@@ -238,8 +351,11 @@ function handleOpenChange(open: boolean) {
         </section>
 
         <!-- 配置 -->
-        <section class="trust-dialog-section">
-          <h4 class="trust-dialog-section-title">{{ i18n.t("trust_dialog.section_config") }}</h4>
+        <section class="trust-dialog-section trust-dialog-section--config">
+          <div class="trust-dialog-section-heading">
+            <Settings2 :size="17" aria-hidden="true" />
+            <h4 class="trust-dialog-section-title">{{ i18n.t("trust_dialog.step_config") }}</h4>
+          </div>
           <div v-if="draft" class="trust-dialog-form">
             <div class="trust-dialog-field">
               <span class="trust-dialog-label">{{ i18n.t("trust_dialog.field_name") }}</span>
@@ -393,17 +509,23 @@ function handleOpenChange(open: boolean) {
         <!-- 启动候选 -->
         <section
           v-if="artifact && artifact.launch_candidates.length > 0"
-          class="trust-dialog-section"
+          class="trust-dialog-section trust-dialog-section--candidates"
         >
-          <h4 class="trust-dialog-section-title">
-            {{ i18n.t("trust_dialog.section_candidates") }}
-          </h4>
+          <div class="trust-dialog-section-heading">
+            <Server :size="17" aria-hidden="true" />
+            <h4 class="trust-dialog-section-title">
+              {{ i18n.t("trust_dialog.section_candidates") }}
+            </h4>
+          </div>
           <ul class="trust-dialog-candidates">
             <li
               v-for="candidate in artifact.launch_candidates"
               :key="candidate.id"
               class="trust-dialog-candidate"
             >
+              <span class="trust-dialog-candidate-icon" aria-hidden="true">
+                <FileCode2 :size="15" />
+              </span>
               <div class="trust-dialog-candidate-info">
                 <span class="trust-dialog-candidate-label">{{ candidate.label }}</span>
                 <span class="trust-dialog-hint">{{ candidate.detail }}</span>
@@ -456,6 +578,204 @@ function handleOpenChange(open: boolean) {
   gap: var(--sl-space-md);
 }
 
+/* 信任弹窗沿用创建页的「步骤 + 配置面板」视觉，但仍保持单页编辑。 */
+.trust-dialog-host :deep(.sl-dialog) {
+  width: min(820px, calc(100vw - 32px)) !important;
+  max-height: calc(100vh - 48px);
+}
+
+.trust-dialog-host :deep(.sl-dialog-body) {
+  padding: var(--sl-space-lg);
+  background: color-mix(in srgb, var(--sl-bg-secondary) 28%, var(--sl-surface));
+}
+
+.trust-summary {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sl-space-md);
+  padding: var(--sl-space-md);
+  border: 1px solid var(--sl-border-light);
+  border-radius: var(--sl-radius-md);
+  background: var(--sl-surface);
+  box-shadow: var(--sl-shadow-sm);
+}
+
+.trust-summary-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 38px;
+  width: 38px;
+  height: 38px;
+  border-radius: var(--sl-radius-md);
+  background: var(--sl-primary-bg);
+  color: var(--sl-primary);
+}
+
+.trust-summary-main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--sl-space-xs);
+  min-width: 0;
+}
+
+.trust-summary-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--sl-space-md);
+}
+
+.trust-summary-title-group {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.trust-summary-eyebrow {
+  color: var(--sl-text-tertiary);
+  font-size: var(--sl-font-size-xs);
+}
+
+.trust-summary-title-group h3 {
+  margin: 1px 0 0;
+  color: var(--sl-text-primary);
+  font-size: var(--sl-font-size-lg);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.trust-summary-status,
+.trust-summary-tags span {
+  display: inline-flex;
+  align-items: center;
+  width: fit-content;
+  padding: 3px 8px;
+  border-radius: var(--sl-radius-full);
+  background: var(--sl-bg-tertiary);
+  color: var(--sl-text-secondary);
+  font-size: var(--sl-font-size-xs);
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.trust-summary-status--ready {
+  background: var(--sl-success-bg);
+  color: var(--sl-success);
+}
+
+.trust-summary-status--warning {
+  background: var(--sl-warning-bg);
+  color: var(--sl-warning);
+}
+
+.trust-summary-status--blocking {
+  background: var(--sl-error-bg);
+  color: var(--sl-error);
+}
+
+.trust-summary-path {
+  display: block;
+  max-width: 100%;
+  color: var(--sl-text-tertiary);
+  font-family: var(--sl-font-mono);
+  font-size: var(--sl-font-size-xs);
+  overflow-wrap: anywhere;
+}
+
+.trust-summary-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sl-space-xs);
+}
+
+.trust-stepper {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--sl-space-sm);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.trust-step {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sl-space-xs);
+  min-width: 0;
+  padding: var(--sl-space-sm);
+  border: 1px solid var(--sl-border-light);
+  border-radius: var(--sl-radius-md);
+  background: var(--sl-surface);
+}
+
+.trust-step:not(:last-child)::after {
+  position: absolute;
+  top: 50%;
+  right: calc(var(--sl-space-sm) * -1 - 1px);
+  width: var(--sl-space-sm);
+  height: 1px;
+  background: var(--sl-border);
+  content: "";
+}
+
+.trust-step--active {
+  border-color: color-mix(in srgb, var(--sl-primary) 24%, var(--sl-border-light));
+  background: var(--sl-primary-bg);
+}
+
+.trust-step--blocking {
+  border-color: color-mix(in srgb, var(--sl-error) 30%, var(--sl-border-light));
+  background: var(--sl-error-bg);
+}
+
+.trust-step--warning {
+  border-color: color-mix(in srgb, var(--sl-warning) 30%, var(--sl-border-light));
+  background: var(--sl-warning-bg);
+}
+
+.trust-step-indicator {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 26px;
+  width: 26px;
+  height: 26px;
+  border-radius: var(--sl-radius-full);
+  background: var(--sl-primary);
+  color: var(--sl-text-inverse);
+}
+
+.trust-step--blocking .trust-step-indicator {
+  background: var(--sl-error);
+}
+
+.trust-step--warning .trust-step-indicator {
+  background: var(--sl-warning);
+}
+
+.trust-step-copy {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 2px;
+}
+
+.trust-step-copy strong {
+  color: var(--sl-text-primary);
+  font-size: var(--sl-font-size-xs);
+  font-weight: 600;
+}
+
+.trust-step-copy small {
+  color: var(--sl-text-tertiary);
+  font-size: 11px;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
 .trust-dialog-loading {
   display: flex;
   flex-direction: column;
@@ -469,6 +789,43 @@ function handleOpenChange(open: boolean) {
   display: flex;
   flex-direction: column;
   gap: var(--sl-space-xs);
+}
+
+.trust-dialog-section--inspection,
+.trust-dialog-section--config,
+.trust-dialog-section--candidates {
+  padding: var(--sl-space-md);
+  border: 1px solid var(--sl-border-light);
+  border-radius: var(--sl-radius-md);
+  background: var(--sl-surface);
+}
+
+.trust-dialog-section-heading {
+  display: flex;
+  align-items: center;
+  gap: var(--sl-space-xs);
+  color: var(--sl-text-secondary);
+}
+
+.trust-dialog-section-heading svg {
+  flex-shrink: 0;
+  color: var(--sl-primary);
+}
+
+.trust-dialog-section--inspection .trust-dialog-section-heading {
+  margin-bottom: var(--sl-space-xs);
+}
+
+.trust-dialog-section--inspection:has(.trust-dialog-issues--blocking)
+  .trust-dialog-section-heading
+  svg {
+  color: var(--sl-error);
+}
+
+.trust-dialog-section--inspection:has(.trust-dialog-issue:not(.trust-dialog-issues--blocking))
+  .trust-dialog-section-heading
+  svg {
+  color: var(--sl-warning);
 }
 
 .trust-dialog-section-title {
@@ -525,7 +882,7 @@ function handleOpenChange(open: boolean) {
   margin-left: auto;
   padding: 1px 6px;
   border-radius: 999px;
-  background: var(--sl-bg-primary);
+  background: var(--sl-bg-tertiary);
   font-size: 11px;
   color: var(--sl-warning, var(--sl-text-secondary));
 }
@@ -571,6 +928,17 @@ function handleOpenChange(open: boolean) {
   display: flex;
   flex-direction: column;
   gap: var(--sl-space-sm);
+}
+
+.trust-dialog-section--config .trust-dialog-form {
+  gap: var(--sl-space-md);
+}
+
+.trust-dialog-section--config .trust-dialog-form::before {
+  content: "";
+  display: block;
+  height: 1px;
+  background: var(--sl-border-light);
 }
 
 .trust-dialog-field {
@@ -628,7 +996,16 @@ function handleOpenChange(open: boolean) {
   gap: var(--sl-space-sm);
   padding: var(--sl-space-xs) var(--sl-space-sm);
   border: 1px solid var(--sl-border-light);
-  border-radius: var(--sl-radius-sm);
+  border-radius: var(--sl-radius-md);
+  background: var(--sl-surface);
+  transition:
+    border-color var(--sl-transition-fast),
+    background-color var(--sl-transition-fast);
+}
+
+.trust-dialog-candidate:hover {
+  border-color: color-mix(in srgb, var(--sl-primary) 30%, var(--sl-border));
+  background: var(--sl-surface-hover);
 }
 
 .trust-dialog-candidate-info {
@@ -641,6 +1018,24 @@ function handleOpenChange(open: boolean) {
   font-size: var(--sl-font-size-xs);
   color: var(--sl-text-primary);
   word-break: break-all;
+}
+
+.trust-dialog-candidate-info {
+  flex: 1;
+}
+
+.trust-dialog-candidate-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 24px;
+  width: 24px;
+  height: 24px;
+  margin-right: var(--sl-space-xs);
+  border-radius: var(--sl-radius-sm);
+  background: var(--sl-primary-bg);
+  color: var(--sl-primary);
+  vertical-align: middle;
 }
 
 .trust-dialog-error {
@@ -660,5 +1055,30 @@ function handleOpenChange(open: boolean) {
   color: var(--sl-error);
   line-height: 1.6;
   word-break: break-all;
+}
+
+@media (max-width: 640px) {
+  .trust-stepper {
+    grid-template-columns: 1fr;
+  }
+
+  .trust-step:not(:last-child)::after {
+    top: auto;
+    right: auto;
+    bottom: calc(var(--sl-space-sm) * -1 - 1px);
+    left: 21px;
+    width: 1px;
+    height: var(--sl-space-sm);
+  }
+
+  .trust-summary-heading {
+    flex-direction: column;
+    gap: var(--sl-space-xs);
+  }
+
+  .trust-dialog-field-row,
+  .trust-dialog-field-row--two {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 </style>

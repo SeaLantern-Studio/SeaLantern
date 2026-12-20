@@ -403,6 +403,14 @@ pub fn has_document(directory: &Path) -> bool {
     directory.join(DOCUMENT_FILE_NAME).is_file()
 }
 
+/// 实例文档路径是否被占用。
+///
+/// 迁移时不能只用 [`has_document`] 判断：如果用户创建了名为 `sl.json` 的目录，
+/// 文档写入同样会失败，但它并不是「可迁移」条目。
+pub fn document_path_is_occupied(directory: &Path) -> bool {
+    directory.join(DOCUMENT_FILE_NAME).exists()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

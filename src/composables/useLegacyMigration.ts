@@ -55,8 +55,11 @@ function openDialog(): void {
   if (migrating.value || dismissing.value) return;
   error.value = "";
   report.value = null;
+  status.value = null;
   dialogVisible.value = true;
-  if (!status.value) void refreshStatus();
+  // 旧版配置文件可能在应用外被测试脚本或用户修改；每次打开都重新读取，
+  // 避免弹窗沿用过期的「可迁移」状态。
+  void refreshStatus();
 }
 
 function closeDialog(): void {
@@ -100,6 +103,13 @@ async function migrate(): Promise<boolean> {
     error.value = i18n.t("legacy_migration.error_operation", {
       reason: handleError(reason, i18n.t("legacy_migration.error_context.migrate")),
     });
+    // 后端会在真正执行时再次检查目录，期间状态可能已经变化。
+    // 迁移失败后同步一次，避免错误提示和列表/按钮状态互相矛盾。
+    try {
+      status.value = await legacyMigrationApi.status();
+    } catch {
+      // 保留原始迁移错误；状态刷新失败不应覆盖更有用的错误信息。
+    }
     return false;
   } finally {
     migrating.value = false;

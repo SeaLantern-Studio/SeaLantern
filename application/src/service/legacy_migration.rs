@@ -26,7 +26,7 @@ use sealantern_contract::legacy_migration::{
 use sealantern_feature::config::instance::{
     DocumentStore, InstanceDocument, LEGACY_SERVERS_FILE_NAME, LegacyConfigError,
     LegacyServerInstance, LegacyServers, apply_register_extra_dir, apply_trust_and_unignore,
-    has_document, legacy_servers_candidates, read_legacy_servers,
+    document_path_is_occupied, has_document, legacy_servers_candidates, read_legacy_servers,
 };
 use sealantern_infra::platform::AppLayout;
 use uuid::Uuid;
@@ -123,6 +123,11 @@ impl CoreLegacyMigrationService {
         }
         if has_document(&directory) {
             return LegacyMigrationEntryState::AlreadyMigrated;
+        }
+        // `sl.json` 被同名目录或其它文件占用时，写入新文档一定会失败，
+        // 不能把它展示成「可迁移」，否则用户点击迁移后只能得到 nothing_to_migrate。
+        if document_path_is_occupied(&directory) {
+            return LegacyMigrationEntryState::Invalid;
         }
         match entry.to_document() {
             Ok(mapped) if mapped.document.validate().is_ok() => {
@@ -675,6 +680,24 @@ mod tests {
         assert_eq!(status.entries.len(), 1);
         assert_eq!(status.entries[0].state, LegacyMigrationEntryState::Migratable);
         assert!(!has_document(&server_dir), "status must not write sl.json");
+    }
+
+    #[tokio::test]
+    async fn status_does_not_offer_migration_when_sl_json_path_is_a_directory() {
+        let root = TempDir::new().unwrap();
+        let server_dir = root.path().join("srv").join("blocked");
+        tokio::fs::create_dir_all(server_dir.join("sl.json"))
+            .await
+            .unwrap();
+        write_legacy(root.path(), &format!("[{}]", legacy_entry("abc", "Blocked", &server_dir)))
+            .await;
+        let service = test_service(root.path()).await;
+
+        let status = service.status().await.expect("status");
+
+        assert!(!status.available, "a directory at sl.json blocks migration");
+        assert_eq!(status.entries.len(), 1);
+        assert_eq!(status.entries[0].state, LegacyMigrationEntryState::Invalid);
     }
 
     #[tokio::test]
