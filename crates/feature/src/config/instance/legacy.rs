@@ -367,18 +367,36 @@ impl LegacyServerInstance {
 /// 目录内路径保留完整相对层级（旧版本允许 `subdir/server.jar`）；目录外或
 /// 空路径回落到文件名，后者仍无法确定时返回 `None`——此时文档校验会因
 /// 非 `custom` 模式缺少启动目标而失败，由调用方分类为「不可迁移」。
+///
+/// 转换结果统一为 `/` 分隔：`sl.json` 是可移植文档，启动目标校验
+/// （`SafeRelativePath`）拒绝反斜杠，而旧配置在 Windows 上记录的正是
+/// `D:\...\sub\server.jar` 这类反斜杠路径，原样写回会让所有子目录内的
+/// 启动目标（Paper/Vanilla 的 `libraries/` 布局即如此）被判为不可迁移。
 fn relative_startup_target(directory: &Path, jar_path: &str) -> Option<PathBuf> {
     let jar_path = jar_path.trim();
     if jar_path.is_empty() {
         return None;
     }
     let jar_path = Path::new(jar_path);
-    if let Ok(relative) = jar_path.strip_prefix(directory)
+    let relative = if let Ok(relative) = jar_path.strip_prefix(directory)
         && !relative.as_os_str().is_empty()
     {
-        return Some(relative.to_path_buf());
+        relative.to_path_buf()
+    } else {
+        jar_path.file_name().map(PathBuf::from)?
+    };
+    Some(portable_path(&relative))
+}
+
+/// 把路径分隔符统一成 `/`，与 `SafeRelativePath` 的可移植性要求对齐。
+fn portable_path(path: &Path) -> PathBuf {
+    let mut components = Vec::new();
+    for component in path.components() {
+        if let std::path::Component::Normal(part) = component {
+            components.push(part.to_string_lossy().into_owned());
+        }
     }
-    jar_path.file_name().map(PathBuf::from)
+    PathBuf::from(components.join("/"))
 }
 
 /// 目录内是否已有实例文档（用于判定「已迁移」）。
@@ -487,6 +505,30 @@ mod tests {
 
         assert!(!mapped.document.id.as_str().trim().is_empty());
         assert_ne!(mapped.document.id.as_str(), "   ");
+    }
+
+    #[test]
+    fn nested_jar_target_is_portable_and_valid() {
+        let dir = PathBuf::from("/srv/mc/paper");
+        let entry = legacy("abc", &dir, &dir.join("libs").join("paper-1.20.4.jar"));
+
+        let mapped = entry.to_document().expect("legacy entry should map");
+
+        let target = mapped
+            .document
+            .startup
+            .target
+            .clone()
+            .expect("jar target should be set");
+        assert_eq!(target, PathBuf::from("libs/paper-1.20.4.jar"));
+        assert!(
+            !target.to_string_lossy().contains('\\'),
+            "portable target must not contain backslashes"
+        );
+        mapped
+            .document
+            .validate()
+            .expect("nested jar document should validate");
     }
 
     #[test]
