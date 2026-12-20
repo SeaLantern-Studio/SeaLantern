@@ -9,6 +9,8 @@ import ServerDefaultsCard from "@components/views/settings/ServerDefaultsCard.vu
 import NetworkSettingsCard from "@components/views/settings/NetworkSettingsCard.vue";
 import DeveloperModeCard from "@components/views/settings/DeveloperModeCard.vue";
 import SettingsActions from "@components/views/settings/SettingsActions.vue";
+import LegacyMigrationCard from "@components/views/settings/LegacyMigrationCard.vue";
+import LegacyMigrationDialog from "@components/instance/LegacyMigrationDialog.vue";
 import ImportSettingsModal from "@components/views/settings/ImportSettingsModal.vue";
 import ResetConfirmModal from "@components/views/settings/ResetConfirmModal.vue";
 import {
@@ -29,6 +31,7 @@ import {
 import { usePluginStore } from "@stores/pluginStore";
 import { useToast } from "cmzya-modern-ui";
 import { useLoading } from "@composables/useAsync";
+import { useLegacyMigration } from "@composables/useLegacyMigration";
 import {
   dispatchSettingsUpdate,
   SETTINGS_UPDATE_EVENT,
@@ -68,6 +71,22 @@ const fontsLoading = ref(false);
 const showImportModal = ref(false);
 const showResetConfirm = ref(false);
 
+// ── 旧版服务器配置迁移 ────────────────────────────────────────────────────────
+const {
+  status: legacyMigrationStatus,
+  error: legacyMigrationError,
+  dialogVisible: legacyMigrationDialogVisible,
+  report: legacyMigrationReport,
+  migrating: legacyMigrationMigrating,
+  dismissing: legacyMigrationDismissing,
+  hasEntries: legacyMigrationHasEntries,
+  openDialog: openLegacyMigrationDialog,
+  closeDialog: closeLegacyMigrationDialog,
+  refreshStatus: refreshLegacyMigrationStatus,
+  migrate: migrateLegacyConfig,
+  dismiss: dismissLegacyMigration,
+} = useLegacyMigration();
+
 const pluginStore = usePluginStore();
 
 // 主题被 theme-provider 插件接管时,颜色/主题选择项需要降级提示
@@ -100,7 +119,15 @@ const sectionTabs = computed(() => [
   { key: "actions", label: i18n.t("settings.actions") },
 ]);
 
+async function loadLegacyMigrationStatus() {
+  const succeeded = await refreshLegacyMigrationStatus();
+  if (!succeeded && legacyMigrationError.value) {
+    toast.error(legacyMigrationError.value);
+  }
+}
+
 onMounted(async () => {
+  void loadLegacyMigrationStatus();
   await loadSettings();
   await loadSystemFonts();
 });
@@ -655,6 +682,11 @@ async function handleImport(json: string) {
         </section>
 
         <section data-settings-section="actions" class="settings-section">
+          <LegacyMigrationCard
+            v-if="legacyMigrationHasEntries && legacyMigrationStatus"
+            :status="legacyMigrationStatus"
+            @review="openLegacyMigrationDialog"
+          />
           <SettingsActions
             @export="exportSettings"
             @import="showImportModal = true"
@@ -667,6 +699,20 @@ async function handleImport(json: string) {
     <ImportSettingsModal v-model:visible="showImportModal" @import="handleImport" />
 
     <ResetConfirmModal v-model:visible="showResetConfirm" @confirm="resetSettings" />
+
+    <!-- 旧版服务器配置迁移对话框 -->
+    <LegacyMigrationDialog
+      :visible="legacyMigrationDialogVisible"
+      :status="legacyMigrationStatus"
+      :report="legacyMigrationReport"
+      :migrating="legacyMigrationMigrating"
+      :dismissing="legacyMigrationDismissing"
+      :error="legacyMigrationError"
+      @close="closeLegacyMigrationDialog"
+      @retry="refreshLegacyMigrationStatus"
+      @migrate="migrateLegacyConfig"
+      @dismiss="dismissLegacyMigration"
+    />
   </div>
 </template>
 

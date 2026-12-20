@@ -12,8 +12,10 @@ import {
 import { systemApi } from "@api/system";
 import { isBrowserEnv } from "@api/tauri";
 import { i18n } from "@language";
+import { useLegacyMigration } from "@composables/useLegacyMigration";
 import { useServerStore } from "@stores/serverStore";
 import { handleError } from "@utils/errorHandler";
+import LegacyMigrationDialog from "@components/instance/LegacyMigrationDialog.vue";
 import TrustInspectionDialog from "@components/instance/TrustInspectionDialog.vue";
 
 interface DirectoryView {
@@ -39,6 +41,23 @@ const discoveryLoading = ref(false);
 const discoveryError = ref("");
 const actionError = ref("");
 const serverRefreshError = ref("");
+
+// ── 旧版服务器配置迁移 ────────────────────────────────────────────────────────
+const {
+  status: legacyMigrationStatus,
+  error: legacyMigrationError,
+  dialogVisible: legacyMigrationDialogVisible,
+  report: legacyMigrationReport,
+  migrating: legacyMigrationMigrating,
+  dismissing: legacyMigrationDismissing,
+  available: legacyMigrationAvailable,
+  migratableCount: legacyMigrationMigratableCount,
+  openDialog: openLegacyMigrationDialog,
+  closeDialog: closeLegacyMigrationDialog,
+  refreshStatus: refreshLegacyMigrationStatus,
+  migrate: migrateLegacyConfig,
+  dismiss: dismissLegacyMigration,
+} = useLegacyMigration();
 const actionBusy = ref("");
 const searchQuery = ref("");
 const scanning = ref(false);
@@ -436,8 +455,24 @@ async function handleTrust(draft: TrustDraft) {
   }
 }
 
+async function loadLegacyMigrationStatus() {
+  const succeeded = await refreshLegacyMigrationStatus();
+  if (!succeeded && legacyMigrationError.value) {
+    toast.error(legacyMigrationError.value);
+  }
+}
+
+async function handleLegacyMigrationDismiss() {
+  const succeeded = await dismissLegacyMigration();
+  // 弹窗内的失败由弹窗自己展示；顶部提示条的失败用 toast 提示。
+  if (!succeeded && !legacyMigrationDialogVisible.value && legacyMigrationError.value) {
+    toast.error(legacyMigrationError.value);
+  }
+}
+
 onMounted(() => {
   void loadDiscovery();
+  void loadLegacyMigrationStatus();
 });
 </script>
 
@@ -457,6 +492,46 @@ onMounted(() => {
         </cmz-button>
       </div>
       <p v-if="actionError" class="instance-path-error" role="alert">{{ actionError }}</p>
+      <!-- 旧版服务器配置迁移提示条（仅存在可迁移旧配置且用户未关闭提示时显示） -->
+      <cmz-card
+        v-if="legacyMigrationAvailable && legacyMigrationStatus"
+        class="instance-legacy-banner"
+        variant="solid"
+      >
+        <div class="legacy-banner">
+          <span class="legacy-banner__icon" aria-hidden="true">
+            <AlertTriangle :size="20" />
+          </span>
+          <div class="legacy-banner__body">
+            <h3>{{ i18n.t("legacy_migration.banner_title") }}</h3>
+            <p>
+              {{
+                i18n.t("legacy_migration.banner_summary", {
+                  count: String(legacyMigrationMigratableCount),
+                })
+              }}
+            </p>
+          </div>
+          <div class="instance-actions">
+            <cmz-button
+              variant="ghost"
+              size="sm"
+              :loading="legacyMigrationDismissing"
+              :disabled="legacyMigrationDismissing || legacyMigrationMigrating"
+              @click="handleLegacyMigrationDismiss"
+            >
+              {{ i18n.t("legacy_migration.action_dismiss") }}
+            </cmz-button>
+            <cmz-button
+              size="sm"
+              :disabled="legacyMigrationDismissing || legacyMigrationMigrating"
+              @click="openLegacyMigrationDialog"
+            >
+              {{ i18n.t("legacy_migration.action_review") }}
+            </cmz-button>
+          </div>
+        </div>
+      </cmz-card>
       <cmz-card v-if="hasIssues" class="instance-issues-card" variant="solid" padding="none">
         <details class="instance-card" :open="sectionOpen(visibleIssueCount, true)">
           <summary class="instance-card__summary">
@@ -934,6 +1009,20 @@ onMounted(() => {
       @retry="loadTrustInspection"
       @trust="handleTrust"
     />
+
+    <!-- 旧版服务器配置迁移对话框 -->
+    <LegacyMigrationDialog
+      :visible="legacyMigrationDialogVisible"
+      :status="legacyMigrationStatus"
+      :report="legacyMigrationReport"
+      :migrating="legacyMigrationMigrating"
+      :dismissing="legacyMigrationDismissing"
+      :error="legacyMigrationError"
+      @close="closeLegacyMigrationDialog"
+      @retry="refreshLegacyMigrationStatus"
+      @migrate="migrateLegacyConfig"
+      @dismiss="handleLegacyMigrationDismiss"
+    />
   </div>
 </template>
 
@@ -1002,6 +1091,46 @@ onMounted(() => {
 .instance-management :deep(.instance-issues-card.cmz-card--solid) {
   border-color: color-mix(in srgb, var(--sl-warning) 35%, var(--sl-border));
   background: var(--sl-warning-bg);
+}
+
+.instance-management :deep(.instance-legacy-banner.cmz-card--solid) {
+  border-color: color-mix(in srgb, var(--sl-warning) 35%, var(--sl-border));
+  background: var(--sl-warning-bg);
+}
+
+.legacy-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sl-space-sm);
+}
+
+.legacy-banner__icon {
+  display: inline-flex;
+  flex-shrink: 0;
+  color: var(--sl-warning);
+}
+
+.legacy-banner__body {
+  display: flex;
+  flex: 1 1 240px;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.legacy-banner__body h3 {
+  margin: 0;
+  color: var(--sl-text-primary);
+  font-size: var(--sl-font-size-sm);
+  font-weight: 600;
+}
+
+.legacy-banner__body p {
+  color: var(--sl-text-secondary);
+  font-size: var(--sl-font-size-xs);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
 }
 
 .instance-card__heading,

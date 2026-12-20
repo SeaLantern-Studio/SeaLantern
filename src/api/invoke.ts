@@ -88,6 +88,10 @@ const axumRouteMap: Record<string, AxumRoute> = {
     path: () => "/instance-registry/extra-dirs",
     body: (a) => ({ path: a.path }),
   },
+  // 旧版实例配置迁移
+  legacy_migration_status: { method: "GET", path: () => "/legacy-migration" },
+  migrate_legacy_config: { method: "POST", path: () => "/legacy-migration" },
+  dismiss_legacy_migration: { method: "POST", path: () => "/legacy-migration/dismiss" },
   server_status: {
     method: "GET",
     path: (a) => `/instances/${encodeURIComponent(String(a.id))}/status`,
