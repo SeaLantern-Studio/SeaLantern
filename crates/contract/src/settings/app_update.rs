@@ -75,6 +75,8 @@ pub struct PartialAppPreferences {
     pub max_log_lines: Option<u32>,
     pub console_drop_empty_line: Option<bool>,
 
+    pub automation_skip_keep: Option<u32>,
+
     pub background_image: Option<String>,
     pub background_opacity: Option<f32>,
     pub background_blur: Option<u32>,
@@ -176,6 +178,9 @@ impl PartialAppPreferences {
         }
         if let Some(value) = self.console_drop_empty_line {
             target.console_drop_empty_line = value;
+        }
+        if let Some(value) = self.automation_skip_keep {
+            target.automation_skip_keep = value;
         }
         if let Some(value) = &self.background_image {
             target.background_image.clone_from(value);
@@ -286,6 +291,7 @@ impl PartialAppPreferences {
             && self.console_letter_spacing.is_none()
             && self.max_log_lines.is_none()
             && self.console_drop_empty_line.is_none()
+            && self.automation_skip_keep.is_none()
             && self.background_image.is_none()
             && self.background_opacity.is_none()
             && self.background_blur.is_none()

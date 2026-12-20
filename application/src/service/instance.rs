@@ -138,9 +138,8 @@ impl CoreInstanceService {
             .find(|item| item.instance.document.id.as_str() == id.as_str())
     }
 
-    /// 受信任实例的目录列表，供实例文档级访问者（cron/备份等）按
-    /// `DocumentStore` 打开 `sl.json`。未标记/已忽略的实例不在列——
-    /// 它们的任务不应被自动调度执行。
+    /// 受信任实例的目录列表，供按实例目录存数据的模块（自动任务/备份等）使用。
+    /// 未标记/已忽略的实例不在列——它们的任务不应被自动调度执行。
     pub(crate) async fn trusted_instance_dirs(&self) -> Result<Vec<PathBuf>, InstanceError> {
         let scan = self.scan().await?;
         Ok(scan
@@ -1242,10 +1241,9 @@ fn parse_dir_path(path: &str) -> Result<PathBuf, InstanceError> {
 
 /// 用 `current`（锁内最新文档）的运行期字段覆盖 `target` 的同名字段。
 ///
-/// 定时任务、最近启动时间与元数据快照由运行期写入；接管/回滚时若直接采用扫描
+/// 最近启动时间与元数据快照由运行期写入；接管/回滚时若直接采用扫描
 /// 快照，会把扫描之后发生的这些写入回退掉。
 fn keep_runtime_fields(target: &mut InstanceDocument, current: &mut InstanceDocument) {
-    target.cron = std::mem::take(&mut current.cron);
     target.last_started_at_unix_secs = current.last_started_at_unix_secs;
     target.server_metadata = current.server_metadata.take();
 }
@@ -1674,11 +1672,9 @@ mod tests {
     use sealantern_core::instance::{LocalLaunch, StartupMode};
     use sealantern_core::provisioning::ImportExistingServerRequest;
     use sealantern_feature::config::SettingsManager;
-    use sealantern_feature::config::instance::InstanceCronEntry;
     use sealantern_feature::config::instance::apply_trust;
 
     use sealantern_contract::InstanceServiceError;
-    use sealantern_contract::cron::CronTaskAction;
 
     use super::*;
 
@@ -1764,28 +1760,10 @@ mod tests {
         let created = service.create(spec).await.expect("create");
         assert_eq!(created.directory, dir);
 
-        // 挂一条定时任务：接管不得丢弃按目录归属的任务。
-        {
-            let mut store = DocumentStore::load(DocumentStore::path_for(&dir))
-                .await
-                .expect("load document");
-            store
-                .update(|document| {
-                    document.cron.push(InstanceCronEntry {
-                        id: "nightly".into(),
-                        name: "nightly restart".into(),
-                        cron_expression: "0 4 * * *".into(),
-                        action: CronTaskAction::Restart,
-                        enabled: true,
-                        last_run_at: None,
-                        next_run_at: None,
-                        last_error: None,
-                    });
-                    Ok(true)
-                })
-                .await
-                .expect("append cron task");
-        }
+        // 自动任务存在目录里自己的文件中：接管不能丢掉它们
+        let task_file = dir.join(".sealantern/automation/tasks/nightly.yaml");
+        std::fs::create_dir_all(task_file.parent().unwrap()).expect("task dir");
+        std::fs::write(&task_file, "version: 1\n").expect("task file");
 
         service.delete(&created.id).await.expect("delete");
         assert!(service.list().await.expect("list").is_empty());
@@ -1814,13 +1792,7 @@ mod tests {
             .await
             .expect("reload document");
         assert_eq!(store.get().id, created.id);
-        // 逐字段核对：只看数量会漏掉「旧任务被另一个单条任务替换」的情况。
-        let cron = &store.get().cron;
-        assert_eq!(cron.len(), 1, "接管不得丢弃既有定时任务");
-        assert_eq!(cron[0].id, "nightly");
-        assert_eq!(cron[0].name, "nightly restart");
-        assert_eq!(cron[0].cron_expression, "0 4 * * *");
-        assert_eq!(cron[0].action, CronTaskAction::Restart);
+        assert_eq!(std::fs::read_to_string(&task_file).expect("task file kept"), "version: 1\n");
 
         // 名单回到一致状态：信任、无 pending、无孤儿。
         let discovery = service.discovery().await.expect("discovery");
@@ -2242,23 +2214,13 @@ mod tests {
         let dir = root.path().join("instances").join("zeta");
         write_sl_json(&dir, "zeta").await;
 
-        // 造一条运行期写入的定时任务，确认信任不会把它冲掉。
+        // 造一个运行期写入的时间戳，确认信任不会把它冲掉。
         let mut store = DocumentStore::load(DocumentStore::path_for(&dir))
             .await
             .expect("load document");
         store
             .update(|document| {
                 document.created_at_unix_secs = Some(1_700_000_000);
-                document.cron.push(InstanceCronEntry {
-                    id: "nightly".into(),
-                    name: "nightly restart".into(),
-                    cron_expression: "0 4 * * *".into(),
-                    action: CronTaskAction::Restart,
-                    enabled: true,
-                    last_run_at: None,
-                    next_run_at: None,
-                    last_error: None,
-                });
                 Ok(true)
             })
             .await
@@ -2288,8 +2250,6 @@ mod tests {
         // 身份与运行期字段保持原样。
         assert_eq!(document.id.as_str(), "zeta");
         assert_eq!(document.created_at_unix_secs, Some(1_700_000_000));
-        assert_eq!(document.cron.len(), 1);
-        assert_eq!(document.cron[0].id, "nightly");
 
         let discovery = service.discovery().await.expect("discovery");
         assert_eq!(discovery.trusted.len(), 1);

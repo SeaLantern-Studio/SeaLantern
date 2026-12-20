@@ -382,7 +382,6 @@ mod tests {
                     port: 25565,
                     ..StartupSpec::default()
                 },
-                cron: Vec::new(),
                 server_metadata: None,
                 created_at_unix_secs: None,
                 last_started_at_unix_secs: None,

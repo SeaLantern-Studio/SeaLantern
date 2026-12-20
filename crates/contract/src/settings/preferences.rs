@@ -29,6 +29,8 @@ pub struct AppPreferences {
     pub console_letter_spacing: i32,
     pub max_log_lines: u32,
     pub console_drop_empty_line: bool,
+    /// 每个自动任务最多保留几条未执行记录。
+    pub automation_skip_keep: u32,
     pub background_image: String,
     pub background_opacity: f32,
     pub background_blur: u32,
@@ -81,6 +83,7 @@ impl Default for AppPreferences {
             console_letter_spacing: 0,
             max_log_lines: 5000,
             console_drop_empty_line: true,
+            automation_skip_keep: 500,
             background_image: String::new(),
             background_opacity: 0.3,
             background_blur: 0,
@@ -136,6 +139,7 @@ impl AppPreferences {
             console_letter_spacing: settings.console_letter_spacing,
             max_log_lines: settings.max_log_lines,
             console_drop_empty_line: settings.console_drop_empty_line,
+            automation_skip_keep: settings.automation_skip_keep,
             background_image: settings.background_image.clone(),
             background_opacity: settings.background_opacity,
             background_blur: settings.background_blur,
@@ -192,6 +196,7 @@ impl AppPreferences {
         settings.console_letter_spacing = self.console_letter_spacing;
         settings.max_log_lines = self.max_log_lines;
         settings.console_drop_empty_line = self.console_drop_empty_line;
+        settings.automation_skip_keep = self.automation_skip_keep;
         settings.background_image.clone_from(&self.background_image);
         settings.background_opacity = self.background_opacity;
         settings.background_blur = self.background_blur;

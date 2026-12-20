@@ -7,7 +7,8 @@ use sealantern_application::service::CoreSettingsService;
 use sealantern_application::services::AppServices;
 use sealantern_contract::SettingsServiceError;
 use sealantern_contract::settings::{
-    AppPreferences, PartialAppPreferences, PreferencesUpdateResult, SettingsOverview,
+    AppPreferences, NUMBER_LIMITS, NumberLimit, PartialAppPreferences, PreferencesUpdateResult,
+    SettingsOverview,
 };
 use tauri::{AppHandle, Manager, State};
 
@@ -32,6 +33,15 @@ pub async fn get_settings(
     services: State<'_, AppServices>,
 ) -> Result<AppPreferences, SettingsServiceError> {
     settings_service(&services).preferences().await
+}
+
+/// 设置页直接输入数字的几项的取值范围（后端保存时按同一份检查）：设置页在输入框下提示用。
+#[tauri::command(rename_all = "snake_case")]
+pub async fn get_settings_number_limits() -> std::collections::BTreeMap<String, NumberLimit> {
+    NUMBER_LIMITS
+        .iter()
+        .map(|(field, limit)| ((*field).to_owned(), *limit))
+        .collect()
 }
 
 /// 替换基础偏好。保留命令参数名 `settings` 以兼容旧前端请求形状。
@@ -101,8 +111,10 @@ pub async fn get_system_fonts(
     settings_service(&services).system_fonts().await
 }
 
+/// 设置变了以后同步给桌面端：自动轻量模式、托盘菜单的语言。
 fn sync_auto_lightweight(app: &AppHandle, settings: &AppPreferences) {
     app.state::<AutoLightweightState>()
         .configure(settings.auto_lightweight_minutes);
     tray::schedule_auto_lightweight(app);
+    tray::set_language(app, &settings.language);
 }

@@ -14,8 +14,8 @@ pub use discovery::{
     probe_dir,
 };
 pub use document::{
-    CURRENT_SCHEMA_VERSION, CoreSpec, DOCUMENT_FILE_NAME, DocumentStore, InstanceCronEntry,
-    InstanceDocument, MemorySpec, StartupSpec,
+    CURRENT_SCHEMA_VERSION, CoreSpec, DOCUMENT_FILE_NAME, DocumentStore, InstanceDocument,
+    MemorySpec, StartupSpec,
 };
 pub use error::DocumentError;
 pub use legacy::{

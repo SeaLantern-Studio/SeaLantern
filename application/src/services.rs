@@ -10,15 +10,16 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::error::InstanceError;
+use crate::host::HostCapabilities;
 use crate::plugin::{ApplicationPluginReadHost, CorePluginService, PluginServiceError};
 use crate::port::OnlineTunnelService;
 use crate::service::{
-    CoreBackupService, CoreConsoleService, CoreCronTaskService, CoreDownloadService,
+    CoreAutomationService, CoreBackupService, CoreConsoleService, CoreDownloadService,
     CoreInstanceService, CoreJavaService, CoreLegacyMigrationService, CoreOnlineTunnelService,
     CorePlayerPositionService, CorePlayerService, CoreProvisioningService,
     CoreServerCatalogService, CoreServerConfigService, CoreServerPluginService, CoreServerService,
     CoreServerStartupService, CoreSettingsService, CoreSystemService, CoreUpdateCheckService,
-    CoreUpdateInstallService, CoreWorldMapService, InstanceRegistryAccess, ProxyMonitoringService,
+    CoreUpdateInstallService, CoreWorldMapService, ProxyMonitoringService, ServerHost,
 };
 
 /// 应用服务聚合句柄；由宿主 composition root 创建并显式传递。
@@ -34,6 +35,8 @@ pub struct AppServices {
 /// 中通过 [`AppServices`] 访问，无需引入新的全局访问函数。
 pub struct AppServicesInner {
     background_started: AtomicBool,
+    /// 宿主有哪些能力（入口说明）。
+    host_capabilities: HostCapabilities,
     /// 服务器备份管理服务。
     pub backup: Arc<CoreBackupService>,
     /// 下载任务管理服务。
@@ -60,8 +63,8 @@ pub struct AppServicesInner {
     pub server_startup: Arc<CoreServerStartupService>,
     /// 服务器控制台日志服务。
     pub console: Arc<CoreConsoleService>,
-    /// 服务器定时任务服务。
-    pub cron: Arc<CoreCronTaskService>,
+    /// 服务器自动任务服务。
+    pub automation: Arc<CoreAutomationService>,
     /// 设置信息服务。
     pub settings: Arc<CoreSettingsService>,
     /// 系统代理轮询服务。
@@ -86,9 +89,9 @@ impl AppServices {
     /// 从既有设置服务构造句柄（供宿主装配和测试注入）。
     ///
     /// 实例服务依赖设置服务提供目录布局与名单，必须由同一份 `settings`
-    /// 派生；服务器进程服务共享同一实例服务句柄。
-    pub fn from_inner(settings: Arc<CoreSettingsService>) -> Self {
-        let registry = Arc::new(InstanceRegistryAccess::new(settings.config_store()));
+    /// 派生；服务器进程服务共享同一实例服务句柄。`capabilities` 是宿主有哪些能力。
+    pub fn from_inner(settings: Arc<CoreSettingsService>, capabilities: HostCapabilities) -> Self {
+        let registry = settings.instance_registry_access();
         let instance = Arc::new(CoreInstanceService::with_registry_access(registry.clone()));
         let legacy_migration = Arc::new(CoreLegacyMigrationService::new(
             instance.clone(),
@@ -97,17 +100,28 @@ impl AppServices {
             instance.mutation_lock(),
         ));
         let server = Arc::new(CoreServerService::new(instance.clone(), settings.clone()));
+        let backup =
+            Arc::new(CoreBackupService::new(instance.clone(), server.clone(), settings.clone()));
+        let automation = CoreAutomationService::new(
+            instance.clone(),
+            ServerHost {
+                server: server.clone(),
+                settings: settings.clone(),
+                backup: backup.clone(),
+            },
+            capabilities,
+        );
+        // 恢复备份前停下这台服务器的自动任务，恢复后重新读
+        let hook: Arc<dyn crate::service::RestoreHook> = automation.clone();
+        backup.set_restore_hook(Arc::downgrade(&hook));
         Self {
             inner: Arc::new(AppServicesInner {
                 background_started: AtomicBool::new(false),
-                backup: Arc::new(CoreBackupService::new(
-                    instance.clone(),
-                    server.clone(),
-                    settings.clone(),
-                )),
+                host_capabilities: capabilities,
+                backup: backup.clone(),
                 download: Arc::new(CoreDownloadService::new()),
                 console: Arc::new(CoreConsoleService::new(instance.clone())),
-                cron: Arc::new(CoreCronTaskService::new(server.clone(), instance.clone())),
+                automation,
                 system: Arc::new(CoreSystemService::new(
                     instance.clone(),
                     server.clone(),
@@ -142,10 +156,18 @@ impl AppServices {
     /// 状态显式传给 handler / command，而不是在业务代码中重复构造。
     ///
     /// 设置服务先行就绪（实例目录布局/名单的读取来源），实例服务由此派生。
-    pub async fn build() -> Result<Self, InstanceError> {
-        let services = Self::from_inner(Arc::new(CoreSettingsService::new()));
+    ///
+    /// `capabilities` 是这个宿主有哪些能力（见 [`HostCapabilities`]），每个入口必须说明，
+    /// 之后不变。
+    pub async fn build(capabilities: HostCapabilities) -> Result<Self, InstanceError> {
+        let services = Self::from_inner(Arc::new(CoreSettingsService::new()), capabilities);
         services.start_background_services().await;
         Ok(services)
+    }
+
+    /// 宿主有哪些能力（入口在 [`Self::build`] 时说明）。
+    pub fn host_capabilities(&self) -> HostCapabilities {
+        self.inner.host_capabilities
     }
 
     /// 访问服务器备份管理服务（`Arc` 共享句柄，clone 廉价）。
@@ -240,18 +262,19 @@ impl AppServices {
 
     /// 停止由服务容器启动的后台任务并关闭活动在线隧道。
     ///
-    /// 所有步骤都是幂等的；Cron 和代理监控的停止不会失败，在线隧道的
+    /// 所有步骤都是幂等的；自动任务、服务器退出检查和代理监控的停止不会失败，在线隧道的
     /// 底层错误则返回给宿主记录。宿主退出前应调用此方法，而不是依赖
     /// 丢弃句柄触发后台任务结束。
     pub async fn shutdown(&self) -> Result<(), sealantern_contract::OnlineTunnelServiceError> {
-        self.inner.cron.stop_scheduler().await;
+        self.inner.automation.stop_scheduler().await;
+        self.inner.server.stop_exit_watcher();
         self.inner.proxy_monitoring.stop().await;
         self.inner.online_tunnel.shutdown().await
     }
 
-    /// 访问服务器定时任务服务（`Arc` 共享句柄，clone 廉价）。
-    pub fn cron(&self) -> &Arc<CoreCronTaskService> {
-        &self.inner.cron
+    /// 访问服务器自动任务服务（`Arc` 共享句柄，clone 廉价）。
+    pub fn automation(&self) -> &Arc<CoreAutomationService> {
+        &self.inner.automation
     }
 
     async fn start_background_services(&self) {
@@ -265,10 +288,11 @@ impl AppServices {
         }
         // 删除上次运行中断（崩溃或下载途中退出）时留下、超过一天没修改的下载临时文件。
         tokio::task::spawn_blocking(sealantern_infra::download::cleanup_stale_parts);
-        if self.inner.cron.start_scheduler().await {
+        self.inner.server.start_exit_watcher();
+        if self.inner.automation.start_scheduler().await {
             tracing::info!(
-                target: "sealantern.application.cron_task",
-                "cron scheduler started"
+                target: "sealantern.application.automation",
+                "automation scheduler started"
             );
         }
     }

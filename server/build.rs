@@ -6,7 +6,11 @@
 fn main() {
     // dist 哨兵契约：axctl build 在 vite build 后写 ../dist/.axctl-sentinel，
     // 声明监控它使 cargo 感知前端变化 → 重编主 crate → frontend! 重读 dist。
-    println!("cargo:rerun-if-changed=../dist/.axctl-sentinel");
+    // 哨兵只在 axctl build 之后才有；cargo 把不存在的监控文件当作每次都变了，
+    // 所以只在它存在时声明。之后才写出的哨兵由下面的 dist 目录监控发现。
+    if std::path::Path::new("../dist/.axctl-sentinel").exists() {
+        println!("cargo:rerun-if-changed=../dist/.axctl-sentinel");
+    }
     println!("cargo:rerun-if-changed=../dist");
 
     #[cfg(target_os = "windows")]

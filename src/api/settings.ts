@@ -7,6 +7,7 @@ export type SettingsGroup =
   | "Network"
   | "ServerDefaults"
   | "Console"
+  | "Automation"
   | "Appearance"
   | "Window"
   | "Developer"
@@ -45,6 +46,8 @@ export interface AppPreferences {
   console_letter_spacing: number;
   max_log_lines: number;
   console_drop_empty_line: boolean;
+  /** 每个自动任务最多保留几条未执行记录。 */
+  automation_skip_keep: number;
   cached_java_list: JavaInfo[];
   background_image: string;
   background_opacity: number;
@@ -101,6 +104,7 @@ export interface PartialSettings {
   console_letter_spacing?: number;
   max_log_lines?: number;
   console_drop_empty_line?: boolean;
+  automation_skip_keep?: number;
   cached_java_list?: JavaInfo[];
   background_image?: string;
   background_opacity?: number;
@@ -139,12 +143,28 @@ export interface UpdateSettingsResult {
   changed_groups: SettingsGroup[];
 }
 
+/** 设置页直接输入数字的几项的取值范围（含两端），保存时后端按同一份检查。 */
+export interface NumberLimit {
+  min: number;
+  max: number;
+}
+
 export const settingsApi = {
   async get(): Promise<AppPreferences> {
     return invoke("get_settings");
   },
   async replace(preferences: AppPreferences): Promise<UpdateSettingsResult> {
     return invoke("update_settings", { settings: preferences });
+  },
+  /** 键是设置项字段名（如 default_port）。网页端没有这个接口，拿不到时为空，只靠保存时的检查。 */
+  async numberLimits(): Promise<Record<string, NumberLimit>> {
+    return invoke("get_settings_number_limits", {}, { silent: true, defaultValue: {} });
+  },
+  async save(settings: AppSettings): Promise<void> {
+    await this.replace(settings);
+  },
+  async saveWithDiff(settings: AppSettings): Promise<UpdateSettingsResult> {
+    return this.replace(settings);
   },
   async updatePartial(partial: PartialSettings): Promise<UpdateSettingsResult> {
     return invoke("update_settings_partial", { partial });

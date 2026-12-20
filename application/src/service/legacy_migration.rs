@@ -577,7 +577,7 @@ mod tests {
             .await
             .expect("load settings manager");
         let settings = Arc::new(CoreSettingsService::with_manager(manager));
-        let registry = Arc::new(InstanceRegistryAccess::new(settings.config_store()));
+        let registry = settings.instance_registry_access();
         let instance = Arc::new(CoreInstanceService::with_registry_access(registry.clone()));
         let instance_ops = instance.mutation_lock();
         CoreLegacyMigrationService::new(instance, settings, registry, instance_ops)

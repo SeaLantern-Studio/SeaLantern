@@ -353,7 +353,6 @@ impl LegacyServerInstance {
                 },
                 port: if self.port == 0 { 25565 } else { self.port },
             },
-            cron: Vec::new(),
             server_metadata: None,
             created_at_unix_secs: (self.created_at != 0).then_some(self.created_at),
             last_started_at_unix_secs: self.last_started_at,
