@@ -157,7 +157,6 @@ const axumRouteMap: Record<string, AxumRoute> = {
   "server.forceStop": {
     method: "POST",
     path: (a) => `/instances/${encodeURIComponent(String(a.id))}/force-stop`,
-    body: (a) => ({ confirmationToken: a.confirmationToken }),
   },
   "server.console.send": {
     method: "POST",

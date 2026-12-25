@@ -182,8 +182,7 @@ async function forceStopAllServers(): Promise<void> {
       if (statuses[i].status !== "Running") {
         return;
       }
-      const prep = await serverApi.prepareForceStop(server.id);
-      await serverApi.forceStop(server.id, prep.token);
+      await serverApi.forceStop(server.id);
     }),
   );
 }
