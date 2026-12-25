@@ -48,14 +48,8 @@ pub fn build_router(services: AppServices, assets: FrontendAssets<'static>) -> R
         .route("/instances/{id}/start", post(handlers::start_server))
         .route("/instances/{id}/restart", post(handlers::restart_server))
         .route("/instances/{id}/stop", post(handlers::stop_server))
-        .route(
-            "/instances/{id}/force-stop",
-            post(handlers::force_stop_server),
-        )
-        .route(
-            "/instances/{id}/command",
-            post(handlers::send_server_command),
-        )
+        .route("/instances/{id}/force-stop", post(handlers::force_stop_server))
+        .route("/instances/{id}/command", post(handlers::send_server_command))
         .route("/instances/{id}/logs", get(handlers::console_logs))
         // ── 嵌套子资源（世界地图） ──
         .route("/instances/{id}/map", get(handlers::world_map_image))
