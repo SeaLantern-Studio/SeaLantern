@@ -1333,6 +1333,8 @@ mod tests {
             .await
             .expect("create instance");
         let service = CoreServerService::new(instances, settings);
+        // cat 用不到 Java：当作已经扫描过、本机没有，免得启动时去扫描系统目录，文件多的机器上会很慢
+        *service.java_installations.lock().expect("java cache") = Some(Vec::new());
         let id = InstanceId::new("echo").expect("valid id");
 
         service.start(&id).await.expect("start");
