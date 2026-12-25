@@ -31,6 +31,7 @@ const props = withDefaults(defineProps<Props>(), {
 
 const emit = defineEmits<{
   (e: "command", text: string): void;
+  (e: "overwrite", text: string): void;
 }>();
 
 const listRef = useTemplateRef<InstanceType<typeof ConsoleLogList>>("list");
@@ -51,7 +52,11 @@ function revealLine(id: number): void {
   listRef.value?.revealLine(id);
 }
 
-defineExpose({ doScroll, revealLine });
+function fillCommand(command: string): void {
+  inputRef.value?.fill(command);
+}
+
+defineExpose({ doScroll, revealLine, fillCommand });
 </script>
 
 <template>
@@ -72,6 +77,7 @@ defineExpose({ doScroll, revealLine });
     :history="history"
     :completion-md="completionMd"
     @command="(text: string) => emit('command', text)"
+    @overwrite="(text: string) => emit('overwrite', text)"
   >
     <template #prefix>
       <slot name="input-prefix" />

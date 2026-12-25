@@ -848,14 +848,9 @@ body .sl-popover-panel:has(.console-settings-panel) {
     border-color var(--sl-transition-fast);
 }
 
-.console-quick:hover:not(:disabled) {
+.console-quick:hover {
   color: var(--sl-primary);
   border-color: var(--sl-primary);
-}
-
-.console-quick:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
 }
 
 .console-quick-panel {

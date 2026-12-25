@@ -436,7 +436,6 @@
     "back_to_bottom": "Retour en bas",
     "waiting_for_output": "En attente de sortie...",
     "quick_commands": "Commandes rapides",
-    "server_not_running_hint": "Le serveur ne tourne pas, impossible d'envoyer la commande",
     "custom": "Personnalisé :",
     "starting": "Démarrage",
     "stopping": "Arrêt en cours",

@@ -436,7 +436,6 @@
     "back_to_bottom": "Вниз",
     "waiting_for_output": "Ожидание вывода...",
     "quick_commands": "Быстрые команды",
-    "server_not_running_hint": "Сервер не запущен, команды не работают",
     "custom": "Свои:",
     "starting": "Запускается",
     "stopping": "Останавливается",

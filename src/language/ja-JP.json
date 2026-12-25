@@ -436,7 +436,6 @@
     "back_to_bottom": "最下部へ",
     "waiting_for_output": "出力待ち...",
     "quick_commands": "クイックコマンド",
-    "server_not_running_hint": "サーバーが実行されていません。コマンドを送信できません",
     "custom": "カスタム:",
     "starting": "起動中",
     "stopping": "停止中",

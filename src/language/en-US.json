@@ -500,7 +500,6 @@
       "back_to_bottom": "Back to bottom",
       "waiting_for_output": "Waiting for output...",
       "quick_commands": "Quick Commands",
-      "server_not_running_hint": "Server not running, cannot send commands",
       "custom": "Custom:",
       "starting": "Starting",
       "stopping": "Stopping",

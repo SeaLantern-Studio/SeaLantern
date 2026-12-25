@@ -30,6 +30,8 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (e: "command", text: string): void;
+  /** 没发送的内容被 fill 覆盖了，要记进历史，按 ↑ 才找得回。 */
+  (e: "overwrite", text: string): void;
 }>();
 
 const rootRef = useTemplateRef<HTMLElement>("root");
@@ -198,6 +200,16 @@ function send() {
   emit("command", command);
 }
 
+/** 填入一条命令等用户发送，覆盖原来的内容。 */
+function fill(command: string) {
+  const previous = text.value;
+  closeList(false);
+  recalled = null;
+  if (previous.trim() && previous !== command) emit("overwrite", previous);
+  replaceText(command);
+  focus();
+}
+
 function onKeydown(event: KeyboardEvent) {
   // 输入法组字时的按键是给输入法用的
   if (event.isComposing) return;
@@ -234,7 +246,7 @@ function onPaste(event: ClipboardEvent) {
   document.execCommand("insertText", false, toSingleLine(pasted));
 }
 
-defineExpose({ focus });
+defineExpose({ focus, fill });
 </script>
 
 <template>

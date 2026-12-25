@@ -188,9 +188,11 @@ const quickCommandGroups = computed(() => [
   ],
 ]);
 
+/** 服务器在运行就直接发送，否则填进输入框，等用户自己发送。 */
 function runQuickCommand(cmd: string) {
   quickCommandsOpen.value = false;
-  void sendCommand(cmd);
+  if (isRunning.value) void sendCommand(cmd);
+  else consoleOutputRef.value?.fillCommand(cmd);
 }
 
 // 命令补全 MD（Minecraft 原版常用命令）
@@ -864,11 +866,9 @@ function handleStopMenu(item: { id: string | number }) {
   else void handleStop();
 }
 
-/** 仅运行中的服务器能接收命令：未运行时直接拦截，避免无效请求与状态错乱 */
-const canSendCommand = computed(() => isRunning.value);
-
-watch(canSendCommand, (allowed) => {
-  if (!allowed) quickCommandsOpen.value = false;
+// 点快捷指令是发送还是填入取决于是否在运行，状态变了就收起面板，免得本想填入却发了出去
+watch(isRunning, () => {
+  quickCommandsOpen.value = false;
 });
 
 async function refreshServerStatus() {
@@ -1049,14 +1049,23 @@ function showUnloggedError(error: unknown) {
   if (!logged) toast.error(handleError(error));
 }
 
-async function sendCommand(cmd?: string) {
-  const command = (cmd || commandInput.value).trim();
-  const sid = serverId.value;
-  if (!command || !sid) return;
+function rememberCommand(command: string) {
   commandHistory.value.push(command);
   if (commandHistory.value.length > 500) {
     commandHistory.value.splice(0, commandHistory.value.length - 500);
   }
+}
+
+/** 被快捷指令覆盖的内容；刚从历史里翻出来的最后一条不重复记。 */
+function rememberOverwritten(text: string) {
+  if (commandHistory.value.at(-1) !== text) rememberCommand(text);
+}
+
+async function sendCommand(cmd?: string) {
+  const command = (cmd || commandInput.value).trim();
+  const sid = serverId.value;
+  if (!command || !sid) return;
+  rememberCommand(command);
   historyIndex.value = -1;
   try {
     await serverApi.sendCommand(sid, command);
@@ -1329,6 +1338,7 @@ function deleteCommand() {}
             :log-style="logStyle"
             :show-line-number="showLineNumber"
             @command="sendCommand"
+            @overwrite="rememberOverwritten"
           >
             <template #input-prefix>
               <SLPopover v-model:open="quickCommandsOpen">
@@ -1336,8 +1346,6 @@ function deleteCommand() {}
                   <button
                     type="button"
                     class="console-quick"
-                    :disabled="!canSendCommand"
-                    :title="canSendCommand ? undefined : i18n.t('console.server_not_running_hint')"
                     :aria-expanded="quickCommandsOpen"
                     @click="toggle"
                   >
