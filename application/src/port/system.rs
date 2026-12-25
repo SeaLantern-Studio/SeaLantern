@@ -2,7 +2,7 @@
 
 use async_trait::async_trait;
 use sealantern_contract::SystemServiceError;
-use sealantern_contract::system::{Ipv6TestResult, ServerResourceUsage, SystemSnapshot};
+use sealantern_contract::system::{Ipv6TestResult, SystemSnapshot};
 
 /// 系统资源信息宿主能力端口。
 ///
@@ -24,14 +24,6 @@ pub trait SystemService: Send + Sync {
     ///
     /// 供前端把「下载/暂存」文件放到独立目录，避免与 `instances/` 容器混淆。
     async fn temp_download_dir(&self) -> Result<String, SystemServiceError>;
-
-    /// 按实例标识采集服务器资源占用。
-    ///
-    /// 未运行或进程不存在时返回 `pid = None` 的空资源结果。
-    async fn server_resource_usage(
-        &self,
-        instance_id: &str,
-    ) -> Result<ServerResourceUsage, SystemServiceError>;
 
     /// 测试本机是否具备 IPv6 连通性。
     ///

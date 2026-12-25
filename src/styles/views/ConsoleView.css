@@ -47,6 +47,15 @@
 .primary-actions {
 }
 
+/* 切换状态时按钮宽度不跳动 */
+.console-power {
+  min-width: 92px;
+}
+
+.console-power__spinner {
+  animation: sl-spin 1s linear infinite;
+}
+
 .server-name-display {
   font-weight: 600;
   font-size: var(--sl-font-size-lg);
@@ -63,116 +72,240 @@
   justify-content: center;
 }
 
-.console-stats-summary {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: var(--sl-space-sm);
-  flex-shrink: 0;
-}
-
-.stats-summary-card {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  padding: 12px;
-  border-radius: var(--sl-radius-md);
-  border: 1px solid var(--sl-border-light);
-  background: var(--sl-bg-secondary);
-}
-
-.stats-summary-card--primary {
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--sl-primary) 18%, transparent);
-}
-
-.stats-summary-card--success {
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--sl-success) 18%, transparent);
-}
-
-.stats-summary-card--warning {
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--sl-warning) 18%, transparent);
-}
-
-.stats-summary-icon {
-  margin-top: 2px;
-  color: var(--sl-text-secondary);
-}
-
-.stats-summary-content {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-
-.stats-summary-label,
-.stats-summary-detail {
-  color: var(--sl-text-tertiary);
-  font-size: var(--sl-font-size-xs);
-}
-
-.stats-summary-value {
-  font-size: 1.125rem;
-  font-weight: 700;
-  line-height: 1.2;
-}
-
-.quick-commands {
+/* 工具栏上的资源占用 */
+.console-resources {
   display: flex;
   align-items: center;
-  gap: var(--sl-space-sm);
-  padding: var(--sl-space-xs) var(--sl-space-sm);
-  background: var(--sl-surface);
-  border: 1px solid var(--sl-border-light);
+  height: 30px;
+  padding: 0 var(--sl-space-xs);
+  border: 1px solid var(--sl-border);
   border-radius: var(--sl-radius-md);
-  flex-shrink: 0;
-  overflow-x: auto;
-}
-
-.quick-label {
-  font-size: var(--sl-font-size-xs);
-  color: var(--sl-text-tertiary);
-  white-space: nowrap;
-}
-
-.quick-groups {
-  display: flex;
-  gap: 4px;
-}
-
-.quick-btn {
-  padding: 3px 10px;
-  border-radius: var(--sl-radius-sm);
+  background: transparent;
+  color: var(--sl-text-secondary);
+  font: inherit;
   font-size: var(--sl-font-size-xs);
   cursor: pointer;
-  border: 1px solid var(--sl-border);
-  color: var(--sl-text-secondary);
-  background: var(--sl-bg-secondary);
+}
+
+.console-resources:hover,
+.console-resources[aria-expanded="true"] {
+  background: var(--sl-bg-hover);
+}
+
+.console-resources-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 var(--sl-space-sm);
+}
+
+.console-resources-item + .console-resources-item {
+  border-left: 1px solid var(--sl-border);
+}
+
+.console-resources-bar {
+  width: 40px;
+  height: 6px;
+  overflow: hidden;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--sl-text-tertiary) 22%, transparent);
+}
+
+.console-resources-bar > span {
+  display: block;
+  height: 100%;
+  background: var(--sl-primary);
+  transition: width 0.3s ease;
+}
+
+.console-resources-value {
+  color: var(--sl-text-primary);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
   white-space: nowrap;
-  transition:
-    color var(--sl-transition-fast),
-    background-color var(--sl-transition-fast),
-    border-color var(--sl-transition-fast),
-    box-shadow var(--sl-transition-fast),
-    transform var(--sl-transition-fast),
-    opacity var(--sl-transition-fast);
 }
 
-.quick-btn:hover {
-  border-color: var(--sl-primary);
-  color: var(--sl-primary);
-  background: var(--sl-primary-bg);
+/* 整台电脑的占用超过告警线 */
+.console-resources-item.is-alert,
+.console-resources-item.is-alert .console-resources-value {
+  color: var(--sl-error);
 }
 
-/* 服务器未运行时禁用快捷指令：置灰且不响应点击，避免发出无效请求 */
-.quick-btn--disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
+.console-resources-item.is-alert .console-resources-bar {
+  background: color-mix(in srgb, var(--sl-error) 22%, transparent);
 }
 
-.quick-btn--disabled:hover {
-  border-color: var(--sl-border);
+.console-resources-item.is-alert .console-resources-bar > span {
+  background: var(--sl-error);
+}
+
+/* 数字变化时整条不跟着伸缩 */
+.console-resources-value.is-percent {
+  min-width: 4ch;
+}
+
+.console-resources-panel {
+  --resource-other: color-mix(in srgb, var(--sl-text-tertiary) 75%, transparent);
+  --resource-free: color-mix(in srgb, var(--sl-text-tertiary) 22%, transparent);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sl-space-md);
+  width: 320px;
+  padding: var(--sl-space-md);
   color: var(--sl-text-secondary);
-  background: var(--sl-bg-secondary);
+  font-size: var(--sl-font-size-xs);
+}
+
+.console-resources-panel strong {
+  color: var(--sl-text-primary);
+  font-weight: 600;
+}
+
+.console-resources-panel .console-resources-used.is-alert {
+  color: var(--sl-error);
+}
+
+.console-resources-panel .console-resources-title {
+  font-size: var(--sl-font-size-sm);
+}
+
+.console-resources-panel section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.console-resources-panel section + section {
+  padding-top: var(--sl-space-md);
+  border-top: 1px solid var(--sl-border-light);
+}
+
+.console-resources-head,
+.console-resources-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.console-resources-used,
+.console-resources-amount {
+  margin-left: auto;
+}
+
+.console-resources-used,
+.console-resources-amount {
+  font-variant-numeric: tabular-nums;
+}
+
+.console-resources-amount {
+  color: var(--sl-text-primary);
+}
+
+.console-resources-track {
+  position: relative;
+}
+
+.console-resources-segments {
+  display: flex;
+  gap: 3px;
+}
+
+/* 占比很小的段也留一点宽度，正好是个圆点。上下多留一些，细条也容易指到 */
+.console-resources-segment {
+  flex: 0 1 0;
+  min-width: 6px;
+  margin: -6px 0;
+  padding: 6px 0;
+}
+
+.console-resources-segment > span:first-child {
+  flex: 1;
+  height: 6px;
+  border-radius: 3px;
+}
+
+.console-resources-track > i {
+  position: absolute;
+  top: -2px;
+  bottom: -2px;
+  width: 2px;
+  background: var(--sl-warning);
+  pointer-events: none;
+}
+
+/* 告警线：看上去和内存上限的竖线一样粗细，四周多留一些好抓 */
+.console-resources-alert {
+  position: absolute;
+  top: -6px;
+  bottom: -6px;
+  width: 14px;
+  margin-left: -7px;
+  outline: none;
+  cursor: ew-resize;
+  touch-action: none;
+  /* 单独成一层。不然拖动时停在半个像素上，WebKitGTK 重画会漏掉边缘，留下一道道红线 */
+  will-change: transform;
+}
+
+.console-resources-alert::before {
+  content: "";
+  position: absolute;
+  inset: 4px 6px;
+  border-radius: 999px;
+  background: var(--sl-error);
+  transition: inset 0.18s ease;
+}
+
+/* 移上去、拖动时变粗变高，移走缩回去。改的是尺寸不是缩放，两头的半圆才不会变形 */
+.console-resources-alert:hover::before,
+.console-resources-alert:focus-visible::before,
+.console-resources-alert.is-dragging::before {
+  inset: 1px 5px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .console-resources-alert::before {
+    transition: none;
+  }
+}
+
+.console-resources-alert > span {
+  position: absolute;
+  bottom: 100%;
+  left: 50%;
+  padding: 2px 6px;
+  border-radius: var(--sl-radius-sm);
+  background: var(--sl-error);
+  color: #fff;
+  font-weight: 600;
+  white-space: nowrap;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.15s ease;
+}
+
+.console-resources-alert:hover > span,
+.console-resources-alert:focus-visible > span,
+.console-resources-alert.is-dragging > span {
+  opacity: 1;
+}
+
+.console-resources-limit {
+  width: 2px;
+  height: 10px;
+  background: var(--sl-warning);
+}
+
+.console-resources-panel .is-server {
+  background: var(--sl-primary);
+}
+
+.console-resources-panel .is-other {
+  background: var(--resource-other);
+}
+
+.console-resources-panel .is-free {
+  background: var(--resource-free);
 }
 
 .console-terminal-shell {
@@ -184,32 +317,140 @@
   position: relative;
 }
 
-/* 控制台容器:独立圆角卡片 (0.7.0 起库无外层 wrap,直接挂 .cmz-console) */
-.console-terminal-shell .cmz-console {
-  flex: 1 1 auto;
+/* 日志区:上沿的操作条和日志框贴在一起,合成一张卡片 */
+.console-log-area {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
   min-height: 0;
 }
-.console-terminal-shell .cmz-console {
-  /* 控制台独立外框:项目自己管圆角/边框/溢出裁剪 */
-  --cmz-radius-full: var(--sl-radius-full);
-  --cmz-radius-scrollbar: var(--sl-radius-sm);
-  --cmz-console-bg: var(--sl-surface);
-  --cmz-console-border: transparent;
-  --cmz-console-text: var(--sl-text-primary);
-  --cmz-console-text-dim: var(--sl-text-tertiary);
-  --cmz-console-overlay-hover: color-mix(in srgb, var(--sl-text-primary) 6%, transparent);
-  --cmz-console-overlay-active: color-mix(in srgb, var(--sl-text-primary) 3%, transparent);
-  /* 从变量层彻底关闭 cmzya 体系的黑色基调阴影,避免输入框/下拉等控件带黑雾
-     (0.7.0 起库收敛为 sm/md/lg/elevated/focus 五档) */
-  --cmz-shadow-lg: none;
-  --cmz-shadow-md: none;
-  --cmz-shadow-sm: none;
-  --cmz-shadow-focus: 0 0 0 2px color-mix(in srgb, var(--sl-primary) 35%, transparent);
-  /* 输入框毛玻璃用最大档,配合日志穿透才有可见磨砂效果 */
-  --cmz-acrylic-blur: var(--sl-blur-xxl, 40px);
+
+.console-log-bar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--sl-space-xs);
+  flex-shrink: 0;
+  padding: var(--sl-space-xs) var(--sl-space-sm);
   border: 1px solid var(--sl-border-light);
-  border-radius: var(--sl-radius-md);
-  overflow: hidden;
+  border-radius: var(--sl-radius-md) var(--sl-radius-md) 0 0;
+  background: var(--sl-surface);
+}
+
+.console-log-bar .console-clear-btn,
+.console-log-bar .console-clear-btn:hover:not(:disabled) {
+  color: var(--sl-error);
+}
+
+/* 日志美化：标签是主题色加底色，前缀上色只有主题色，原始日志是灰色 */
+.console-search {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+}
+
+.console-search-field {
+  display: flex;
+  align-items: center;
+  gap: var(--sl-space-sm);
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+  padding-left: var(--sl-space-sm);
+  color: var(--sl-text-tertiary);
+  cursor: text;
+}
+
+.console-search-field:focus-within {
+  color: var(--sl-primary);
+}
+
+.console-search-field svg {
+  flex-shrink: 0;
+}
+
+.console-search-field input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--sl-text-primary);
+  font-family: inherit;
+  font-size: var(--sl-font-size-sm);
+}
+
+.console-search-field input::placeholder {
+  color: var(--sl-text-tertiary);
+}
+
+.console-search-count {
+  flex-shrink: 0;
+  padding: 0 var(--sl-space-sm);
+  color: var(--sl-text-tertiary);
+  font-size: var(--sl-font-size-xs);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.console-log-bar .console-toggle--tags,
+.console-log-bar .console-toggle--colored,
+.console-log-bar .console-filter-btn--active {
+  color: var(--sl-primary);
+}
+
+.console-log-bar .console-toggle--tags,
+.console-log-bar .console-filter-btn--active {
+  background-color: var(--sl-primary-bg);
+}
+
+/* 库的悬停色也是主题色,原始日志时换掉,免得看起来像开着 */
+.console-log-bar .console-toggle--raw:hover:not(:disabled) {
+  color: var(--sl-text-primary);
+}
+
+.console-settings-panel {
+  display: grid;
+  grid-template-columns: auto 200px;
+  align-items: center;
+  gap: var(--sl-space-sm) var(--sl-space-md);
+  max-width: calc(100vw - 16px);
+  padding: var(--sl-space-md);
+  color: var(--sl-text-secondary);
+  font-size: var(--sl-font-size-sm);
+}
+
+.console-settings-panel .sl-slider-control {
+  min-width: 0;
+}
+
+/* 字体下拉框的选项列表层级是 --cmz-z-modal,面板放低一点才不会盖住它 */
+body .sl-popover-panel:has(.console-settings-panel) {
+  z-index: calc(var(--cmz-z-modal, 900) - 10);
+}
+
+/* 日志框 */
+.console-log {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  font-family: var(--cmz-font-mono);
+  font-size: var(--cmz-font-size-base);
+}
+
+.console-log-body {
+  height: 100%;
+  box-sizing: border-box;
+  overflow: auto;
+  padding: var(--sl-space-sm) 0 12px;
+  border: 1px solid var(--sl-border-light);
+  border-top: none;
+  border-radius: 0 0 var(--sl-radius-md) var(--sl-radius-md);
+  color: var(--sl-text-primary);
   background:
     radial-gradient(
       ellipse at 50% 95%,
@@ -217,44 +458,538 @@
       transparent 70%
     ),
     var(--sl-surface);
+  user-select: text;
+  -webkit-user-select: text;
 }
 
-/* 输入框外框:圆角+强毛玻璃+去除所有可能的黑色阴影/暗边 */
-.console-terminal-shell .cmz-console .cmz-console__input-line,
-.console-terminal-shell .cmz-console .cmz-console__input-line:focus-within {
-  border-radius: var(--cmz-radius-md, var(--sl-radius-md));
-  border-color: var(--sl-glass-border, var(--sl-border-light));
-  /* 玻璃底色从 surface 调配,压低不透明度让原生材质模糊透出来 */
-  background: color-mix(in srgb, var(--sl-surface) 60%, transparent);
-  backdrop-filter: blur(var(--sl-blur-xxl, 40px)) saturate(var(--sl-saturate-normal, 180%));
-  -webkit-backdrop-filter: blur(var(--sl-blur-xxl, 40px)) saturate(var(--sl-saturate-normal, 180%));
-  box-shadow: none !important;
-  outline: none !important;
-  filter: none !important;
+.console-log-body ::selection {
+  color: inherit;
+  background-color: color-mix(in srgb, var(--sl-primary) 26%, transparent);
 }
 
-/* 兼容老版本组件库的输入框容器选择器,同步去除异常黑色阴影并替换为柔和分隔线 */
-.console-terminal-shell .cmz-console [class*="shell-input"],
-.console-terminal-shell .cmz-console [class*="input-box"],
-.console-terminal-shell .cmz-console [class*="console__shell"] {
-  box-shadow: none !important;
-  background: var(--sl-surface);
-  border-top: 1px solid var(--sl-border-light);
+.console-log-placeholder {
+  padding: var(--sl-space-md);
+  color: var(--sl-text-tertiary);
+  font-style: italic;
+  text-align: center;
 }
 
-/* 资源看板:独立圆角卡片,不再与控制台连体 */
-.console-stats-summary {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: var(--sl-space-sm);
-  flex-shrink: 0;
+/* 屏幕外的块不排版也不绘制,几千行时滚动和刷新才不卡 */
+.console-log-chunk {
+  content-visibility: auto;
+}
+
+/* 行距取 1.45:等宽字体的制表符(│ ├ 等)高约 1.52 倍字号,行距比它小,上下行才能连起来。
+   改这里要同步改 ConsoleLogChunk.vue 里估算高度用的值 */
+.console-line {
+  display: flex;
+  align-items: flex-start;
+  min-height: 1.45em;
+  padding: 0 var(--sl-space-md);
+  line-height: 1.45;
+}
+
+.console-line:hover {
+  background: color-mix(in srgb, var(--sl-text-primary) 6%, transparent);
+}
+
+/* 日志编号。用伪元素画：开关时不用重新渲染每一行，编号也不会被复制和搜索到 */
+.console-log--numbered .console-line::before {
+  content: attr(data-sequence);
+  flex: none;
+  /* 撑满整行（包括折行的），上下行的分隔线才能连成一条 */
+  align-self: stretch;
+  box-sizing: content-box;
+  width: var(--line-number-width);
+  margin-right: 1ch;
+  padding-right: 1ch;
+  border-right: 1px solid color-mix(in srgb, var(--sl-text-tertiary) 50%, transparent);
+  color: var(--sl-text-tertiary);
+  font-weight: 400;
+  letter-spacing: 0;
+  text-align: right;
+}
+
+.console-text {
+  flex: 1;
+  min-width: 0;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.console-line.is-input {
+  color: var(--sl-primary);
+  font-weight: 500;
+}
+
+.console-line.is-error {
+  color: var(--sl-error);
+}
+
+.console-line.is-warning {
+  color: var(--sl-warning);
+}
+
+.console-tag {
+  flex: none;
+  margin: 2px 10px 0 0;
+  padding: 2px 8px;
+  border-radius: var(--sl-radius-full);
+  font-size: 0.7rem;
+  font-weight: 600;
+  line-height: 1.2;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.console-tag--time,
+.console-tag--source {
+  padding: 2px 6px;
+  border-radius: var(--sl-radius-xs);
+}
+
+/* 多一圈 1px 边框,上边距减掉它,免得把这一行撑高 */
+.console-tag--time {
+  margin-top: 1px;
+  border: 1px solid color-mix(in srgb, var(--sl-primary) 50%, transparent);
+  color: var(--sl-primary);
+  background: var(--sl-primary-bg);
+}
+
+.console-tag--source {
+  color: var(--sl-text-tertiary);
+  background: var(--sl-bg-tertiary);
+}
+
+.console-tag--info {
+  color: var(--sl-info);
+  background: var(--sl-info-bg);
+}
+
+.console-tag--success {
+  color: var(--sl-success);
+  background: var(--sl-success-bg);
+}
+
+.console-tag--warning {
+  color: var(--sl-warning);
+  background: var(--sl-warning-bg);
+}
+
+.console-tag--error {
+  color: var(--sl-error);
+  background: var(--sl-error-bg);
+}
+
+.console-tag--debug {
+  color: var(--sl-debug);
+  background: var(--sl-debug-bg);
+}
+
+.console-tag--notice {
+  color: var(--sl-notice);
+  background: var(--sl-notice-bg);
+}
+
+/* 前缀上色,颜色和标签一致 */
+.console-prefix--time {
+  color: var(--sl-primary);
+}
+
+.console-prefix--source {
+  color: var(--sl-text-tertiary);
+}
+
+.console-prefix--info {
+  color: var(--sl-info);
+}
+
+.console-prefix--success {
+  color: var(--sl-success);
+}
+
+.console-prefix--warning {
+  color: var(--sl-warning);
+}
+
+.console-prefix--error {
+  color: var(--sl-error);
+}
+
+.console-prefix--debug {
+  color: var(--sl-debug);
+}
+
+.console-prefix--notice {
+  color: var(--sl-notice);
+}
+
+/* 搜索匹配,范围由 useSearchHighlight.ts 登记 */
+.console-log-body ::highlight(console-search) {
+  background-color: color-mix(in srgb, var(--sl-warning) 35%, transparent);
+}
+
+.console-log-body ::highlight(console-search-current) {
+  color: #0f172a;
+  background-color: var(--sl-warning);
+}
+
+.console-back-to-bottom {
+  position: absolute;
+  bottom: 12px;
+  left: 50%;
+  display: flex;
+  align-items: center;
+  gap: var(--sl-space-xs);
+  padding: 5px 14px;
+  border: none;
+  border-radius: var(--sl-radius-full);
+  background: var(--sl-primary);
+  color: var(--sl-text-primary);
+  font-size: var(--sl-font-size-xs);
+  opacity: 0.9;
+  cursor: pointer;
+  transform: translateX(-50%);
+  transition: opacity var(--sl-transition-fast);
+}
+
+.console-back-to-bottom:hover {
+  opacity: 1;
+}
+
+/* 命令输入，排在日志框下面，是一张独立的卡片 */
+.console-input {
+  /* 一行的高度，以及和两边 26px 高的按钮对齐要补的距离 */
+  --line: 1.45em;
+  --button: 26px;
+  position: relative;
+  display: flex;
+  flex: none;
+  align-items: flex-start;
+  margin-top: var(--sl-space-sm);
+  padding: 6px 8px;
   border: 1px solid var(--sl-border-light);
   border-radius: var(--sl-radius-md);
-  padding: var(--sl-space-sm);
   background: var(--sl-surface);
+  color: var(--sl-primary);
+  font-family: var(--cmz-font-mono);
+  font-size: var(--cmz-font-size-base);
+  line-height: var(--line);
+  cursor: text;
+  transition: border-color var(--sl-transition-fast);
 }
 
-/* 日志滚入输入框下方,让 backdrop blur 有内容可磨,毛玻璃效果可见 */
-.console-terminal-shell .cmz-console__body {
-  padding-bottom: 12px;
+.console-input.is-focused {
+  border-color: var(--sl-primary);
+}
+
+.console-input-prefix,
+.console-input-expand {
+  flex-shrink: 0;
+  margin-top: max(0px, (var(--line) - var(--button)) / 2);
+}
+
+.console-input-prefix {
+  display: flex;
+  font-family: var(--sl-font-sans);
+  letter-spacing: normal;
+}
+
+.console-input-prompt,
+.console-input-field {
+  padding-block: max(0px, (var(--button) - var(--line)) / 2);
+}
+
+.console-input-prompt {
+  flex-shrink: 0;
+  padding-inline: 12px 8px;
+  font-weight: 600;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+/* 平时一行，左右滚动 */
+.console-input-field {
+  flex: 1;
+  box-sizing: border-box;
+  min-width: 0;
+  height: max(var(--button), var(--line));
+  overflow: auto hidden;
+  padding-inline: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: inherit;
+  caret-color: currentColor;
+  font: inherit;
+  letter-spacing: inherit;
+  white-space: pre;
+  resize: none;
+  scrollbar-width: none;
+}
+
+.console-input-field::-webkit-scrollbar {
+  display: none;
+}
+
+/* 展开后折行，最多 6 行，再长就在里面滚动 */
+.console-input.is-expanded .console-input-field {
+  max-height: calc(var(--line) * 6 + max(0px, var(--button) - var(--line)));
+  overflow: hidden auto;
+  white-space: pre-wrap;
+  word-break: break-all;
+  scrollbar-width: thin;
+}
+
+.console-input.is-expanded .console-input-field::-webkit-scrollbar {
+  display: block;
+  width: 6px;
+}
+
+.console-input-expand {
+  margin-left: var(--sl-space-xs);
+}
+
+.console-input-expand button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: none;
+  border-radius: var(--sl-radius-sm);
+  background: transparent;
+  color: var(--sl-text-tertiary);
+  cursor: pointer;
+}
+
+.console-input-expand button:hover {
+  background: var(--sl-bg-hover);
+  color: var(--sl-text-primary);
+}
+
+/* Tab 补全 */
+.console-completion {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: 8px;
+  z-index: 20;
+  min-width: 180px;
+  max-width: 360px;
+  padding: 4px;
+  border: 1px solid var(--sl-border-light);
+  border-radius: var(--sl-radius-md);
+  background: color-mix(in srgb, var(--sl-surface) 88%, transparent);
+  backdrop-filter: blur(var(--sl-blur-xxl, 40px)) saturate(180%);
+  -webkit-backdrop-filter: blur(var(--sl-blur-xxl, 40px)) saturate(180%);
+  color: var(--sl-text-primary);
+  font-size: 12px;
+  letter-spacing: normal;
+  cursor: default;
+}
+
+.console-completion-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 240px;
+  overflow: hidden auto;
+}
+
+.console-completion-item {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 10px;
+  border-radius: var(--sl-radius-sm);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.console-completion-item.is-selected {
+  background: color-mix(in srgb, var(--sl-primary) 16%, transparent);
+  color: var(--sl-primary);
+}
+
+.console-completion-label {
+  flex: 1;
+  font-weight: 500;
+}
+
+.console-completion-desc {
+  max-width: 120px;
+  overflow: hidden;
+  color: var(--sl-text-tertiary);
+  font-family: var(--sl-font-sans);
+  font-size: 11px;
+  text-overflow: ellipsis;
+}
+
+.console-quick {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sl-space-xs);
+  height: 26px;
+  padding: 0 var(--sl-space-sm);
+  border: 1px solid var(--sl-border);
+  border-radius: var(--sl-radius-sm);
+  background: transparent;
+  color: var(--sl-text-secondary);
+  font-family: inherit;
+  font-size: var(--sl-font-size-xs);
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    color var(--sl-transition-fast),
+    border-color var(--sl-transition-fast);
+}
+
+.console-quick:hover {
+  color: var(--sl-primary);
+  border-color: var(--sl-primary);
+}
+
+.console-quick-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sl-space-sm);
+  max-width: min(480px, calc(100vw - 16px));
+  padding: var(--sl-space-sm);
+}
+
+.console-quick-panel > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sl-space-xs);
+}
+
+/* 日志筛选面板；选“自定义”时间时右边多出日历 */
+.console-filter-panel {
+  display: flex;
+  max-width: calc(100vw - 16px);
+  font-size: var(--sl-font-size-sm);
+}
+
+.console-filter-main {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sl-space-sm);
+  width: 300px;
+  padding: var(--sl-space-md);
+}
+
+.console-filter-title {
+  color: var(--sl-text-secondary);
+  font-size: var(--sl-font-size-xs);
+}
+
+.console-filter-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: var(--sl-space-xs);
+}
+
+.console-filter-option {
+  --option-color: var(--sl-primary);
+  --option-bg: var(--sl-primary-bg);
+  padding: 4px 10px;
+  border: 1px solid var(--sl-border);
+  border-radius: var(--sl-radius-full);
+  background: transparent;
+  color: var(--sl-text-secondary);
+  font: inherit;
+  font-size: var(--sl-font-size-xs);
+  line-height: 1.4;
+  cursor: pointer;
+  transition:
+    color var(--sl-transition-fast),
+    border-color var(--sl-transition-fast),
+    background-color var(--sl-transition-fast);
+}
+
+.console-filter-option:hover {
+  border-color: var(--option-color);
+}
+
+.console-filter-option.is-selected {
+  border-color: var(--option-color);
+  background: var(--option-bg);
+  color: var(--option-color);
+}
+
+.console-filter-option--info {
+  --option-color: var(--sl-info);
+  --option-bg: var(--sl-info-bg);
+}
+
+.console-filter-option--success {
+  --option-color: var(--sl-success);
+  --option-bg: var(--sl-success-bg);
+}
+
+.console-filter-option--warning {
+  --option-color: var(--sl-warning);
+  --option-bg: var(--sl-warning-bg);
+}
+
+.console-filter-option--error {
+  --option-color: var(--sl-error);
+  --option-bg: var(--sl-error-bg);
+}
+
+.console-filter-option--debug {
+  --option-color: var(--sl-debug);
+  --option-bg: var(--sl-debug-bg);
+}
+
+.console-filter-option--notice {
+  --option-color: var(--sl-notice);
+  --option-bg: var(--sl-notice-bg);
+}
+
+.console-filter-clear {
+  align-self: flex-end;
+  padding: 2px 0;
+  border: none;
+  background: transparent;
+  color: var(--sl-primary);
+  font: inherit;
+  font-size: var(--sl-font-size-xs);
+  cursor: pointer;
+}
+
+.console-filter-clear:disabled {
+  color: var(--sl-text-tertiary);
+  cursor: default;
+}
+
+.console-filter-custom {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sl-space-sm);
+  padding: var(--sl-space-md);
+  border-left: 1px solid var(--sl-border-light);
+}
+
+.console-filter-times {
+  display: flex;
+  justify-content: space-between;
+}
+
+.console-filter-time {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sl-space-xs);
+  color: var(--sl-text-secondary);
+  font-size: var(--sl-font-size-xs);
+}
+
+.console-filter-error {
+  color: var(--sl-error);
+  font-size: var(--sl-font-size-xs);
 }

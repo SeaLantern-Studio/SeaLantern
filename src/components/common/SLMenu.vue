@@ -70,14 +70,15 @@ const updatePosition = () => {
   if (!triggerRef.value || !menuRef.value) return;
 
   const triggerRect = triggerRef.value.getBoundingClientRect();
-  const menuRect = menuRef.value.getBoundingClientRect();
+  // 弹出动画带缩放，getBoundingClientRect 量到的是缩小后的尺寸，对齐会偏
+  const menuWidth = menuRef.value.offsetWidth;
   const viewportWidth = window.innerWidth;
   const viewportHeight = window.innerHeight;
 
   // 计算可用空间
   const spaceBelow = viewportHeight - triggerRect.bottom;
   const spaceAbove = triggerRect.top;
-  const menuHeight = menuRect.height;
+  const menuHeight = menuRef.value.offsetHeight;
 
   // 根据 position prop 确定初始方向
   const preferBottom = props.position === "bottom-start" || props.position === "bottom-end";
@@ -92,7 +93,7 @@ const updatePosition = () => {
 
   // 水平对齐
   const alignEnd = props.position === "bottom-end" || props.position === "top-end";
-  left = alignEnd ? triggerRect.right - menuRect.width : triggerRect.left;
+  left = alignEnd ? triggerRect.right - menuWidth : triggerRect.left;
 
   // 垂直定位
   if (openUpward) {
@@ -103,7 +104,7 @@ const updatePosition = () => {
 
   // 视口边界约束
   if (left < 8) left = 8;
-  if (left + menuRect.width > viewportWidth - 8) left = viewportWidth - menuRect.width - 8;
+  if (left + menuWidth > viewportWidth - 8) left = viewportWidth - menuWidth - 8;
   if (top + menuHeight > viewportHeight - 8) top = viewportHeight - menuHeight - 8;
   if (top < 8) top = 8;
 

@@ -33,5 +33,15 @@ pub trait ServerService: Send + Sync {
     async fn force_stop(&self, id: &InstanceId) -> Result<(), ServerServiceError>;
 
     /// 向服务器控制台发送单行命令。
+    ///
+    /// 只发送，不写进控制台日志：软件内部的查询和自动任务用它。用户输入的命令用
+    /// [`run_console_command`](Self::run_console_command)。
     async fn send_command(&self, id: &InstanceId, command: &str) -> Result<(), ServerServiceError>;
+
+    /// 执行用户在控制台输入的命令：先把命令写进控制台日志，再发送；没能发送时写明原因。
+    async fn run_console_command(
+        &self,
+        id: &InstanceId,
+        command: &str,
+    ) -> Result<(), ServerServiceError>;
 }

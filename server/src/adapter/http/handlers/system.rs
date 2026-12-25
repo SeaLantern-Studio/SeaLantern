@@ -5,10 +5,12 @@
 //! 并收敛错误为 [`HttpError`](super::super::error::HttpError)。
 
 use axum::Json;
-use axum::extract::{Path, State};
+use axum::extract::{Query, State};
 
 use sealantern_application::port::SystemService;
-use sealantern_contract::system::{ServerResourceUsage, SystemSnapshot};
+use sealantern_contract::system::{ResourceSample, SystemSnapshot};
+use sealantern_core::instance::InstanceId;
+use serde::Deserialize;
 
 use super::super::error::HttpError;
 use super::super::state::AppState;
@@ -48,15 +50,27 @@ pub async fn temp_download_dir(State(state): State<AppState>) -> Result<Json<Str
         .map_err(HttpError::from)
 }
 
-/// `GET /api/system/servers/{instance_id}/usage` — 按实例标识采集服务器资源占用。
-pub async fn server_resource_usage(
+/// 资源占用的查询参数。
+#[derive(Debug, Deserialize)]
+pub struct ResourceQuery {
+    /// 同时看哪台服务器；缺省时只看整台电脑。
+    pub server: Option<String>,
+}
+
+/// `GET /api/system/resources?server=` — 最近一次采样的资源占用。
+pub async fn resources(
     State(state): State<AppState>,
-    Path(instance_id): Path<String>,
-) -> Result<Json<ServerResourceUsage>, HttpError> {
-    state
-        .system()
-        .server_resource_usage(&instance_id)
+    Query(query): Query<ResourceQuery>,
+) -> Result<Json<ResourceSample>, HttpError> {
+    let server = query
+        .server
+        .map(InstanceId::new)
+        .transpose()
+        .map_err(|_| HttpError::bad_request("invalid_instance_id", "invalid instance id"))?;
+    let sample = state
+        .resources()
+        .current(server)
         .await
-        .map(Json)
-        .map_err(HttpError::from)
+        .map_err(HttpError::from)?;
+    Ok(Json(sample.as_ref().clone()))
 }

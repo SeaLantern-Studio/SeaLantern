@@ -13,7 +13,7 @@
 use sealantern_contract::console::ConsoleLogLine;
 use sealantern_core::process::TerminalOutput;
 use sealantern_core::process::read_output_lines;
-use sealantern_feature::server::log::{LogSource, LogWriter};
+use sealantern_feature::server::log::{LogSource, LogWriter, console_line};
 use sealantern_feature::server::open_instance_database;
 use serde::Serialize;
 use std::collections::HashMap;
@@ -180,12 +180,12 @@ impl LogRecorder {
                         LogSource::Server,
                         line.clone(),
                         Some(Box::new(move |sequence| {
-                            let console_line = ConsoleLogLine {
+                            let console_line = console_line(
                                 sequence,
                                 timestamp,
-                                source: "server".to_owned(),
-                                line: line.clone(),
-                            };
+                                LogSource::Server.as_str().to_owned(),
+                                line,
+                            );
                             publish_log_event(LogEvent {
                                 instance_id: instance_id.clone(),
                                 line: console_line.clone(),
@@ -202,17 +202,16 @@ impl LogRecorder {
         // 启动说明日志（Sea Lantern 来源）：落库后同样广播实时事件，
         // 与进程输出行的"持久化 + 推送"行为保持一致。
         if let Some(writer) = &writer {
-            submit_system_line(writer, instance_id.clone(), run, starting_note);
+            submit_app_line(writer, instance_id.clone(), run, LogSource::SeaLantern, starting_note);
         }
 
         Self { instance_id, run, writer, readers }
     }
 
-    /// 追加一条 Sea Lantern 来源日志（如停止 / 错误说明），
-    /// 落库后同步广播实时事件。
-    pub fn append_system_log(&self, line: impl Into<String>) {
+    /// 追加一条软件写的日志（提示、用户命令、自动任务说明），落库后同步广播实时事件。
+    pub fn append_app_log(&self, source: LogSource, line: impl Into<String>) {
         if let Some(writer) = &self.writer {
-            submit_system_line(writer, self.instance_id.clone(), self.run, line.into());
+            submit_app_line(writer, self.instance_id.clone(), self.run, source, line.into());
         }
     }
 
@@ -227,9 +226,14 @@ impl LogRecorder {
     }
 }
 
-/// 服务器没在运行（没有日志管线）时写一条 Sea Lantern 来源日志：直接写进实例日志库，
+/// 服务器没在运行（没有日志管线）时写一条软件的日志：直接写进实例日志库，
 /// 同样广播实时事件，控制台里照样能看到。
-pub async fn append_detached_system_log(instance_id: &str, directory: &Path, line: String) {
+pub async fn append_detached_app_log(
+    instance_id: &str,
+    directory: &Path,
+    source: LogSource,
+    line: String,
+) {
     let database = match open_instance_database(directory).await {
         Ok(database) => database,
         Err(error) => {
@@ -243,26 +247,43 @@ pub async fn append_detached_system_log(instance_id: &str, directory: &Path, lin
         }
     };
     let writer = LogWriter::start(database);
-    submit_system_line(&writer, instance_id.to_owned(), 0, line);
+    submit_app_line(&writer, instance_id.to_owned(), 0, source, line);
     writer.shutdown().await;
 }
 
-/// 写一条 Sea Lantern 来源日志，落库后广播实时事件。
-fn submit_system_line(writer: &LogWriter, instance_id: String, run: u64, line: String) {
+/// 软件自己写的行统一加上时间和 `[Sea Lantern]`，和服务器的输出区分开；时间用本机时区，
+/// 和服务器打印的一致。用户命令只存命令本身。
+fn app_line_text(source: LogSource, timestamp: i64, line: String) -> String {
+    match source {
+        LogSource::SeaLantern | LogSource::Automation => {
+            let time = chrono::DateTime::from_timestamp(timestamp, 0)
+                .unwrap_or_default()
+                .with_timezone(&chrono::Local)
+                .format("%H:%M:%S");
+            format!("[{time}] [Sea Lantern] {line}")
+        }
+        LogSource::User | LogSource::Server => line,
+    }
+}
+
+/// 写一条软件的日志，落库后广播实时事件。
+fn submit_app_line(
+    writer: &LogWriter,
+    instance_id: String,
+    run: u64,
+    source: LogSource,
+    line: String,
+) {
     let timestamp = current_timestamp_secs();
+    let line = app_line_text(source, timestamp, line);
     writer.submit(
-        LogSource::SeaLantern,
+        source,
         line.clone(),
         Some(Box::new(move |sequence| {
             publish_log_event(LogEvent {
                 instance_id,
                 run,
-                line: ConsoleLogLine {
-                    sequence,
-                    timestamp,
-                    source: "sealantern".to_owned(),
-                    line,
-                },
+                line: console_line(sequence, timestamp, source.as_str().to_owned(), line),
             });
         })),
     );
@@ -364,6 +385,19 @@ mod tests {
             event_texts.iter().any(|text| text.contains("line three")),
             "events: {event_texts:?}"
         );
+    }
+
+    #[test]
+    fn app_lines_carry_time_and_name() {
+        let noon = chrono::NaiveDate::from_ymd_opt(2026, 12, 24)
+            .and_then(|day| day.and_hms_opt(12, 3, 4))
+            .and_then(|time| time.and_local_timezone(chrono::Local).earliest())
+            .expect("有效时间")
+            .timestamp();
+        let text = |source| app_line_text(source, noon, "[ERROR] x".to_owned());
+        assert_eq!(text(LogSource::SeaLantern), "[12:03:04] [Sea Lantern] [ERROR] x");
+        assert_eq!(text(LogSource::Automation), "[12:03:04] [Sea Lantern] [ERROR] x");
+        assert_eq!(text(LogSource::User), "[ERROR] x");
     }
 
     #[test]

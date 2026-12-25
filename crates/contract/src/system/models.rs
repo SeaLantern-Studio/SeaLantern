@@ -107,21 +107,6 @@ pub struct SystemSnapshot {
     pub process_count: usize,
 }
 
-/// 单进程资源使用（宿主消费的契约模型）。
-#[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct ProcessResourceUsage {
-    /// 进程 ID；进程不存在时为 `None`。
-    pub pid: Option<u32>,
-    /// CPU 使用率（0.0 - 100.0，调用方间隔采样后的值）。
-    pub cpu_usage: f32,
-    /// 进程占用内存（字节）。
-    pub memory_used: u64,
-    /// 系统内存总量（字节），用于计算使用率。
-    pub memory_total: u64,
-    /// 内存使用率（0.0 - 100.0）。
-    pub memory_usage: f32,
-}
-
 /// 目录磁盘占用（宿主消费的契约模型）。
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct DirectoryUsage {
@@ -135,6 +120,26 @@ pub struct DirectoryUsage {
     pub available: u64,
     /// 使用率（0.0 - 100.0）。
     pub usage: f32,
+}
+
+/// 整台电脑的占用。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct MachineUsage {
+    /// CPU 资源。
+    pub cpu: CpuInfo,
+    /// 内存资源。
+    pub memory: MemoryInfo,
+    /// 磁盘汇总（全部分区求和）。
+    pub disk: DiskSummary,
+}
+
+/// 同一次采样得到的资源占用。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ResourceSample {
+    /// 整台电脑。
+    pub machine: MachineUsage,
+    /// 正在被查看的服务器，没在运行的 CPU、内存是 0。
+    pub servers: Vec<ServerResourceUsage>,
 }
 
 /// 单服务器资源占用（宿主消费的契约模型，按实例标识查询）。

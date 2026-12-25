@@ -9,9 +9,10 @@ import ServerListSection from "@components/views/home/ServerListSection.vue";
 import AlertsSection from "@components/views/home/AlertsSection.vue";
 import ChangePathModal from "@components/views/home/ChangePathModal.vue";
 import SLConfirmDialog from "@components/common/SLConfirmDialog.vue";
+import { useResourceWatch } from "@composables/useResourceWatch";
 import { useServerStore } from "@stores/serverStore";
 import { initQuote, startQuoteTimer, cleanupQuoteResources } from "@utils/quoteUtils";
-import { fetchSystemInfo, startThemeObserver, cleanupStatsResources } from "@utils/statsUtils";
+import { startThemeObserver, cleanupStatsResources } from "@utils/statsUtils";
 import {
   actionError,
   deleteServerName,
@@ -24,8 +25,8 @@ import { i18n } from "@language";
 
 const router = useRouter();
 const store = useServerStore();
+useResourceWatch(null);
 
-let statsTimer: ReturnType<typeof setInterval> | null = null;
 let refreshTimer: ReturnType<typeof setInterval> | null = null;
 // 页面隐藏时暂停轮询,避免后台无意义 CPU/IO 开销
 let isPageVisible = true;
@@ -36,16 +37,10 @@ const refreshAllStatuses = async () => {
 
 const startTimers = () => {
   stopTimers();
-  // 资源看板与服务器状态统一 3 秒刷新
-  statsTimer = setInterval(fetchSystemInfo, 3000);
   refreshTimer = setInterval(refreshAllStatuses, 3000);
 };
 
 const stopTimers = () => {
-  if (statsTimer) {
-    clearInterval(statsTimer);
-    statsTimer = null;
-  }
   if (refreshTimer) {
     clearInterval(refreshTimer);
     refreshTimer = null;
@@ -58,7 +53,6 @@ const handleVisibilityChange = () => {
   isPageVisible = visible;
   if (visible) {
     // 重新可见时立即刷新一次并重启轮询
-    fetchSystemInfo();
     refreshAllStatuses();
     startTimers();
   } else {
@@ -79,7 +73,6 @@ onActivated(() => {
   };
 
   loadServers();
-  fetchSystemInfo();
   startTimers();
   startQuoteTimer();
   startThemeObserver();

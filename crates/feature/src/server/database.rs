@@ -32,7 +32,8 @@ pub(crate) const INSTANCE_DATABASE_FILE: &str = "sea_lantern_logs.sqlite";
 /// 已发布的条目不能再改（文件里记了校验和），表结构变化只能追加新版本。例外是自动任务那条
 /// （[`automation::store::MIGRATION`]）：还没随任何版本发布，合入之前直接改它；合入之后同样
 /// 只能追加。
-const MIGRATIONS: &[Migration] = &[log::MIGRATION, automation::store::MIGRATION];
+const MIGRATIONS: &[Migration] =
+    &[log::MIGRATION, automation::store::MIGRATION, log::SOURCE_MIGRATION];
 
 /// 共享的实例数据库句柄，克隆开销很小。
 #[derive(Clone)]
@@ -99,6 +100,8 @@ pub async fn open_instance_database(
 
 #[cfg(test)]
 mod tests {
+    use sealantern_infra::persistence::SqlValue;
+
     use super::*;
 
     #[tokio::test]
@@ -149,5 +152,53 @@ mod tests {
         let lines = log::read_logs(&database, 0, None).await.expect("read");
         assert_eq!(lines.len(), 1);
         assert_eq!(lines[0].line, "kept");
+    }
+
+    #[tokio::test]
+    async fn opening_the_source_column_keeps_rows_and_numbering() {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let path = directory.path().join(INSTANCE_DATABASE_FILE);
+        let insert = "INSERT INTO log_lines (id, timestamp, source, line) VALUES (?1, 1, ?2, 'x')";
+        let row = |id: i64, source: &str| [SqlValue::Integer(id), SqlValue::Text(source.into())];
+
+        let old = SqliteDatabase::open(&path).await.expect("open old");
+        let old_migrations = vec![log::MIGRATION, automation::store::MIGRATION];
+        old.migrate(old_migrations.clone()).await.expect("old");
+        old.execute(insert, row(5, "server")).await.expect("row");
+        old.execute(insert, row(7, "sealantern"))
+            .await
+            .expect("row");
+        assert!(
+            old.execute(insert, row(8, "sealantern::user"))
+                .await
+                .is_err()
+        );
+        drop(old);
+
+        let database = open_instance_database(directory.path())
+            .await
+            .expect("open");
+        let next = database
+            .insert(
+                "INSERT INTO log_lines (timestamp, source, line) VALUES (1, 'sealantern::user', 'x')",
+                [],
+            )
+            .await
+            .expect("new source");
+        assert_eq!(next, 8, "编号接着旧日志往后排");
+        let lines = log::read_logs(&database, 0, None).await.expect("read");
+        let rows: Vec<_> = lines
+            .iter()
+            .map(|line| (line.id, line.source.as_str()))
+            .collect();
+        assert_eq!(rows, [(5, "server"), (7, "sealantern"), (8, "sealantern::user")]);
+        drop(database);
+
+        // 旧版软件只认识前两条迁移，照样能打开和写入
+        let old = SqliteDatabase::open(&path).await.expect("open again");
+        old.migrate(old_migrations).await.expect("old app");
+        old.execute(insert, row(9, "server"))
+            .await
+            .expect("old app writes");
     }
 }

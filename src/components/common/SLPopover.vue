@@ -1,10 +1,22 @@
+<script lang="ts">
+import type { InjectionKey } from "vue";
+
+interface NestedPopover {
+  isOpen: () => boolean;
+  contains: (node: Node) => boolean;
+}
+
+/** 面板里再开的面板都挂在 body 上，向外层登记，外层才知道点它、按 Esc 不是冲自己来的。 */
+const PARENT_POPOVER: InjectionKey<Set<NestedPopover>> = Symbol("parent-popover");
+</script>
+
 <script setup lang="ts">
 /**
  * 通用下拉面板：点击触发元素弹出任意内容，点外部或按 Esc 关闭。
  *
  * 面板挂到 body 上并用 fixed 定位，避免被滚动容器裁剪；空间不足时向上翻转。
  */
-import { nextTick, onUnmounted, ref, watch } from "vue";
+import { inject, nextTick, onUnmounted, provide, ref, watch } from "vue";
 
 const props = withDefaults(
   defineProps<{
@@ -22,6 +34,16 @@ const triggerRef = ref<HTMLElement>();
 const panelRef = ref<HTMLElement>();
 const style = ref<Record<string, string>>({ visibility: "hidden" });
 
+const nested = new Set<NestedPopover>();
+provide(PARENT_POPOVER, nested);
+const siblings = inject(PARENT_POPOVER, null);
+const self: NestedPopover = {
+  isOpen: () => open.value,
+  contains: (node) =>
+    !!panelRef.value?.contains(node) || [...nested].some((child) => child.contains(node)),
+};
+siblings?.add(self);
+
 function position() {
   const trigger = triggerRef.value?.getBoundingClientRect();
   const panel = panelRef.value?.getBoundingClientRect();
@@ -38,7 +60,9 @@ function position() {
 
 function onPointerDown(event: PointerEvent) {
   const target = event.target as Node;
-  if (triggerRef.value?.contains(target) || panelRef.value?.contains(target)) return;
+  if (triggerRef.value?.contains(target) || self.contains(target)) return;
+  // 面板里的 cmz-select 把选项列表挂在 body 上，点选项不算点外部
+  if (target instanceof Element && target.closest(".cmz-select-dropdown")) return;
   open.value = false;
 }
 
@@ -50,6 +74,8 @@ function onPointerDown(event: PointerEvent) {
 function onKeydown(event: KeyboardEvent) {
   // 输入法组字时的 Esc 是取消组字，不收面板
   if (event.key !== "Escape" || event.isComposing) return;
+  // 里层的面板还开着，这次 Esc 归它
+  if ([...nested].some((child) => child.isOpen())) return;
   event.stopPropagation();
   open.value = false;
 }
@@ -88,6 +114,7 @@ function cleanup() {
 
 onUnmounted(() => {
   unmounted = true;
+  siblings?.delete(self);
   cleanup();
 });
 
@@ -134,6 +161,15 @@ function toggle() {
   border-color: var(--sl-acrylic-border);
   backdrop-filter: blur(var(--sl-blur-xl, 32px)) saturate(var(--sl-saturate-normal, 180%));
   -webkit-backdrop-filter: blur(var(--sl-blur-xl, 32px)) saturate(var(--sl-saturate-normal, 180%));
+}
+
+/*
+ * 面板自己已经模糊了背景。里面的下拉框再带一层模糊，WebKitGTK 会让面板的模糊失效，
+ * 后面的文字就清楚地透上来
+ */
+.sl-popover-panel :deep(.cmz-select-trigger) {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 
 .sl-popover-enter-active,

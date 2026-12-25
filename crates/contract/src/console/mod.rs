@@ -2,4 +2,4 @@
 
 mod models;
 
-pub use models::ConsoleLogLine;
+pub use models::{ConsoleLogFilter, ConsoleLogLevel, ConsoleLogLine};

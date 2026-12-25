@@ -12,24 +12,25 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use sealantern_contract::ConsoleServiceError;
-use sealantern_contract::console::ConsoleLogLine;
+use sealantern_contract::console::{ConsoleLogFilter, ConsoleLogLine};
 use sealantern_core::instance::InstanceId;
-use sealantern_feature::server::log::read_logs;
+use sealantern_feature::server::log::{console_line, read_filtered_logs, read_logs};
 use sealantern_feature::server::open_instance_database;
 
-use super::CoreInstanceService;
+use super::{CoreInstanceService, CoreServerService};
 use crate::error::ConsoleError;
 use crate::port::{ConsoleService, InstanceService};
 
 /// 基于实例目录日志存储的控制台日志服务实现。
 pub struct CoreConsoleService {
     instance_service: Arc<CoreInstanceService>,
+    server: Arc<CoreServerService>,
 }
 
 impl CoreConsoleService {
-    /// 创建使用指定实例服务的控制台日志服务。
-    pub fn new(instance_service: Arc<CoreInstanceService>) -> Self {
-        Self { instance_service }
+    /// 创建使用指定实例服务的控制台日志服务；分享结果经 `server` 写进控制台。
+    pub fn new(instance_service: Arc<CoreInstanceService>, server: Arc<CoreServerService>) -> Self {
+        Self { instance_service, server }
     }
 }
 
@@ -40,6 +41,7 @@ impl ConsoleService for CoreConsoleService {
         id: &InstanceId,
         since: i64,
         recent_limit: Option<i64>,
+        filter: &ConsoleLogFilter,
     ) -> Result<Vec<ConsoleLogLine>, ConsoleServiceError> {
         // 游标与窗口大小均须非负（窗口至少为 1 行），避免非正窗口被
         // 底层静默解释为"无限制"。
@@ -57,22 +59,24 @@ impl ConsoleService for CoreConsoleService {
         let database = open_instance_database(&instance.directory)
             .await
             .map_err(ConsoleError::from)?;
-        let lines = read_logs(&database, since, recent_limit)
-            .await
-            .map_err(ConsoleError::from)?;
+        let lines = if *filter == ConsoleLogFilter::default() {
+            read_logs(&database, since, recent_limit).await
+        } else {
+            read_filtered_logs(&database, since, recent_limit, filter).await
+        }
+        .map_err(ConsoleError::from)?;
 
         Ok(lines
             .into_iter()
-            .map(|line| ConsoleLogLine {
-                sequence: line.id,
-                timestamp: line.timestamp,
-                source: line.source,
-                line: line.line,
-            })
+            .map(|line| console_line(line.id, line.timestamp, line.source, line.line))
             .collect())
     }
 
-    async fn share_logs(&self, content: &str) -> Result<String, ConsoleServiceError> {
+    async fn share_logs(
+        &self,
+        id: &InstanceId,
+        content: &str,
+    ) -> Result<String, ConsoleServiceError> {
         // 空内容直接拒绝，避免向远端发送无意义的请求。
         if content.trim().is_empty() {
             return Err(ConsoleError::InvalidInput.into());
@@ -80,9 +84,20 @@ impl ConsoleService for CoreConsoleService {
 
         // 委托 feature 的 mclo.gs 分享能力；底层网络 / 服务端错误
         // 统一收敛为 OperationFailed，不向宿主泄漏远端细节。
-        sealantern_feature::mclogs::share_logs(content.to_owned())
-            .await
-            .map_err(|_| ConsoleServiceError::OperationFailed)
+        match sealantern_feature::mclogs::share_logs(content.to_owned()).await {
+            Ok(url) => {
+                self.server
+                    .append_app_note(id, "console.log_shared", &[("url", &url)])
+                    .await;
+                Ok(url)
+            }
+            Err(_) => {
+                self.server
+                    .append_app_note(id, "console.log_share_failed", &[])
+                    .await;
+                Err(ConsoleServiceError::OperationFailed)
+            }
+        }
     }
 }
 
@@ -98,15 +113,18 @@ mod tests {
 
     use super::*;
 
-    /// 以给定路径的父目录作为设置根装配实例服务（该根下 `instances/`
+    /// 以给定路径的父目录作为设置根装配实例服务和控制台服务（该根下 `instances/`
     /// 即主实例容器）。
-    async fn test_instance_service(settings_file: PathBuf) -> CoreInstanceService {
+    async fn test_console(
+        settings_file: PathBuf,
+    ) -> (Arc<CoreInstanceService>, CoreConsoleService) {
         let manager = SettingsManager::load(settings_file)
             .await
             .expect("实例服务应创建成功");
-        CoreInstanceService::with_settings(crate::service::CoreSettingsService::with_manager(
-            manager,
-        ))
+        let settings = Arc::new(crate::service::CoreSettingsService::with_manager(manager));
+        let instances = Arc::new(CoreInstanceService::new(settings.clone()));
+        let server = Arc::new(CoreServerService::new(instances.clone(), settings));
+        (instances.clone(), CoreConsoleService::new(instances, server))
     }
 
     fn sample_spec(id: &str, directory: PathBuf) -> InstanceSpec {
@@ -143,8 +161,7 @@ mod tests {
         let instance_dir = temp.path().join("server-a");
         std::fs::create_dir_all(&instance_dir).expect("实例目录应创建成功");
 
-        let instance_service =
-            Arc::new(test_instance_service(temp.path().join("settings.json")).await);
+        let (instance_service, console) = test_console(temp.path().join("settings.json")).await;
         instance_service
             .create(sample_spec("a", instance_dir.clone()))
             .await
@@ -166,9 +183,13 @@ mod tests {
             .await
             .expect("日志行应写入成功");
 
-        let console = CoreConsoleService::new(instance_service);
         let lines = console
-            .logs(&InstanceId::new("a".to_owned()).expect("valid id"), 0, None)
+            .logs(
+                &InstanceId::new("a".to_owned()).expect("valid id"),
+                0,
+                None,
+                &ConsoleLogFilter::default(),
+            )
             .await
             .expect("读取应成功");
 
@@ -181,12 +202,15 @@ mod tests {
     #[tokio::test]
     async fn logs_rejects_negative_since() {
         let root = tempfile::tempdir().expect("临时目录应创建成功");
-        let instance_service =
-            Arc::new(test_instance_service(root.path().join("settings.json")).await);
-        let console = CoreConsoleService::new(instance_service);
+        let (_, console) = test_console(root.path().join("settings.json")).await;
 
         let result = console
-            .logs(&InstanceId::new("a".to_owned()).expect("valid id"), -1, None)
+            .logs(
+                &InstanceId::new("a".to_owned()).expect("valid id"),
+                -1,
+                None,
+                &ConsoleLogFilter::default(),
+            )
             .await;
         assert!(matches!(result, Err(ConsoleServiceError::InvalidInput)));
     }
@@ -194,13 +218,16 @@ mod tests {
     #[tokio::test]
     async fn logs_rejects_non_positive_recent_limit() {
         let root = tempfile::tempdir().expect("临时目录应创建成功");
-        let instance_service =
-            Arc::new(test_instance_service(root.path().join("settings.json")).await);
-        let console = CoreConsoleService::new(instance_service);
+        let (_, console) = test_console(root.path().join("settings.json")).await;
 
         for invalid in [Some(0), Some(-3)] {
             let result = console
-                .logs(&InstanceId::new("a".to_owned()).expect("valid id"), 0, invalid)
+                .logs(
+                    &InstanceId::new("a".to_owned()).expect("valid id"),
+                    0,
+                    invalid,
+                    &ConsoleLogFilter::default(),
+                )
                 .await;
             assert!(matches!(result, Err(ConsoleServiceError::InvalidInput)));
         }
@@ -209,12 +236,15 @@ mod tests {
     #[tokio::test]
     async fn logs_reports_missing_instance() {
         let root = tempfile::tempdir().expect("临时目录应创建成功");
-        let instance_service =
-            Arc::new(test_instance_service(root.path().join("settings.json")).await);
-        let console = CoreConsoleService::new(instance_service);
+        let (_, console) = test_console(root.path().join("settings.json")).await;
 
         let result = console
-            .logs(&InstanceId::new("missing".to_owned()).expect("valid id"), 0, None)
+            .logs(
+                &InstanceId::new("missing".to_owned()).expect("valid id"),
+                0,
+                None,
+                &ConsoleLogFilter::default(),
+            )
             .await;
         assert!(matches!(result, Err(ConsoleServiceError::InstanceNotFound)));
     }

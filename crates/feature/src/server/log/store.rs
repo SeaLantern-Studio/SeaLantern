@@ -3,7 +3,10 @@
 //! 服务器控制台日志存在实例数据库（[`crate::server::database`]）的 `log_lines`
 //! 表里，按行号游标增量读取。本模块只承载日志表结构与读写语义，不绑定任何宿主。
 
+use sealantern_contract::console::ConsoleLogFilter;
 use sealantern_infra::persistence::{Migration, PersistenceError, SqlValue, SqliteDatabase};
+
+use super::line::detect_level;
 
 /// 日志表。早期版本直接用这条语句建表、没有迁移记录，所以必须保持幂等。
 pub(crate) const MIGRATION: Migration = Migration {
@@ -17,6 +20,23 @@ pub(crate) const MIGRATION: Migration = Migration {
  )",
 };
 
+/// 去掉来源只能是 `sealantern` / `server` 的限制。SQLite 不能单独去掉约束，只能重建表；
+/// 行号要原样保留，读取方拿它当游标。
+pub(crate) const SOURCE_MIGRATION: Migration = Migration {
+    version: 3,
+    name: "log_lines_open_source",
+    sql: "CREATE TABLE log_lines_new (\
+     id INTEGER PRIMARY KEY AUTOINCREMENT,\
+     timestamp INTEGER NOT NULL,\
+     source TEXT NOT NULL,\
+     line TEXT NOT NULL\
+ );\
+ INSERT INTO log_lines_new (id, timestamp, source, line) \
+     SELECT id, timestamp, source, line FROM log_lines ORDER BY id;\
+ DROP TABLE log_lines;\
+ ALTER TABLE log_lines_new RENAME TO log_lines;",
+};
+
 /// 一条持久化的日志行（含递增游标）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LogLine {
@@ -24,7 +44,7 @@ pub struct LogLine {
     pub id: i64,
     /// 写入时刻（Unix 秒）。
     pub timestamp: i64,
-    /// 日志来源标识（`sealantern` / `server`）。
+    /// 日志来源标识（见 [`LogSource`](super::LogSource)）。
     pub source: String,
     /// 日志行文本。
     pub line: String,
@@ -72,6 +92,77 @@ pub async fn read_logs(
     Ok(rows)
 }
 
+/// 按级别筛选时一次读多少行。级别不在表里，要逐行识别；分批读，中间可以让日志写入插进来。
+const FILTER_BATCH: i64 = 20_000;
+
+/// 和 [`read_logs`] 一样，但只返回符合 `filter` 的行；`recent_limit` 数的也是符合的行，
+/// 所以能找到早就不在最近窗口里的日志。
+pub async fn read_filtered_logs(
+    database: &SqliteDatabase,
+    since: i64,
+    recent_limit: Option<i64>,
+    filter: &ConsoleLogFilter,
+) -> Result<Vec<LogLine>, PersistenceError> {
+    if recent_limit.is_some_and(|limit| limit <= 0) {
+        return Err(PersistenceError::InvalidInput {
+            reason: format!("recent_limit must be positive, got {recent_limit:?}"),
+        });
+    }
+
+    let mut conditions = String::new();
+    let mut values = Vec::new();
+    if let Some(from) = filter.from {
+        conditions.push_str(" AND timestamp >= ?");
+        values.push(SqlValue::Integer(from));
+    }
+    if let Some(to) = filter.to {
+        conditions.push_str(" AND timestamp < ?");
+        values.push(SqlValue::Integer(to));
+    }
+    if !filter.sources.is_empty() {
+        let marks = vec!["?"; filter.sources.len()].join(", ");
+        conditions.push_str(&format!(" AND source IN ({marks})"));
+        values.extend(filter.sources.iter().cloned().map(SqlValue::Text));
+    }
+    let sql = format!(
+        "SELECT id, timestamp, source, line FROM log_lines \
+         WHERE id > ? AND id < ?{conditions} ORDER BY id DESC LIMIT ?"
+    );
+
+    let wanted =
+        recent_limit.map_or(usize::MAX, |limit| usize::try_from(limit).unwrap_or(usize::MAX));
+    let batch = match recent_limit {
+        Some(limit) if filter.levels.is_empty() => limit,
+        _ => FILTER_BATCH,
+    };
+    let mut before = i64::MAX;
+    let mut found = Vec::new();
+    // 从最新的往回找，够了就停
+    loop {
+        let mut params = vec![SqlValue::Integer(since), SqlValue::Integer(before)];
+        params.extend(values.iter().cloned());
+        params.push(SqlValue::Integer(batch));
+        let levels = filter.levels.clone();
+        let rows = database
+            .query(sql.clone(), params, move |row| {
+                let line = map_log_line(row)?;
+                let matched =
+                    levels.is_empty() || levels.contains(&detect_level(&line.source, &line.line).0);
+                Ok((line.id, matched.then_some(line)))
+            })
+            .await?;
+        let exhausted = (rows.len() as i64) < batch;
+        before = rows.last().map_or(since, |(id, _)| *id);
+        found.extend(rows.into_iter().filter_map(|(_, line)| line));
+        if exhausted || found.len() >= wanted {
+            break;
+        }
+    }
+    found.truncate(wanted);
+    found.reverse();
+    Ok(found)
+}
+
 fn map_log_line(row: &rusqlite::Row<'_>) -> rusqlite::Result<LogLine> {
     Ok(LogLine {
         id: row.get(0)?,
@@ -113,6 +204,84 @@ mod tests {
             )
             .await
             .expect("日志行应写入成功")
+    }
+
+    #[tokio::test]
+    async fn filtered_logs_combine_conditions_and_count_only_matches() {
+        use sealantern_contract::console::ConsoleLogLevel;
+
+        let (_directory, database) = open_test_database().await;
+        for (timestamp, source, line) in [
+            (10, LogSource::Server, "[a/ERROR]: old"),
+            (20, LogSource::Server, "[a/INFO]: hello"),
+            (20, LogSource::User, "say [ERROR]"),
+            (30, LogSource::SeaLantern, "[Sea Lantern] [ERROR] failed"),
+            (40, LogSource::Server, "[a/ERROR]: new"),
+            (50, LogSource::Server, "[a/WARN]: slow"),
+        ] {
+            insert_line(&database, timestamp, source, line).await;
+        }
+        let ids = async |since, limit, filter: ConsoleLogFilter| {
+            let lines = read_filtered_logs(&database, since, limit, &filter)
+                .await
+                .expect("读取应成功");
+            lines.iter().map(|line| line.id).collect::<Vec<_>>()
+        };
+        let errors = ConsoleLogFilter {
+            levels: vec![ConsoleLogLevel::Error],
+            ..Default::default()
+        };
+
+        assert_eq!(ids(0, None, errors.clone()).await, [1, 4, 5]);
+        assert_eq!(ids(0, Some(2), errors.clone()).await, [4, 5]);
+        assert_eq!(ids(4, Some(2), errors.clone()).await, [5]);
+        let server = ConsoleLogFilter {
+            sources: vec!["server".into()],
+            ..errors.clone()
+        };
+        assert_eq!(ids(0, None, server).await, [1, 5]);
+        let window = ConsoleLogFilter {
+            from: Some(20),
+            to: Some(40),
+            ..Default::default()
+        };
+        assert_eq!(ids(0, None, window.clone()).await, [2, 3, 4]);
+        assert_eq!(ids(0, Some(2), window).await, [3, 4]);
+        let mixed = ConsoleLogFilter {
+            levels: vec![ConsoleLogLevel::None, ConsoleLogLevel::Warning],
+            ..Default::default()
+        };
+        assert_eq!(ids(0, None, mixed).await, [3, 6]);
+        assert!(
+            read_filtered_logs(&database, 0, Some(0), &errors)
+                .await
+                .is_err()
+        );
+    }
+
+    /// 符合的行在很前面，要读好几批才找得到。
+    #[tokio::test]
+    async fn filtered_logs_reach_matches_many_batches_back() {
+        use sealantern_contract::console::ConsoleLogLevel;
+
+        let (_directory, database) = open_test_database().await;
+        insert_line(&database, 1, LogSource::Server, "[a/ERROR]: first").await;
+        database
+            .execute(
+                "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?1) \
+                 INSERT INTO log_lines (timestamp, source, line) SELECT 2, 'server', '[a/INFO]: x' FROM n",
+                [SqlValue::Integer(FILTER_BATCH * 2)],
+            )
+            .await
+            .expect("日志行应写入成功");
+        let filter = ConsoleLogFilter {
+            levels: vec![ConsoleLogLevel::Error],
+            ..Default::default()
+        };
+        let lines = read_filtered_logs(&database, 0, Some(5), &filter)
+            .await
+            .expect("读取应成功");
+        assert_eq!(lines.iter().map(|line| line.id).collect::<Vec<_>>(), [1]);
     }
 
     #[tokio::test]

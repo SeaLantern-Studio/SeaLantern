@@ -2,7 +2,7 @@
 //!
 //! 前端通过 `invoke` 调用这些命令，命令内部经应用装配层拿到
 //! [`CoreSystemService`](sealantern_application::service::CoreSystemService)
-//! 采集系统资源快照、进程占用与目录磁盘占用。
+//! 采集系统资源快照、订阅资源占用。
 //!
 //! 错误统一为接口契约错误 [`SystemServiceError`]，可序列化回前端，
 //! 不携带底层敏感细节。
@@ -13,8 +13,11 @@ use sealantern_application::port::SystemService;
 use sealantern_application::service::CoreSystemService;
 use sealantern_application::services::AppServices;
 use sealantern_contract::SystemServiceError;
-use sealantern_contract::system::{Ipv6TestResult, ServerResourceUsage, SystemSnapshot};
+use sealantern_contract::system::{Ipv6TestResult, SystemSnapshot};
+use sealantern_core::instance::InstanceId;
 use tauri::State;
+
+use crate::adapter::tauri::events::ResourceWatches;
 
 /// 获取宿主注入的系统资源信息服务句柄。
 fn system_service(services: &AppServices) -> Arc<CoreSystemService> {
@@ -60,12 +63,28 @@ pub async fn test_ipv6_connectivity(
     service.test_ipv6_connectivity().await
 }
 
-/// 按实例标识采集服务器资源占用。
+/// 开始看资源占用，结果通过 `resource-sample` 事件推送。`instance_id` 为空时只看整台电脑。
+///
+/// 返回的编号用来结束，见 [`unwatch_resources`]。
 #[tauri::command(rename_all = "snake_case")]
-pub async fn get_server_resource_usage(
+pub async fn watch_resources(
     services: State<'_, AppServices>,
-    instance_id: String,
-) -> Result<ServerResourceUsage, SystemServiceError> {
-    let service = system_service(&services);
-    service.server_resource_usage(&instance_id).await
+    watches: State<'_, ResourceWatches>,
+    instance_id: Option<String>,
+) -> Result<u64, SystemServiceError> {
+    let server = instance_id
+        .map(InstanceId::new)
+        .transpose()
+        .map_err(|_| SystemServiceError::PathNotFound)?;
+    Ok(watches.add(services.resources().watch(server)))
+}
+
+/// 不再看资源占用。
+#[tauri::command(rename_all = "snake_case")]
+pub async fn unwatch_resources(
+    watches: State<'_, ResourceWatches>,
+    watch_id: u64,
+) -> Result<(), SystemServiceError> {
+    watches.remove(watch_id);
+    Ok(())
 }

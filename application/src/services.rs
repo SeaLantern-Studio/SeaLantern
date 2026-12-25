@@ -19,7 +19,7 @@ use crate::service::{
     CorePlayerService, CoreProvisioningService, CoreServerCatalogService, CoreServerConfigService,
     CoreServerPluginService, CoreServerService, CoreServerStartupService, CoreSettingsService,
     CoreSystemService, CoreUpdateCheckService, CoreUpdateInstallService, CoreWorldMapService,
-    ProxyMonitoringService, ServerHost,
+    ProxyMonitoringService, ResourceMonitor, ServerHost,
 };
 
 /// 应用服务聚合句柄；由宿主 composition root 创建并显式传递。
@@ -67,6 +67,8 @@ pub struct AppServicesInner {
     pub settings: Arc<CoreSettingsService>,
     /// 系统代理轮询服务。
     pub proxy_monitoring: Arc<ProxyMonitoringService>,
+    /// 资源占用的统一采样器。
+    pub resources: Arc<ResourceMonitor>,
     /// 系统资源信息服务。
     pub system: Arc<CoreSystemService>,
     /// 应用更新检查服务。
@@ -105,19 +107,17 @@ impl AppServices {
         // 恢复备份前停下这台服务器的自动任务，恢复后重新读
         let hook: Arc<dyn crate::service::RestoreHook> = automation.clone();
         backup.set_restore_hook(Arc::downgrade(&hook));
+        let resources = Arc::new(ResourceMonitor::new(instance.clone(), server.clone()));
         Self {
             inner: Arc::new(AppServicesInner {
                 background_started: AtomicBool::new(false),
                 host_capabilities: capabilities,
                 backup: backup.clone(),
                 download: Arc::new(CoreDownloadService::new()),
-                console: Arc::new(CoreConsoleService::new(instance.clone())),
+                console: Arc::new(CoreConsoleService::new(instance.clone(), server.clone())),
                 automation,
-                system: Arc::new(CoreSystemService::new(
-                    instance.clone(),
-                    server.clone(),
-                    settings.clone(),
-                )),
+                system: Arc::new(CoreSystemService::new(resources.clone(), settings.clone())),
+                resources,
                 server: server.clone(),
                 server_config: Arc::new(CoreServerConfigService),
                 server_plugin: Arc::new(CoreServerPluginService::new(instance.clone())),
@@ -280,6 +280,11 @@ impl AppServices {
                 "automation scheduler started"
             );
         }
+    }
+
+    /// 访问资源占用采样器（`Arc` 共享句柄，clone 廉价）。
+    pub fn resources(&self) -> &Arc<ResourceMonitor> {
+        &self.inner.resources
     }
 
     /// 访问系统资源信息服务（`Arc` 共享句柄，clone 廉价）。

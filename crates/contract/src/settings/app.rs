@@ -66,6 +66,19 @@ impl std::fmt::Display for SettingsValidationError {
 
 impl std::error::Error for SettingsValidationError {}
 
+/// 控制台日志的显示方式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConsoleLogStyle {
+    /// 时间、级别、来源显示成标签。
+    #[default]
+    Tags,
+    /// 原始日志，行首的时间、级别、来源上色。
+    Colored,
+    /// 原始日志。
+    Raw,
+}
+
 /// 设置变更分组，用于调用方按组刷新状态。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SettingsGroup {
@@ -113,6 +126,13 @@ pub struct AppSettings {
     pub console_letter_spacing: i32,
     pub max_log_lines: u32,
     pub console_drop_empty_line: bool,
+    pub console_log_style: ConsoleLogStyle,
+    /// 控制台每行日志左边显示它在日志库里的编号。
+    pub console_show_line_number: bool,
+    /// 控制台资源占用的告警线：整台电脑的占用超过这个百分比就标红。
+    pub resource_alert_cpu: u32,
+    pub resource_alert_memory: u32,
+    pub resource_alert_disk: u32,
 
     /// 每个自动任务最多保留几条未执行记录，超出删最旧的。范围见 [`AUTOMATION_SKIP_KEEP_MAX`]。
     pub automation_skip_keep: u32,
@@ -183,6 +203,11 @@ impl Default for AppSettings {
             max_log_lines: 5000,
             automation_skip_keep: 500,
             console_drop_empty_line: true,
+            console_log_style: ConsoleLogStyle::default(),
+            console_show_line_number: false,
+            resource_alert_cpu: 80,
+            resource_alert_memory: 95,
+            resource_alert_disk: 90,
             background_image: String::new(),
             background_opacity: 0.3,
             background_blur: 0,
@@ -243,7 +268,12 @@ pub const NUMBER_LIMITS: &[(&str, NumberLimit)] = &[
             max: AUTOMATION_SKIP_KEEP_MAX as u64,
         },
     ),
+    ("resource_alert_cpu", PERCENT),
+    ("resource_alert_memory", PERCENT),
+    ("resource_alert_disk", PERCENT),
 ];
+
+const PERCENT: NumberLimit = NumberLimit { min: 1, max: 100 };
 
 /// [`NUMBER_LIMITS`] 里某一项的范围。
 pub fn number_limit(field: &str) -> Option<NumberLimit> {
@@ -265,6 +295,9 @@ impl AppSettings {
             ("default_min_memory", u64::from(self.default_min_memory)),
             ("default_port", u64::from(self.default_port)),
             ("automation_skip_keep", u64::from(self.automation_skip_keep)),
+            ("resource_alert_cpu", u64::from(self.resource_alert_cpu)),
+            ("resource_alert_memory", u64::from(self.resource_alert_memory)),
+            ("resource_alert_disk", u64::from(self.resource_alert_disk)),
         ] {
             if let Some(limit) = number_limit(field)
                 && !limit.contains(value)
@@ -368,6 +401,11 @@ impl AppSettings {
             || self.console_letter_spacing != other.console_letter_spacing
             || self.max_log_lines != other.max_log_lines
             || self.console_drop_empty_line != other.console_drop_empty_line
+            || self.console_log_style != other.console_log_style
+            || self.console_show_line_number != other.console_show_line_number
+            || self.resource_alert_cpu != other.resource_alert_cpu
+            || self.resource_alert_memory != other.resource_alert_memory
+            || self.resource_alert_disk != other.resource_alert_disk
         {
             groups.push(SettingsGroup::Console);
         }
@@ -449,7 +487,7 @@ mod tests {
     use crate::proxy::{ProxyMode, ProxySettings};
 
     use super::{
-        AUTOMATION_SKIP_KEEP_MAX, AppSettings, DEFAULT_ACRYLIC_BLUR_LEVEL,
+        AUTOMATION_SKIP_KEEP_MAX, AppSettings, ConsoleLogStyle, DEFAULT_ACRYLIC_BLUR_LEVEL,
         DEFAULT_TUNNEL_JOIN_PORT, DEFAULT_TUNNEL_LINK_LIFETIME, InstanceRegistrySection,
         NUMBER_LIMITS, SettingsGroup,
     };
@@ -517,6 +555,9 @@ mod tests {
                 }
                 "default_port" => settings.default_port = value as u16,
                 "automation_skip_keep" => settings.automation_skip_keep = value as u32,
+                "resource_alert_cpu" => settings.resource_alert_cpu = value as u32,
+                "resource_alert_memory" => settings.resource_alert_memory = value as u32,
+                "resource_alert_disk" => settings.resource_alert_disk = value as u32,
                 other => panic!("{other}"),
             }
             settings
@@ -564,6 +605,38 @@ mod tests {
         };
 
         assert_eq!(current.changed_groups(&changed), vec![SettingsGroup::General]);
+    }
+
+    #[test]
+    fn console_log_style_defaults_to_tags_and_marks_console_group() {
+        let current: AppSettings = serde_json::from_str("{}").expect("legacy settings should load");
+        assert_eq!(current.console_log_style, ConsoleLogStyle::Tags);
+
+        let mut changed = current.clone();
+        changed.console_log_style = ConsoleLogStyle::Colored;
+        assert_eq!(current.changed_groups(&changed), vec![SettingsGroup::Console]);
+    }
+
+    #[test]
+    fn console_line_number_defaults_to_hidden_and_marks_console_group() {
+        let current: AppSettings = serde_json::from_str("{}").expect("legacy settings should load");
+        assert!(!current.console_show_line_number);
+
+        let mut changed = current.clone();
+        changed.console_show_line_number = true;
+        assert_eq!(current.changed_groups(&changed), vec![SettingsGroup::Console]);
+    }
+
+    #[test]
+    fn resource_alert_lines_stay_within_a_percentage_and_mark_console_group() {
+        let current: AppSettings = serde_json::from_str("{}").expect("legacy settings should load");
+        assert!(current.validate().is_ok());
+
+        let mut changed = current.clone();
+        changed.resource_alert_disk = 50;
+        assert_eq!(current.changed_groups(&changed), vec![SettingsGroup::Console]);
+        changed.resource_alert_disk = 101;
+        assert_eq!(changed.validate().unwrap_err().field(), "resource_alert_disk");
     }
 
     #[test]

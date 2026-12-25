@@ -29,17 +29,35 @@ export interface ServerLogLineEvent {
   line: ConsoleLogLine;
 }
 
+/** 日志级别，由后端识别；none 是没有标级别。 */
+export type ConsoleLogLevel =
+  | "error"
+  | "warning"
+  | "success"
+  | "info"
+  | "notice"
+  | "debug"
+  | "none";
+
+/** 日志筛选条件：同一项里满足任意一个即可，不同项要同时满足；空的项不限制。 */
+export interface ConsoleLogFilter {
+  levels: ConsoleLogLevel[];
+  sources: string[];
+  /** Unix 秒，含。 */
+  from?: number;
+  /** Unix 秒，不含。 */
+  to?: number;
+}
+
 export interface ConsoleLogLine {
   // Rust i64 经 Tauri/JSON 序列化后到达前端是 number，不能用 bigint
   sequence: number;
   timestamp: number;
   source: string;
   line: string;
-}
-
-export interface ForceStopPreparation {
-  token: string;
-  expiresAt: number;
+  level: ConsoleLogLevel;
+  /** 行首标出级别的那个方括号，没有时不带。 */
+  level_tag?: string;
 }
 
 export interface StartupCandidateItem {
@@ -501,14 +519,8 @@ export const serverApi = {
     await invoke("stop_server", { id });
   },
 
-  async prepareForceStop(id: string): Promise<ForceStopPreparation> {
-    return tauriInvoke("prepare_force_stop_server", { id });
-  },
-
-  async forceStop(id: string, confirmationToken: string): Promise<void> {
-    // Tauri 模式透传 confirmationToken，后端当前未校验，但保留以备未来启用
-    // Axum 模式后端 force_stop 只收 id，不发送 token
-    await invoke("force_stop_server", { id, confirmationToken });
+  async forceStop(id: string): Promise<void> {
+    await invoke("force_stop_server", { id });
   },
 
   async sendCommand(id: string, command: string): Promise<void> {
@@ -529,9 +541,15 @@ export const serverApi = {
     await invoke("delete_instance", { id });
   },
 
-  async getLogs(id: string, since: number, maxLines?: number): Promise<ConsoleLogLine[]> {
+  /** 有 filter 时在全部保存的日志里找，maxLines 数的是符合条件的行。 */
+  async getLogs(
+    id: string,
+    since: number,
+    maxLines?: number,
+    filter?: ConsoleLogFilter,
+  ): Promise<ConsoleLogLine[]> {
     // 后端命令参数为 recent_limit，不传则可能一次性返回全部日志
-    return tauriInvoke("get_server_logs", { id, since, recent_limit: maxLines });
+    return tauriInvoke("get_server_logs", { id, since, recent_limit: maxLines, filter });
   },
 
   onLogLine(callback: (payload: ServerLogLineEvent) => void): Promise<UnlistenFn> {

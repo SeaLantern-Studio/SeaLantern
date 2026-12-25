@@ -101,7 +101,7 @@ pub struct SendCommandRequest {
     pub command: String,
 }
 
-/// `POST /api/instances/{id}/command` — 向服务器控制台发送命令。
+/// `POST /api/instances/{id}/command` — 执行用户在控制台输入的命令，命令和失败原因写进控制台日志。
 pub async fn send_server_command(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -110,7 +110,7 @@ pub async fn send_server_command(
     let id = parse_id(&id)?;
     state
         .server()
-        .send_command(&id, &request.command)
+        .run_console_command(&id, &request.command)
         .await
         .map(Json)
         .map_err(HttpError::from)

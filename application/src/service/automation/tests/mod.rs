@@ -18,11 +18,11 @@ use sealantern_contract::automation::{
     RunStatus, RunTriggerKind, SkipReason, StepStatus, WhenRunning, WhenUnmet,
 };
 use sealantern_contract::backup::BackupContentType;
-use sealantern_contract::console::ConsoleLogLine;
 use sealantern_core::instance::{InstanceId, InstanceSpec, LocalLaunch, StartupMode};
 use sealantern_feature::config::SettingsManager;
 use sealantern_feature::server::automation::AutomationTaskEntry;
 use sealantern_feature::server::automation::task_store;
+use sealantern_feature::server::log::console_line;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -94,12 +94,7 @@ fn log_event(line: &str) -> LogEvent {
     LogEvent {
         run: 0,
         instance_id: SERVER.into(),
-        line: ConsoleLogLine {
-            sequence: 1,
-            timestamp: 0,
-            source: "server".into(),
-            line: line.into(),
-        },
+        line: console_line(1, 0, "server".into(), line.into()),
     }
 }
 
@@ -228,12 +223,12 @@ impl AutomationHost for FakeHost {
                 let _ = logs.send(LogEvent {
                     run,
                     instance_id: server_id,
-                    line: ConsoleLogLine {
-                        sequence: 1,
-                        timestamp: 0,
-                        source: "server".into(),
-                        line: "[Server thread/INFO]: Done (1.234s)! For help, type \"help\"".into(),
-                    },
+                    line: console_line(
+                        1,
+                        0,
+                        "server".into(),
+                        "[Server thread/INFO]: Done (1.234s)! For help, type \"help\"".into(),
+                    ),
                 });
             });
         }
