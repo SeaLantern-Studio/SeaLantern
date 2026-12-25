@@ -9,6 +9,7 @@ use sealantern_contract::backup::{BackupContentType, CreateBackupRequest};
 use sealantern_contract::server::ServerState;
 use sealantern_contract::settings::AUTOMATION_SKIP_KEEP_MAX;
 use sealantern_core::instance::InstanceId;
+use sealantern_feature::server::log::LogSource;
 use tokio::sync::broadcast;
 
 use crate::port::{BackupService, ServerService, SettingsService};
@@ -150,7 +151,9 @@ impl AutomationHost for ServerHost {
 
     async fn console_note(&self, server_id: &str, line: String) {
         if let Ok(id) = instance_id(server_id) {
-            self.server.append_console_note(&id, line).await;
+            self.server
+                .append_console_note(&id, LogSource::Automation, line)
+                .await;
         }
     }
 

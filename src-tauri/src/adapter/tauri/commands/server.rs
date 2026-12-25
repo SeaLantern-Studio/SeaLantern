@@ -77,7 +77,7 @@ pub async fn force_stop_server(
     service.force_stop(&id).await
 }
 
-/// 向服务器控制台发送单行命令。
+/// 执行用户在控制台输入的命令，命令和失败原因写进控制台日志。
 #[tauri::command(rename_all = "snake_case")]
 pub async fn send_server_command(
     services: State<'_, AppServices>,
@@ -86,5 +86,5 @@ pub async fn send_server_command(
 ) -> Result<(), ServerServiceError> {
     let service = server_service(&services);
     let id = parse_id_for_tauri(id)?;
-    service.send_command(&id, &command).await
+    service.run_console_command(&id, &command).await
 }

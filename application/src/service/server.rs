@@ -30,14 +30,14 @@ use sealantern_core::process::{
 };
 use sealantern_core::provisioning::CoreKind;
 use sealantern_feature::java::detect_java_installations;
-use sealantern_feature::server::log::generic_body;
+use sealantern_feature::server::log::{LogSource, generic_body};
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard, broadcast};
 
 use crate::error::ServerError;
 use crate::port::{InstanceService, ServerService, SettingsService};
 
 use super::{
-    CoreInstanceService, CoreSettingsService, LogRecorder, append_detached_system_log,
+    CoreInstanceService, CoreSettingsService, LogRecorder, append_detached_app_log,
     subscribe_log_events,
 };
 
@@ -295,9 +295,9 @@ impl CoreServerService {
         }));
     }
 
-    /// 在这台服务器的控制台里写一行 Sea Lantern 来源的说明（自动任务每一步用）。
-    /// 服务器没在运行时直接写进日志库。
-    pub async fn append_console_note(&self, id: &InstanceId, line: String) {
+    /// 在这台服务器的控制台里写一行软件的日志（用户命令、软件提示、自动任务的每一步）。
+    /// 服务器没在运行时直接写进日志库。软件提示和自动任务的时间、`[Sea Lantern]` 由日志管线加。
+    pub async fn append_console_note(&self, id: &InstanceId, source: LogSource, line: String) {
         let line = {
             let Ok(processes) = self.processes_lock() else {
                 return;
@@ -307,15 +307,55 @@ impl CoreServerService {
                 .and_then(|managed| managed.recorder.as_ref())
             {
                 Some(recorder) => {
-                    recorder.append_system_log(line);
+                    recorder.append_app_log(source, line);
                     return;
                 }
                 None => line,
             }
         };
         if let Ok(instance) = self.find_instance(id).await {
-            append_detached_system_log(id.as_str(), &instance.directory, line).await;
+            append_detached_app_log(id.as_str(), &instance.directory, source, line).await;
         }
+    }
+
+    /// 按软件语言在控制台里写一行软件自己的提示。
+    pub(crate) async fn append_app_note(
+        &self,
+        id: &InstanceId,
+        key: &str,
+        params: &[(&str, &str)],
+    ) {
+        let text = sealantern_i18n::t(&self.language().await, key, params);
+        self.append_console_note(id, LogSource::SeaLantern, text)
+            .await;
+    }
+
+    /// 操作失败时在控制台里写明原因，原样返回结果。`key` 是带 `%{reason}` 的文字。
+    async fn note_failure(
+        &self,
+        id: &InstanceId,
+        key: &str,
+        result: Result<(), ServerServiceError>,
+    ) -> Result<(), ServerServiceError> {
+        if let Err(error) = result
+            && let Some(reason) = failure_reason_key(error)
+        {
+            let language = self.language().await;
+            let reason = sealantern_i18n::t(&language, reason, &[]);
+            let text = sealantern_i18n::t(&language, key, &[("reason", &reason)]);
+            self.append_console_note(id, LogSource::SeaLantern, format!("[ERROR] {text}"))
+                .await;
+        }
+        result
+    }
+
+    /// 软件语言；设置读取失败时用默认语言。
+    async fn language(&self) -> String {
+        self.settings_service
+            .get()
+            .await
+            .map(|settings| settings.language)
+            .unwrap_or_default()
     }
 
     /// 移除所有已经退出的进程。
@@ -626,7 +666,8 @@ impl ServerService for CoreServerService {
     async fn start(&self, id: &InstanceId) -> Result<(), ServerServiceError> {
         let _guard = self.lock_lifecycle(id).await?;
         let instance = self.find_instance(id).await?;
-        self.start_unlocked(id, &instance).await
+        let result = self.start_unlocked(id, &instance).await;
+        self.note_failure(id, "console.start_failed", result).await
     }
 
     async fn restart(&self, id: &InstanceId) -> Result<(), ServerServiceError> {
@@ -636,7 +677,8 @@ impl ServerService for CoreServerService {
             service: self,
             _lifecycle_guard: &lifecycle_guard,
         };
-        restart_instance(&driver, &instance, RestartPolicy { stop_timeout: STOP_GRACEFUL_TIMEOUT })
+        let policy = RestartPolicy { stop_timeout: STOP_GRACEFUL_TIMEOUT };
+        let result = restart_instance(&driver, &instance, policy)
             .await
             .map_err(|error| {
                 tracing::error!(
@@ -646,21 +688,31 @@ impl ServerService for CoreServerService {
                     "failed to restart server process"
                 );
                 ServerServiceError::OperationFailed
-            })?;
-        Ok(())
+            })
+            .map(|_| ());
+        self.note_failure(id, "console.restart_failed", result)
+            .await
     }
 
     async fn stop(&self, id: &InstanceId) -> Result<(), ServerServiceError> {
         let _guard = self.lock_lifecycle(id).await?;
         let instance = self.find_instance(id).await?;
-        self.stop_unlocked(&instance, Some(STOP_GRACEFUL_TIMEOUT))
-            .await
+        let result = self
+            .stop_unlocked(&instance, Some(STOP_GRACEFUL_TIMEOUT))
+            .await;
+        self.note_failure(id, "console.stop_failed", result).await
     }
 
     async fn force_stop(&self, id: &InstanceId) -> Result<(), ServerServiceError> {
         let _guard = self.lock_lifecycle(id).await?;
         self.find_instance(id).await?;
-        self.force_stop_unlocked(id)
+        let running = self.running_pid(id.as_str())?.is_some();
+        let result = self.force_stop_unlocked(id);
+        if running && result.is_ok() {
+            self.append_app_note(id, "console.force_stopped", &[]).await;
+        }
+        self.note_failure(id, "console.force_stop_failed", result)
+            .await
     }
 
     async fn send_command(&self, id: &InstanceId, command: &str) -> Result<(), ServerServiceError> {
@@ -674,6 +726,39 @@ impl ServerService for CoreServerService {
             self.mark_stop_command(id.as_str());
         }
         Ok(())
+    }
+
+    async fn run_console_command(
+        &self,
+        id: &InstanceId,
+        command: &str,
+    ) -> Result<(), ServerServiceError> {
+        let instance = self.find_instance(id).await?;
+        if self.server_stopped(&instance) {
+            self.append_app_note(id, "console.command_not_running", &[])
+                .await;
+            return Err(ServerServiceError::NotRunning);
+        }
+        // 先写命令再发送，服务器的回复才会排在命令后面
+        for line in command.lines() {
+            self.append_console_note(id, LogSource::User, line.to_owned())
+                .await;
+        }
+        let result = self.send_command(id, command).await;
+        self.note_failure(id, "console.command_failed", result)
+            .await
+    }
+}
+
+/// 控制台里说明失败原因的文字。实例不存在时没有控制台可写，返回空。
+fn failure_reason_key(error: ServerServiceError) -> Option<&'static str> {
+    match error {
+        ServerServiceError::InstanceNotFound => None,
+        ServerServiceError::InvalidState => Some("console.reason_invalid_state"),
+        ServerServiceError::NotRunning => Some("console.reason_not_running"),
+        ServerServiceError::InvalidInput => Some("console.reason_invalid_input"),
+        ServerServiceError::OperationFailed => Some("console.reason_operation_failed"),
+        ServerServiceError::Unsupported => Some("console.reason_unsupported"),
     }
 }
 
@@ -1166,6 +1251,123 @@ mod tests {
             .await
             .expect_err("未运行时必须失败");
         assert_eq!(error, sealantern_contract::ServerServiceError::NotRunning);
+    }
+
+    /// 控制台日志库里的全部内容：来源和文字。
+    async fn console_lines(directory: &std::path::Path) -> Vec<(String, String)> {
+        let database = sealantern_feature::server::open_instance_database(directory)
+            .await
+            .expect("log database");
+        sealantern_feature::server::log::read_logs(&database, 0, None)
+            .await
+            .expect("read logs")
+            .into_iter()
+            .map(|line| (line.source, line.line))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn failures_are_written_to_the_console() {
+        use crate::port::ServerService;
+
+        let root = test_root();
+        let (instances, settings) = test_services(&root).await;
+        let directory = root.join("instances").join("stopped");
+        std::fs::create_dir_all(&directory).expect("instance directory");
+        crate::port::InstanceService::create(
+            instances.as_ref(),
+            sample_spec("stopped", directory.clone()),
+        )
+        .await
+        .expect("create instance");
+        let language = settings_language(&settings).await;
+        let service = CoreServerService::new(instances, settings);
+        let id = InstanceId::new("stopped").expect("valid id");
+        let text = |key: &str, params: &[(&str, &str)]| sealantern_i18n::t(&language, key, params);
+
+        // 软件内部发的命令不写进控制台
+        assert!(service.send_command(&id, "list").await.is_err());
+        assert!(service.run_console_command(&id, "list").await.is_err());
+        assert!(service.stop(&id).await.is_err());
+
+        let reason = text("console.reason_not_running", &[]);
+        let expected = [
+            format!("[Sea Lantern] {}", text("console.command_not_running", &[])),
+            format!(
+                "[Sea Lantern] [ERROR] {}",
+                text("console.stop_failed", &[("reason", &reason)])
+            ),
+        ];
+        let lines = console_lines(&directory).await;
+        assert_eq!(lines.len(), expected.len(), "{lines:?}");
+        for ((source, line), expected) in lines.iter().zip(expected) {
+            assert_eq!(source, "sealantern");
+            // 前面是 `[HH:MM:SS] `
+            assert_eq!(line.get(11..), Some(expected.as_str()), "{line}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    async fn settings_language(settings: &CoreSettingsService) -> String {
+        crate::port::SettingsService::get(settings)
+            .await
+            .expect("settings")
+            .language
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn console_commands_are_recorded_before_the_reply() {
+        use crate::port::ServerService;
+
+        let root = test_root();
+        let (instances, settings) = test_services(&root).await;
+        let directory = root.join("instances").join("echo");
+        std::fs::create_dir_all(&directory).expect("instance directory");
+        // cat 把收到的命令原样输出，当作服务器的回复
+        let mut spec = sample_spec("echo", directory.clone());
+        spec.launch.startup_mode = sealantern_core::instance::StartupMode::Custom;
+        spec.launch.startup_target = None;
+        spec.launch.custom_command = Some("cat".into());
+        crate::port::InstanceService::create(instances.as_ref(), spec)
+            .await
+            .expect("create instance");
+        let service = CoreServerService::new(instances, settings);
+        let id = InstanceId::new("echo").expect("valid id");
+
+        service.start(&id).await.expect("start");
+        service
+            .run_console_command(&id, "say hi")
+            .await
+            .expect("console command");
+        service.send_command(&id, "list").await.expect("command");
+
+        let commands = |lines: Vec<(String, String)>| {
+            lines
+                .into_iter()
+                .filter(|(_, line)| line.contains("say hi") || line.contains("list"))
+                .collect::<Vec<_>>()
+        };
+        let mut lines = Vec::new();
+        for _ in 0..100 {
+            lines = commands(console_lines(&directory).await);
+            if lines.len() >= 3 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        service.force_stop(&id).await.expect("force stop");
+
+        let line = |source: &str, text: &str| (source.to_owned(), text.to_owned());
+        assert_eq!(
+            lines,
+            [
+                line("sealantern::user", "say hi"),
+                line("server", "say hi"),
+                line("server", "list"),
+            ]
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[tokio::test]

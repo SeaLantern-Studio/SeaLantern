@@ -19,9 +19,9 @@ export async function checkDeveloperMode(): Promise<boolean> {
 }
 
 /**
- * 将日志文本上传到 mclo.gs 并返回可分享的链接。
+ * 将日志文本上传到 mclo.gs 并返回可分享的链接，结果由后端写进这台服务器的控制台日志。
  * 自动适配原生（invoke）与 Docker（HTTP API）两种运行模式。
  */
-export async function shareLogs(content: string): Promise<string> {
-  return tauriInvoke<string>("share_logs", { content });
+export async function shareLogs(id: string, content: string): Promise<string> {
+  return tauriInvoke<string>("share_logs", { id, content });
 }

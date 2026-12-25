@@ -55,7 +55,7 @@ pub use backup::{
 /// 服务器核心下载链接模型。
 pub use catalog::DownloadLink;
 /// 服务器控制台日志行模型。
-pub use console::ConsoleLogLine;
+pub use console::{ConsoleLogFilter, ConsoleLogLevel, ConsoleLogLine};
 /// 维度模型。
 pub use dimension::Dimension;
 /// 自动任务错误枚举。
@@ -122,10 +122,10 @@ pub use player::{
 pub use proxy::{ProxyConfigError, ProxyMode, ProxySettings};
 /// 设置模型。
 pub use settings::{
-    AppSettings, CURRENT_CONFIG_VERSION, DEFAULT_ACRYLIC_BLUR_LEVEL, DEFAULT_TUNNEL_JOIN_PORT,
-    DEFAULT_TUNNEL_LINK_LIFETIME, NullablePatch, PartialAppSettings, SettingsEntry,
-    SettingsEntryType, SettingsGroup, SettingsGroupInfo, SettingsOption, SettingsOverview,
-    SettingsValidationError, TUNNEL_LINK_LIFETIMES, UpdateResult,
+    AppSettings, CURRENT_CONFIG_VERSION, ConsoleLogStyle, DEFAULT_ACRYLIC_BLUR_LEVEL,
+    DEFAULT_TUNNEL_JOIN_PORT, DEFAULT_TUNNEL_LINK_LIFETIME, NullablePatch, PartialAppSettings,
+    SettingsEntry, SettingsEntryType, SettingsGroup, SettingsGroupInfo, SettingsOption,
+    SettingsOverview, SettingsValidationError, TUNNEL_LINK_LIFETIMES, UpdateResult,
 };
 /// 更新模型。
 pub use update::{PendingUpdate, UpdateInfo, UpdateSource};
