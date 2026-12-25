@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // 设置中心:个性化(外观/控制台)与系统设置(通用/服务器/网络/开发者)合并为单页
 // 左侧竖向 tabbar 使用 cmzya 0.6.2 的 scrollSpy 联动:点击滚动到区块,滚动更新指示
-import { ref, computed, onMounted, onUnmounted, onActivated, onDeactivated } from "vue";
+import { ref, computed, onMounted, onUnmounted } from "vue";
 import AppearanceCard from "@components/views/paint/AppearanceCard.vue";
 import AutomationSettingsCard from "@components/views/settings/AutomationSettingsCard.vue";
 import ConsoleSettingsCard from "@components/views/settings/ConsoleSettingsCard.vue";
@@ -12,13 +12,7 @@ import DeveloperModeCard from "@components/views/settings/DeveloperModeCard.vue"
 import SettingsActions from "@components/views/settings/SettingsActions.vue";
 import ImportSettingsModal from "@components/views/settings/ImportSettingsModal.vue";
 import ResetConfirmModal from "@components/views/settings/ResetConfirmModal.vue";
-import {
-  settingsApi,
-  getSystemFonts,
-  type AppSettings,
-  type NumberLimit,
-  type SettingsGroup,
-} from "@api/settings";
+import { settingsApi, type AppSettings, type NumberLimit, type SettingsGroup } from "@api/settings";
 import { systemApi } from "@api/system";
 import { i18n } from "@language";
 import { handleError } from "@utils/errorHandler";
@@ -31,6 +25,7 @@ import {
 import { usePluginStore } from "@stores/pluginStore";
 import { useToast } from "cmzya-modern-ui";
 import { useLoading } from "@composables/useAsync";
+import { useFontOptions } from "@composables/useFontOptions";
 import {
   dispatchSettingsUpdate,
   SETTINGS_UPDATE_EVENT,
@@ -81,10 +76,7 @@ const numberErrors = computed(() => ({
   skipKeep: rangeError("automation_skip_keep", skipKeep.value),
 }));
 
-const fontFamilyOptions = ref<{ label: string; value: string }[]>([
-  { label: i18n.t("settings.font_family_default"), value: "" },
-]);
-const fontsLoading = ref(false);
+const { fontFamilyOptions, fontsLoading, loadSystemFonts } = useFontOptions();
 
 const showImportModal = ref(false);
 const showResetConfirm = ref(false);
@@ -123,22 +115,14 @@ const sectionTabs = computed(() => [
 ]);
 
 onMounted(async () => {
+  // 页面被 keep-alive 缓存时也要听:这里保存的是整份设置,漏掉别处(如控制台页)的改动会把它冲掉
+  window.addEventListener(SETTINGS_UPDATE_EVENT, handleSettingsUpdateEvent as EventListener);
   void settingsApi.numberLimits().then((limits) => (numberLimits.value = limits));
   await loadSettings();
   await loadSystemFonts();
 });
 
-// 监听器集中到 activated/deactivated 成对注册,避免 keep-alive 下重复监听
-onActivated(() => {
-  window.addEventListener(SETTINGS_UPDATE_EVENT, handleSettingsUpdateEvent as EventListener);
-});
-
-onDeactivated(() => {
-  window.removeEventListener(SETTINGS_UPDATE_EVENT, handleSettingsUpdateEvent as EventListener);
-});
-
 onUnmounted(() => {
-  // 未被 deactivated 直接销毁时的兜底清理
   window.removeEventListener(SETTINGS_UPDATE_EVENT, handleSettingsUpdateEvent as EventListener);
   if (saveTimeout) {
     clearTimeout(saveTimeout);
@@ -172,21 +156,6 @@ function syncLocalValues(s: AppSettings) {
   minMem.value = String(s.default_min_memory);
   port.value = String(s.default_port);
   defaultRunPath.value = s.last_run_path || "";
-}
-
-async function loadSystemFonts() {
-  fontsLoading.value = true;
-  try {
-    const fonts = await getSystemFonts();
-    fontFamilyOptions.value = [
-      { label: i18n.t("settings.font_family_default"), value: "" },
-      ...fonts.map((font) => ({ label: font, value: `'${font}'` })),
-    ];
-  } catch (e) {
-    console.error("Failed to load system fonts:", e);
-  } finally {
-    fontsLoading.value = false;
-  }
 }
 
 async function loadSettings() {

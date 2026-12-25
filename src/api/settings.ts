@@ -31,6 +31,9 @@ export interface DownloadConnectionLimits {
   per_server: number;
 }
 
+/** 控制台日志的显示方式：标签、原始日志加前缀上色、原始日志。 */
+export type ConsoleLogStyle = "tags" | "colored" | "raw";
+
 export interface AppSettings {
   close_servers_on_exit: boolean;
   close_servers_on_update: boolean;
@@ -45,6 +48,12 @@ export interface AppSettings {
   console_font_family: string;
   console_letter_spacing: number;
   max_log_lines: number;
+  console_log_style: ConsoleLogStyle;
+  console_show_line_number: boolean;
+  /** 整台电脑的占用超过这个百分比，控制台的资源占用就标红。 */
+  resource_alert_cpu: number;
+  resource_alert_memory: number;
+  resource_alert_disk: number;
   /** 每个自动任务最多保留几条未执行记录。 */
   automation_skip_keep: number;
   cached_java_list: JavaInfo[];
@@ -98,6 +107,11 @@ export interface PartialSettings {
   console_font_family?: string;
   console_letter_spacing?: number;
   max_log_lines?: number;
+  console_log_style?: ConsoleLogStyle;
+  console_show_line_number?: boolean;
+  resource_alert_cpu?: number;
+  resource_alert_memory?: number;
+  resource_alert_disk?: number;
   automation_skip_keep?: number;
   cached_java_list?: JavaInfo[];
   background_image?: string;

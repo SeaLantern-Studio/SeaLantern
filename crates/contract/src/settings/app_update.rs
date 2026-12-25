@@ -6,7 +6,7 @@ use crate::download::DownloadConnectionLimits;
 use crate::java::JavaInfo;
 use crate::proxy::ProxySettings;
 
-use super::{AppSettings, SettingsGroup};
+use super::{AppSettings, ConsoleLogStyle, SettingsGroup};
 
 /// 可空设置字段的部分更新值。
 ///
@@ -74,6 +74,11 @@ pub struct PartialAppSettings {
     pub console_letter_spacing: Option<i32>,
     pub max_log_lines: Option<u32>,
     pub console_drop_empty_line: Option<bool>,
+    pub console_log_style: Option<ConsoleLogStyle>,
+    pub console_show_line_number: Option<bool>,
+    pub resource_alert_cpu: Option<u32>,
+    pub resource_alert_memory: Option<u32>,
+    pub resource_alert_disk: Option<u32>,
 
     pub automation_skip_keep: Option<u32>,
 
@@ -175,6 +180,21 @@ impl PartialAppSettings {
         }
         if let Some(value) = self.console_drop_empty_line {
             target.console_drop_empty_line = value;
+        }
+        if let Some(value) = self.console_log_style {
+            target.console_log_style = value;
+        }
+        if let Some(value) = self.console_show_line_number {
+            target.console_show_line_number = value;
+        }
+        if let Some(value) = self.resource_alert_cpu {
+            target.resource_alert_cpu = value;
+        }
+        if let Some(value) = self.resource_alert_memory {
+            target.resource_alert_memory = value;
+        }
+        if let Some(value) = self.resource_alert_disk {
+            target.resource_alert_disk = value;
         }
         if let Some(value) = self.automation_skip_keep {
             target.automation_skip_keep = value;
