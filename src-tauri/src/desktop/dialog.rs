@@ -3,7 +3,8 @@
 //! 实现 system 模块的文件选择、保存与文件夹选择接口：
 //! `desktop_pick_jar_file` / `desktop_pick_archive_file` / `desktop_pick_startup_file` /
 //! `desktop_pick_server_executable` / `desktop_pick_java_file` / `desktop_pick_save_file` /
-//! `desktop_pick_folder` / `desktop_pick_image_file` / `desktop_open_folder`。
+//! `desktop_pick_folder` / `desktop_pick_image_file` / `desktop_open_folder` /
+//! `desktop_save_text_file`。
 //!
 //! 对话框由 `tauri-plugin-dialog` 提供，采用回调 + 通道转发结果：
 //! 选中返回路径字符串，取消返回 `null`。标题和文件类型名按软件语言显示（`crates/i18n`）。
@@ -205,6 +206,36 @@ pub async fn desktop_pick_save_file(app: tauri::AppHandle) -> Result<Option<Stri
         });
 
     await_dialog(rx).await
+}
+
+/// 让用户选择保存位置，把文本写进去。
+///
+/// `file_name` 是对话框里的默认文件名。返回保存路径，取消则返回 `null`。
+#[tauri::command(rename_all = "snake_case")]
+pub async fn desktop_save_text_file(
+    app: tauri::AppHandle,
+    file_name: String,
+    content: String,
+) -> Result<Option<String>, String> {
+    let language = app_language(&app).await;
+    let (tx, rx) = oneshot::channel();
+
+    app.dialog()
+        .file()
+        .set_title(text(&language, "dialog.save_file"))
+        .set_file_name(file_name)
+        .save_file(move |path| {
+            let _ = tx.send(path);
+        });
+
+    let Some(path) = await_dialog(rx).await? else {
+        return Ok(None);
+    };
+    let path = path.into_path().map_err(|error| error.to_string())?;
+    sealantern_infra::fs::write_atomic(&path, content.as_bytes())
+        .await
+        .map_err(|error| error.to_string())?;
+    Ok(Some(path.to_string_lossy().into_owned()))
 }
 
 /// 打开系统文件夹选择器。

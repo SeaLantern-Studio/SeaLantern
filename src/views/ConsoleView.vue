@@ -8,42 +8,67 @@ import {
   nextTick,
   computed,
   watch,
+  reactive,
+  shallowRef,
 } from "vue";
-import { Cpu, HardDrive, MemoryStick } from "lucide-vue-next";
+import {
+  ChevronDown,
+  Download,
+  LoaderCircle,
+  OctagonX,
+  Play,
+  Power,
+  Share2,
+  Square,
+  Trash2,
+  WandSparkles,
+  Zap,
+} from "lucide-vue-next";
+import { useToast } from "cmzya-modern-ui";
 import SLConfirmDialog from "@components/common/SLConfirmDialog.vue";
+import SLMenu from "@components/common/SLMenu.vue";
+import SLPopover from "@components/common/SLPopover.vue";
+import SLTooltip from "@components/common/SLTooltip.vue";
 import CommandModal from "@components/console/CommandModal.vue";
+import ConsoleLogFilter from "@components/console/ConsoleLogFilter.vue";
 import ConsoleOutput from "@components/console/ConsoleOutput.vue";
+import ConsoleResources from "@components/console/ConsoleResources.vue";
+import ConsoleSearch from "@components/console/ConsoleSearch.vue";
+import ConsoleSettingsMenu from "@components/console/ConsoleSettingsMenu.vue";
+import { LogFeed } from "@components/console/logFeed";
+import { emptyFilter, toQuery } from "@components/console/logFilter";
+import type { ConsoleLine } from "@components/console/logLine";
+import { useLogSearch } from "@components/console/useLogSearch";
 import { useServerStore } from "@stores/serverStore";
 import { serverApi } from "@api/server";
-import { settingsApi } from "@api/settings";
+import { settingsApi, type ConsoleLogStyle, type PartialSettings } from "@api/settings";
+import { systemApi } from "@api/system";
 import { shareLogs } from "@api/logging";
 import {
   serverSystemInfo,
-  serverCpuUsage,
-  serverStatsLoading,
-  serverStatsError,
-  fetchServerResourceUsage,
+  systemInfo,
   resetStatsHistory,
   startThemeObserver,
   stopThemeObserver,
 } from "@utils/statsUtils";
 import { i18n } from "@language";
 import { useLoading } from "@composables/useAsync";
-import { SETTINGS_UPDATE_EVENT, type SettingsUpdateEvent } from "@stores/settingsStore";
-import { formatBytes } from "@utils/serverUtils";
+import { useResourceWatch } from "@composables/useResourceWatch";
+import {
+  dispatchSettingsUpdate,
+  SETTINGS_UPDATE_EVENT,
+  useSettingsStore,
+  type SettingsUpdateEvent,
+} from "@stores/settingsStore";
+import { handleError } from "@utils/errorHandler";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 
 const serverStore = useServerStore();
-
-interface ConsoleOutputExpose {
-  doScroll: () => void;
-  appendLines: (lines: string[]) => void;
-  clear: () => void;
-  getAllPlainText: () => string;
-}
+const settingsStore = useSettingsStore();
+const toast = useToast();
 
 const commandInput = ref("");
-const consoleOutputRef = ref<ConsoleOutputExpose | null>(null);
+const consoleOutputRef = ref<InstanceType<typeof ConsoleOutput> | null>(null);
 const userScrolledUp = ref(false);
 const commandHistory = ref<string[]>([]);
 const historyIndex = ref(-1);
@@ -51,6 +76,23 @@ const consoleFontSize = ref(13);
 const consoleFontFamily = ref("");
 const consoleLetterSpacing = ref(0);
 const maxLogLines = ref(5000);
+const showLineNumber = ref(false);
+const resourceAlerts = ref({ cpu: 80, memory: 95, disk: 90 });
+const logStyle = ref<ConsoleLogStyle>("tags");
+/** 日志美化按钮每点一下加强一级，到标签后回到关闭。 */
+const NEXT_LOG_STYLE: Record<ConsoleLogStyle, ConsoleLogStyle> = {
+  raw: "colored",
+  colored: "tags",
+  tags: "raw",
+};
+const logStyleText = computed(
+  () =>
+    ({
+      tags: i18n.t("console.log_style_tags"),
+      colored: i18n.t("console.log_style_colored"),
+      raw: i18n.t("console.log_style_raw"),
+    })[logStyle.value],
+);
 const { loading: startLoading, start: startStartLoading, stop: stopStartLoading } = useLoading();
 const { loading: stopLoading, start: startStopLoading, stop: stopStopLoading } = useLoading();
 const {
@@ -58,50 +100,65 @@ const {
   start: startForceStopLoading,
   stop: stopForceStopLoading,
 } = useLoading();
+const {
+  loading: downloadLoading,
+  start: startDownloadLoading,
+  stop: stopDownloadLoading,
+} = useLoading();
 const { loading: shareLoading, start: startShareLoading, stop: stopShareLoading } = useLoading();
 let unlistenLogLine: UnlistenFn | null = null;
-let statsTimer: ReturnType<typeof setInterval> | null = null;
-const SERVER_STATS_POLL_INTERVAL_MS = 3000;
+let statusTimer: ReturnType<typeof setInterval> | null = null;
+const STATUS_POLL_INTERVAL_MS = 3000;
 // 页面隐藏时暂停轮询,避免后台无意义 IPC 开销
 let isPageVisible = true;
 
-// 日志批量缓冲:低输出逐行实时,高输出积压批量,避免每行触发全量重算
-let pendingLogLines: string[] = [];
-let logFlushTimer: ReturnType<typeof setTimeout> | null = null;
-let lastLogAppendAt = 0;
-const LOG_FLUSH_DELAY_MS = 50;
-const LOG_FLUSH_MAX_LINES = 50;
+// 行对象只读不改,每次更新替换整个数组,用 shallowRef 避免深度代理
+const logLines = shallowRef<ConsoleLine[]>([]);
+const logFilter = ref(emptyFilter());
+const isFiltering = computed(() => toQuery(logFilter.value) !== undefined);
+const logFeed = new LogFeed({
+  fetch: (sid, since, limit, query) => serverApi.getLogs(sid, since, limit, query),
+  query: () => toQuery(logFilter.value),
+  limit: () => maxLogLines.value,
+  onChange: (lines) => (logLines.value = lines),
+  emptyNote: () => (isFiltering.value ? "" : i18n.t("console.no_logs_yet")),
+  failedNote: () => i18n.t("console.logs_load_failed"),
+});
 
-// 逐行追加日志到控制台,高输出时自动聚合为批量
-function appendLogLine(line: string) {
-  const now = performance.now();
-  // 距上次追加超过窗口视为低输出,直接逐行追加保持零延迟
-  if (pendingLogLines.length === 0 && now - lastLogAppendAt >= LOG_FLUSH_DELAY_MS) {
-    flushLogLines([line]);
-    return;
-  }
-  pendingLogLines.push(line);
-  if (pendingLogLines.length >= LOG_FLUSH_MAX_LINES) {
-    flushLogLines();
-  } else if (logFlushTimer == null) {
-    logFlushTimer = setTimeout(() => flushLogLines(), LOG_FLUSH_DELAY_MS);
-  }
+/** “最近一小时”“今天”的起点会往后移，隔一会儿去掉过了时间的行。 */
+const FILTER_REFRESH_MS = 10_000;
+let filterTimer: ReturnType<typeof setInterval> | null = null;
+
+function stopFilterTimer() {
+  if (filterTimer !== null) clearInterval(filterTimer);
+  filterTimer = null;
 }
 
-function flushLogLines(immediate?: string[]) {
-  if (logFlushTimer != null) {
-    clearTimeout(logFlushTimer);
-    logFlushTimer = null;
+watch(logFilter, async (filter) => {
+  stopFilterTimer();
+  if (filter.time !== "any" && filter.time !== "custom") {
+    filterTimer = setInterval(() => {
+      const from = toQuery(logFilter.value)?.from;
+      if (from !== undefined) logFeed.dropBefore(from);
+    }, FILTER_REFRESH_MS);
   }
-  const batch = immediate ?? pendingLogLines;
-  pendingLogLines = [];
-  if (batch.length === 0) return;
-  lastLogAppendAt = performance.now();
-  consoleOutputRef.value?.appendLines(batch);
+  if (!serverId.value) return;
+  await logFeed.load(serverId.value);
+  nextTick(() => doScroll());
+});
+
+const search = reactive(useLogSearch(logLines, (id) => consoleOutputRef.value?.revealLine(id)));
+const searchRef = ref<InstanceType<typeof ConsoleSearch> | null>(null);
+
+function handleSearchShortcut(event: KeyboardEvent) {
+  if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return;
+  if (event.key.toLowerCase() !== "f" || !searchRef.value) return;
+  event.preventDefault();
+  searchRef.value.focus();
 }
+
 const forceStopConfirmVisible = ref(false);
 const pendingForceStopServerId = ref("");
-const pendingForceStopToken = ref("");
 
 const showCommandModal = ref(false);
 const commandModalTitle = ref("");
@@ -110,18 +167,31 @@ const commandName = ref("");
 const commandText = ref("");
 const commandLoading = ref(false);
 
-const quickCommands = computed(() => [
-  { label: i18n.t("common.command_day"), cmd: "time set day" },
-  { label: i18n.t("common.command_night"), cmd: "time set night" },
-  { label: i18n.t("common.command_clear"), cmd: "weather clear" },
-  { label: i18n.t("common.command_rain"), cmd: "weather rain" },
-  { label: i18n.t("common.command_save"), cmd: "save-all" },
-  { label: i18n.t("common.command_list"), cmd: "list" },
-  { label: "TPS", cmd: "tps" },
-  { label: i18n.t("common.command_keep_inventory_on"), cmd: "gamerule keepInventory true" },
-  { label: i18n.t("common.command_keep_inventory_off"), cmd: "gamerule keepInventory false" },
-  { label: i18n.t("common.command_mob_griefing_off"), cmd: "gamerule mobGriefing false" },
+const quickCommandsOpen = ref(false);
+const quickCommandGroups = computed(() => [
+  [
+    { label: i18n.t("common.command_day"), cmd: "time set day" },
+    { label: i18n.t("common.command_night"), cmd: "time set night" },
+    { label: i18n.t("common.command_clear"), cmd: "weather clear" },
+    { label: i18n.t("common.command_rain"), cmd: "weather rain" },
+  ],
+  [
+    { label: i18n.t("common.command_save"), cmd: "save-all" },
+    { label: i18n.t("common.command_list"), cmd: "list" },
+    { label: "TPS", cmd: "tps" },
+  ],
+  [
+    { label: i18n.t("common.command_keep_inventory_on"), cmd: "gamerule keepInventory true" },
+    { label: i18n.t("common.command_keep_inventory_off"), cmd: "gamerule keepInventory false" },
+    { label: i18n.t("common.command_mob_griefing_on"), cmd: "gamerule mobGriefing true" },
+    { label: i18n.t("common.command_mob_griefing_off"), cmd: "gamerule mobGriefing false" },
+  ],
 ]);
+
+function runQuickCommand(cmd: string) {
+  quickCommandsOpen.value = false;
+  void sendCommand(cmd);
+}
 
 // 命令补全 MD（Minecraft 原版常用命令）
 const commandCompletionsMd = `
@@ -751,76 +821,74 @@ const serverId = computed(() => serverStore.currentServerId || "");
 const currentServer = computed(
   () => serverStore.servers.find((server) => server.id === serverId.value) || null,
 );
-const serverProcessInfo = computed(() => serverSystemInfo.value);
-const serverStatsUnavailable = computed(() => serverStatsError.value && !serverProcessInfo.value);
-
-const statusColor = computed(() => {
-  if (isRunning.value) return "#22c55e";
-  if (isStarting.value || isStopping.value) return "#f59e0b";
-  return "#64748b";
-});
-
-const statsSummaryItems = computed(() => [
-  {
-    key: "cpu",
-    icon: Cpu,
-    label: i18n.t("home.cpu"),
-    value: serverStatsUnavailable.value ? "--" : `${serverCpuUsage.value}%`,
-    detail: "",
-    tone: "primary",
-  },
-  {
-    key: "memory",
-    icon: MemoryStick,
-    label: i18n.t("home.memory"),
-    value:
-      serverProcessInfo.value && currentServer.value
-        ? `${formatBytes(serverProcessInfo.value.memory.used)} / ${formatBytes(currentServer.value.max_memory * 1024 * 1024)}`
-        : "--",
-    detail: "",
-    tone: "success",
-  },
-  {
-    key: "disk",
-    icon: HardDrive,
-    label: i18n.t("home.disk"),
-    value: serverProcessInfo.value ? formatBytes(serverProcessInfo.value.disk.used) : "--",
-    detail: "",
-    tone: "warning",
-  },
-]);
+useResourceWatch(() => serverId.value || null);
+/** 切换服务器后，新的还没取到时不拿上一台的顶替。 */
+const serverUsage = computed(() =>
+  serverSystemInfo.value?.server_id === serverId.value ? serverSystemInfo.value : null,
+);
 
 const serverStatus = computed(() => serverStore.statuses[serverId.value]?.status || "Stopped");
 
 const isRunning = computed(() => serverStatus.value === "Running");
+/** 进程还在，包括启动中、停止中。这期间要一直刷新状态，否则会停在过渡状态上。 */
+const isActive = computed(() => serverStatus.value !== "Stopped");
 const isStopping = computed(() => serverStatus.value === "Stopping");
 const isStarting = computed(() => serverStatus.value === "Starting");
+
+/** 本页发起的操作还没完成。后端同一台服务器的操作要排队，这时再点也得等它结束。 */
+const powerPending = computed(
+  () => startLoading.value || stopLoading.value || forceStopLoading.value,
+);
+
+const powerText = computed(() => {
+  if (stopLoading.value || forceStopLoading.value || isStopping.value) {
+    return i18n.t("console.stopping");
+  }
+  if (startLoading.value || isStarting.value) return i18n.t("console.starting");
+  return i18n.t(isRunning.value ? "home.stop" : "home.start");
+});
+
+/** 启动中、停止中也能打开，服务器卡在这两个状态时还可以强制关停。 */
+const stopMenuItems = computed(() => [
+  {
+    id: "normal",
+    label: i18n.t("console.normal_stop"),
+    icon: Power,
+    disabled: !isRunning.value,
+  },
+  { id: "force", label: i18n.t("console.force_stop"), icon: OctagonX, danger: true },
+]);
+
+function handleStopMenu(item: { id: string | number }) {
+  if (item.id === "force") handleForceStop();
+  else void handleStop();
+}
 
 /** 仅运行中的服务器能接收命令：未运行时直接拦截，避免无效请求与状态错乱 */
 const canSendCommand = computed(() => isRunning.value);
 
-async function refreshServerStats() {
+watch(canSendCommand, (allowed) => {
+  if (!allowed) quickCommandsOpen.value = false;
+});
+
+async function refreshServerStatus() {
   const sid = serverId.value;
-  if (!sid) {
-    serverStatsLoading.value = false;
-    return;
-  }
-  await Promise.all([fetchServerResourceUsage(sid), serverStore.refreshStatus(sid)]);
+  if (sid) await serverStore.refreshStatus(sid);
 }
 
-function startStatsPolling() {
-  stopStatsPolling();
-  void refreshServerStats();
-  statsTimer = setInterval(() => {
+function startStatusPolling() {
+  stopStatusPolling();
+  void refreshServerStatus();
+  statusTimer = setInterval(() => {
     if (!isPageVisible) return;
-    void refreshServerStats();
-  }, SERVER_STATS_POLL_INTERVAL_MS);
+    void refreshServerStatus();
+  }, STATUS_POLL_INTERVAL_MS);
 }
 
-function stopStatsPolling() {
-  if (statsTimer) {
-    clearInterval(statsTimer);
-    statsTimer = null;
+function stopStatusPolling() {
+  if (statusTimer) {
+    clearInterval(statusTimer);
+    statusTimer = null;
   }
 }
 
@@ -829,9 +897,9 @@ function handleVisibilityChange() {
   if (visible === isPageVisible) return;
   isPageVisible = visible;
   if (visible) {
-    if (isRunning.value) startStatsPolling();
+    if (isActive.value) startStatusPolling();
   } else {
-    stopStatsPolling();
+    stopStatusPolling();
   }
 }
 
@@ -850,27 +918,20 @@ onMounted(async () => {
   }
   if (serverId.value) {
     await serverStore.refreshStatus(serverId.value);
-    await syncLogsOnce(serverId.value);
-    // 仅在服务器运行时启动资源轮询
-    if (isRunning.value) startStatsPolling();
+    await logFeed.sync(serverId.value);
+    if (isActive.value) startStatusPolling();
   }
   unlistenLogLine = await serverApi.onLogLine(({ instance_id, line }) => {
-    const sid = serverId.value;
-    if (!sid || instance_id !== sid) return;
-    appendLogLine(line.line);
+    logFeed.receive(instance_id, line);
   });
   nextTick(() => doScroll());
 });
 
 onUnmounted(() => {
+  stopFilterTimer();
   window.removeEventListener(SETTINGS_UPDATE_EVENT, handleSettingsUpdate as EventListener);
   stopThemeObserver();
-  stopStatsPolling();
-  if (logFlushTimer != null) {
-    clearTimeout(logFlushTimer);
-    logFlushTimer = null;
-  }
-  pendingLogLines = [];
+  stopStatusPolling();
   if (unlistenLogLine) {
     unlistenLogLine();
     unlistenLogLine = null;
@@ -880,13 +941,13 @@ onUnmounted(() => {
 onActivated(async () => {
   await loadConsoleSettings();
   startThemeObserver();
-  // 仅在服务器运行时启动资源轮询
-  if (isRunning.value) startStatsPolling();
+  if (isActive.value) startStatusPolling();
   document.addEventListener("visibilitychange", handleVisibilityChange);
+  window.addEventListener("keydown", handleSearchShortcut);
   // 重新激活时重新加载当前服务器日志（可能在其它页面已启动服务器）
   const sid = serverId.value;
   if (sid) {
-    await syncLogsOnce(sid);
+    await logFeed.sync(sid);
     nextTick(() => doScroll());
   }
 });
@@ -895,57 +956,33 @@ onActivated(async () => {
 // (unlistenLogLine 与 SETTINGS_UPDATE_EVENT 监听保留,切回时仍可用)
 onDeactivated(() => {
   stopThemeObserver();
-  stopStatsPolling();
+  stopStatusPolling();
   document.removeEventListener("visibilitychange", handleVisibilityChange);
-  // 切走前 flush 积压日志,避免缓冲区残留
-  flushLogLines();
+  window.removeEventListener("keydown", handleSearchShortcut);
 });
 
 watch(
   () => serverId.value,
   async (sid) => {
     resetStatsHistory();
-    stopStatsPolling();
+    stopStatusPolling();
     if (!sid) return;
     await serverStore.refreshStatus(sid);
-    await syncLogsOnce(sid);
+    await logFeed.sync(sid);
     userScrolledUp.value = false;
-    // 仅在服务器运行时启动资源轮询
-    if (isRunning.value) startStatsPolling();
+    if (isActive.value) startStatusPolling();
     nextTick(() => doScroll());
   },
 );
 
-// 服务器运行状态切换时启停轮询,停止后不再消耗 CPU/IO
-watch(isRunning, (running) => {
-  if (running) {
-    startStatsPolling();
+// 服务器启动、停止时启停轮询,停止后不再消耗 CPU/IO
+watch(isActive, (active) => {
+  if (active) {
+    startStatusPolling();
   } else {
-    stopStatsPolling();
+    stopStatusPolling();
   }
 });
-
-// 日志同步请求序号:快速切换服务器时丢弃过期响应,避免旧日志写入新服务器的显示
-let syncLogsSeq = 0;
-
-async function syncLogsOnce(sid: string) {
-  const seq = ++syncLogsSeq;
-  consoleOutputRef.value?.clear();
-  try {
-    const lines = await serverApi.getLogs(sid, 0, Math.max(1, maxLogLines.value));
-    // 期间已切换到其它服务器,丢弃这次过期结果
-    if (seq !== syncLogsSeq) return;
-    if (lines.length === 0) {
-      consoleOutputRef.value?.appendLines([i18n.t("console.no_logs_yet")]);
-    } else {
-      consoleOutputRef.value?.appendLines(lines.map((line) => line.line));
-    }
-  } catch (e) {
-    if (seq !== syncLogsSeq) return;
-    console.warn("加载服务器日志失败:", e);
-    consoleOutputRef.value?.appendLines([i18n.t("console.logs_load_failed")]);
-  }
-}
 
 async function loadConsoleSettings() {
   try {
@@ -956,34 +993,66 @@ async function loadConsoleSettings() {
   }
 }
 
-function applyConsoleSettings(settings: {
-  console_font_size: number;
-  console_font_family: string;
-  console_letter_spacing: number;
-  max_log_lines: number;
-}) {
-  consoleFontSize.value = settings.console_font_size;
-  consoleFontFamily.value = settings.console_font_family || "";
-  consoleLetterSpacing.value = settings.console_letter_spacing || 0;
-  maxLogLines.value = Math.max(100, settings.max_log_lines || 5000);
+function applyConsoleSettings(settings: PartialSettings) {
+  consoleFontSize.value = settings.console_font_size ?? consoleFontSize.value;
+  consoleFontFamily.value = settings.console_font_family ?? consoleFontFamily.value;
+  consoleLetterSpacing.value = settings.console_letter_spacing ?? consoleLetterSpacing.value;
+  maxLogLines.value = Math.max(100, settings.max_log_lines ?? maxLogLines.value);
+  logStyle.value = settings.console_log_style ?? logStyle.value;
+  showLineNumber.value = settings.console_show_line_number ?? showLineNumber.value;
+  resourceAlerts.value = {
+    cpu: settings.resource_alert_cpu ?? resourceAlerts.value.cpu,
+    memory: settings.resource_alert_memory ?? resourceAlerts.value.memory,
+    disk: settings.resource_alert_disk ?? resourceAlerts.value.disk,
+  };
 }
 
 function handleSettingsUpdate(event: CustomEvent<SettingsUpdateEvent>) {
-  applyConsoleSettings(event.detail.settings);
+  // 还没保存的改动以界面上的为准,拖动滑块时不会被上一次保存的结果拉回去
+  applyConsoleSettings({ ...event.detail.settings, ...unsavedSettings });
+}
+
+const SETTINGS_SAVE_DELAY_MS = 300;
+let unsavedSettings: PartialSettings = {};
+let settingsSaveTimer: ReturnType<typeof setTimeout> | null = null;
+
+/** 在控制台页改设置:界面马上生效,停下来后再保存。 */
+function changeConsoleSettings(partial: PartialSettings) {
+  unsavedSettings = { ...unsavedSettings, ...partial };
+  applyConsoleSettings(partial);
+  // 日志行数变了,按新的行数重新读一遍
+  if (partial.max_log_lines !== undefined && serverId.value) void logFeed.load(serverId.value);
+  if (settingsSaveTimer != null) clearTimeout(settingsSaveTimer);
+  settingsSaveTimer = setTimeout(() => void saveConsoleSettings(), SETTINGS_SAVE_DELAY_MS);
+}
+
+async function saveConsoleSettings() {
+  settingsSaveTimer = null;
+  const partial = unsavedSettings;
+  unsavedSettings = {};
+  try {
+    const changedGroups = await settingsStore.updatePartial(partial);
+    dispatchSettingsUpdate(changedGroups, settingsStore.settings);
+  } catch (e) {
+    toast.error(handleError(e));
+    await loadConsoleSettings();
+  }
+}
+
+/**
+ * 操作失败的原因由后端写进控制台日志。日志里没有的才弹出提示：
+ * 实例不存在，或者请求没有到达对应的服务（这时错误不是后端的错误码）。
+ */
+function showUnloggedError(error: unknown) {
+  const logged =
+    typeof error === "string" && /^[a-z_]+$/.test(error) && error !== "instance_not_found";
+  if (!logged) toast.error(handleError(error));
 }
 
 async function sendCommand(cmd?: string) {
   const command = (cmd || commandInput.value).trim();
   const sid = serverId.value;
   if (!command || !sid) return;
-  // 服务器未运行时拦截：不回显命令、不发请求，只给出提示
-  if (!canSendCommand.value) {
-    consoleOutputRef.value?.appendLines([
-      "[Sea Lantern] " + i18n.t("console.server_not_running_hint"),
-    ]);
-    return;
-  }
-  consoleOutputRef.value?.appendLines([`>>> ${command}`]);
   commandHistory.value.push(command);
   if (commandHistory.value.length > 500) {
     commandHistory.value.splice(0, commandHistory.value.length - 500);
@@ -991,10 +1060,10 @@ async function sendCommand(cmd?: string) {
   historyIndex.value = -1;
   try {
     await serverApi.sendCommand(sid, command);
+    commandInput.value = "";
   } catch (e) {
-    consoleOutputRef.value?.appendLines(["[ERROR] " + String(e)]);
+    showUnloggedError(e);
   }
-  commandInput.value = "";
   userScrolledUp.value = false;
   doScroll();
 }
@@ -1009,14 +1078,13 @@ async function handleStart() {
   startStartLoading();
   try {
     await serverApi.start(sid);
-    await serverStore.refreshStatus(sid);
-    await refreshServerStats();
     // 启动后重新拉取日志（可能在启动瞬间已有初始日志写入）
-    await syncLogsOnce(sid);
+    await logFeed.sync(sid);
     nextTick(() => doScroll());
   } catch (e) {
-    consoleOutputRef.value?.appendLines(["[ERROR] " + String(e)]);
+    showUnloggedError(e);
   } finally {
+    await refreshServerStatus();
     stopStartLoading();
   }
 }
@@ -1027,112 +1095,91 @@ async function handleStop() {
   startStopLoading();
   try {
     await serverApi.stop(sid);
-    await serverStore.refreshStatus(sid);
-    await refreshServerStats();
   } catch (e) {
-    consoleOutputRef.value?.appendLines(["[ERROR] " + String(e)]);
+    showUnloggedError(e);
   } finally {
+    await refreshServerStatus();
     stopStopLoading();
   }
 }
 
-async function handleForceStop(event?: Event) {
-  event?.preventDefault();
-  event?.stopPropagation();
-
+function handleForceStop() {
   const sid = serverId.value;
   if (!sid || forceStopLoading.value) return;
 
-  try {
-    const preparation = await serverApi.prepareForceStop(sid);
-    pendingForceStopServerId.value = sid;
-    pendingForceStopToken.value = preparation.token;
-    forceStopConfirmVisible.value = true;
-  } catch (e) {
-    consoleOutputRef.value?.appendLines(["[ERROR] " + String(e)]);
-  }
+  pendingForceStopServerId.value = sid;
+  forceStopConfirmVisible.value = true;
 }
 
 function handleForceStopCancel() {
   forceStopConfirmVisible.value = false;
   pendingForceStopServerId.value = "";
-  pendingForceStopToken.value = "";
 }
 
 async function confirmForceStop() {
   const sid = pendingForceStopServerId.value;
-  const token = pendingForceStopToken.value;
-  if (!sid || !token || forceStopLoading.value) {
+  if (!sid || forceStopLoading.value) {
     handleForceStopCancel();
     return;
   }
 
   startForceStopLoading();
   try {
-    await serverApi.forceStop(sid, token);
-    consoleOutputRef.value?.appendLines([
-      "[Sea Lantern] " + i18n.t("console.force_stop_requested"),
-    ]);
-    await serverStore.refreshStatus(sid);
-    await refreshServerStats();
+    await serverApi.forceStop(sid);
   } catch (e) {
-    consoleOutputRef.value?.appendLines(["[ERROR] " + String(e)]);
+    showUnloggedError(e);
   } finally {
+    await refreshServerStatus();
     stopForceStopLoading();
     handleForceStopCancel();
   }
 }
 
-function exportLogs() {
-  const content = consoleOutputRef.value?.getAllPlainText() || "";
-  if (!content) return;
-  const blob = new Blob([content], { type: "text/plain;charset=utf-8" });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = `console-${serverId.value || "server"}.log`;
-  a.click();
-  URL.revokeObjectURL(url);
+async function downloadLogs() {
+  const content = logFeed.text();
+  if (!content.trim()) {
+    toast.info(i18n.t("console.download_log_empty"));
+    return;
+  }
+  startDownloadLoading();
+  try {
+    const fileName = `console-${serverId.value || "server"}.log`;
+    if (await systemApi.saveTextFile(fileName, content)) {
+      toast.success(i18n.t("console.download_log_saved"));
+    }
+  } catch (e) {
+    toast.error(i18n.t("console.download_log_failed", { error: String(e) }));
+  } finally {
+    stopDownloadLoading();
+  }
 }
 
 function handleClearLogs() {
-  consoleOutputRef.value?.clear();
+  logFeed.clear();
 }
 
 async function handleShareLogs() {
-  const text = consoleOutputRef.value?.getAllPlainText() || "";
-  if (!text.trim()) {
-    consoleOutputRef.value?.appendLines(["[Sea Lantern] " + i18n.t("console.share_log_empty")]);
+  const sid = serverId.value;
+  const text = logFeed.text();
+  if (!sid || !text.trim()) {
+    toast.info(i18n.t("console.share_log_empty"));
     return;
   }
   startShareLoading();
   try {
-    const url = await shareLogs(text);
+    const url = await shareLogs(sid, text);
     try {
       await navigator.clipboard.writeText(url);
-      consoleOutputRef.value?.appendLines([
-        "[Sea Lantern] " + i18n.t("console.share_log_success") + " " + url,
-      ]);
+      toast.success(i18n.t("console.share_log_success"));
     } catch (_e) {
-      // 剪贴板不可用时仍输出链接，并提示用户手动复制
-      consoleOutputRef.value?.appendLines([
-        "[Sea Lantern] " + i18n.t("console.share_log_success_manual_copy") + " " + url,
-      ]);
+      // 链接已经写在日志里，剪贴板不可用时提示用户从那里复制
+      toast.info(i18n.t("console.share_log_success_manual_copy"));
     }
   } catch (e) {
-    consoleOutputRef.value?.appendLines([
-      "[Sea Lantern] " + i18n.t("console.share_log_failed") + ": " + String(e),
-    ]);
+    showUnloggedError(e);
   } finally {
     stopShareLoading();
   }
-}
-
-function getStatusText() {
-  if (isRunning.value) return i18n.t("home.running");
-  if (isStarting.value) return i18n.t("home.starting");
-  if (isStopping.value) return i18n.t("home.stopping");
-  return i18n.t("home.stopped");
 }
 
 function saveCommand() {}
@@ -1146,59 +1193,46 @@ function deleteCommand() {}
         <span class="server-name-display">
           {{ currentServer?.name || i18n.t("console.no_server") }}
         </span>
-        <cmz-badge v-if="serverId" dot :text="getStatusText()" :color="statusColor" />
       </div>
       <div class="toolbar-right">
+        <ConsoleResources
+          v-if="serverId"
+          :usage="serverUsage"
+          :machine="systemInfo"
+          :alerts="resourceAlerts"
+          :running="isActive"
+          :memory-limit="(currentServer?.max_memory ?? 0) * 1024 * 1024"
+          @alert="(key, value) => changeConsoleSettings({ [`resource_alert_${key}`]: value })"
+        />
         <div class="action-group primary-actions">
+          <SLMenu
+            v-if="isActive && !powerPending"
+            :items="stopMenuItems"
+            position="bottom-end"
+            min-width="max-content"
+            @select="handleStopMenu"
+          >
+            <cmz-button type="button" class="console-power" variant="outline" size="sm">
+              <Square v-if="isRunning" :size="12" fill="currentColor" />
+              <LoaderCircle v-else class="console-power__spinner" :size="14" />
+              {{ powerText }}
+              <ChevronDown :size="14" />
+            </cmz-button>
+          </SLMenu>
           <cmz-button
-            v-if="isRunning || isStarting"
+            v-else-if="serverId"
             type="button"
-            variant="solid"
-            color="#ef4444"
+            class="console-power"
+            :variant="isActive ? 'outline' : 'solid'"
             size="sm"
-            :loading="stopLoading"
-            :disabled="isStopping || stopLoading || forceStopLoading"
-            @click.stop.prevent="handleStop"
+            :disabled="powerPending"
+            :aria-busy="powerPending"
+            @click="handleStart"
           >
-            {{ isStarting ? i18n.t("home.stop") : i18n.t("home.stop") }}
+            <LoaderCircle v-if="powerPending" class="console-power__spinner" :size="14" />
+            <Play v-else :size="14" fill="currentColor" />
+            {{ powerText }}
           </cmz-button>
-          <cmz-button
-            v-if="isRunning || isStarting || isStopping"
-            type="button"
-            variant="outline"
-            size="sm"
-            :loading="forceStopLoading"
-            :disabled="forceStopLoading || stopLoading"
-            @click.stop.prevent="handleForceStop"
-          >
-            {{ i18n.t("console.force_stop") }}
-          </cmz-button>
-          <cmz-button
-            v-else
-            type="button"
-            size="sm"
-            :loading="startLoading"
-            :disabled="isStopping || startLoading || forceStopLoading"
-            @click.stop.prevent="handleStart"
-          >
-            {{ i18n.t("home.start") }}
-          </cmz-button>
-        </div>
-        <div class="action-group secondary-actions">
-          <cmz-button variant="outline" size="sm" @click="exportLogs">{{
-            i18n.t("console.copy_log")
-          }}</cmz-button>
-          <cmz-button variant="ghost" size="sm" @click="handleClearLogs">{{
-            i18n.t("console.clear_log")
-          }}</cmz-button>
-          <cmz-button
-            variant="ghost"
-            size="sm"
-            :loading="shareLoading"
-            :disabled="shareLoading"
-            @click="handleShareLogs"
-            >{{ i18n.t("console.share_log") }}</cmz-button
-          >
         </div>
       </div>
     </div>
@@ -1208,49 +1242,127 @@ function deleteCommand() {}
     </div>
 
     <template v-else>
-      <div class="quick-commands">
-        <span class="quick-label">{{ i18n.t("console.quick") }}</span>
-        <div class="quick-groups">
-          <div
-            v-for="cmd in quickCommands"
-            :key="cmd.cmd"
-            class="quick-btn"
-            :class="{ 'quick-btn--disabled': !canSendCommand }"
-            :aria-disabled="!canSendCommand"
-            @click="canSendCommand && sendCommand(cmd.cmd)"
-            :title="canSendCommand ? cmd.cmd : i18n.t('console.server_not_running_hint')"
-          >
-            {{ cmd.label }}
-          </div>
-        </div>
-      </div>
-
       <div class="console-terminal-shell">
-        <ConsoleOutput
-          ref="consoleOutputRef"
-          :console-font-size="consoleFontSize"
-          :console-font-family="consoleFontFamily"
-          :console-letter-spacing="consoleLetterSpacing"
-          :max-log-lines="maxLogLines"
-          :history="commandHistory"
-          :completion-md="commandCompletionsMd"
-          @command="sendCommand"
-        />
-
-        <div class="console-stats-summary">
-          <div
-            v-for="item in statsSummaryItems"
-            :key="item.key"
-            class="stats-summary-card"
-            :class="`stats-summary-card--${item.tone}`"
-          >
-            <component :is="item.icon" :size="16" class="stats-summary-icon" />
-            <div class="stats-summary-content">
-              <span class="stats-summary-label">{{ item.label }}</span>
-              <strong class="stats-summary-value">{{ item.value }}</strong>
-              <span class="stats-summary-detail">{{ item.detail }}</span>
-            </div>
+        <div class="console-log-area">
+          <div class="console-log-bar">
+            <ConsoleSearch
+              ref="searchRef"
+              v-model="search.query"
+              :position="search.position"
+              :total="search.total"
+              @previous="search.previous"
+              @next="search.next"
+            />
+            <ConsoleLogFilter v-model="logFilter" />
+            <SLTooltip :content="logStyleText">
+              <cmz-button
+                class="console-toggle"
+                :class="`console-toggle--${logStyle}`"
+                variant="ghost"
+                size="sm"
+                icon-only
+                :aria-label="logStyleText"
+                @click="changeConsoleSettings({ console_log_style: NEXT_LOG_STYLE[logStyle] })"
+              >
+                <WandSparkles :size="16" />
+              </cmz-button>
+            </SLTooltip>
+            <ConsoleSettingsMenu
+              :font-size="consoleFontSize"
+              :font-family="consoleFontFamily"
+              :letter-spacing="consoleLetterSpacing"
+              :max-log-lines="maxLogLines"
+              :show-line-number="showLineNumber"
+              @change="changeConsoleSettings"
+            />
+            <SLTooltip :content="i18n.t('console.download_log')">
+              <cmz-button
+                variant="ghost"
+                size="sm"
+                icon-only
+                :disabled="downloadLoading"
+                :aria-label="i18n.t('console.download_log')"
+                @click="downloadLogs"
+              >
+                <Download :size="16" />
+              </cmz-button>
+            </SLTooltip>
+            <SLTooltip :content="i18n.t('console.share_log')">
+              <cmz-button
+                variant="ghost"
+                size="sm"
+                icon-only
+                :loading="shareLoading"
+                :disabled="shareLoading"
+                :aria-label="i18n.t('console.share_log')"
+                @click="handleShareLogs"
+              >
+                <Share2 :size="16" />
+              </cmz-button>
+            </SLTooltip>
+            <SLTooltip :content="i18n.t('console.clear_log')" align="end">
+              <cmz-button
+                class="console-clear-btn"
+                variant="ghost"
+                size="sm"
+                icon-only
+                :aria-label="i18n.t('console.clear_log')"
+                @click="handleClearLogs"
+              >
+                <Trash2 :size="16" />
+              </cmz-button>
+            </SLTooltip>
           </div>
+          <ConsoleOutput
+            ref="consoleOutputRef"
+            :console-font-size="consoleFontSize"
+            :console-font-family="consoleFontFamily"
+            :console-letter-spacing="consoleLetterSpacing"
+            :lines="logLines"
+            :placeholder="
+              i18n.t(isFiltering ? 'console.filter_empty' : 'console.waiting_for_output')
+            "
+            :query="search.query"
+            :current-match="search.current"
+            :history="commandHistory"
+            :completion-md="commandCompletionsMd"
+            :log-style="logStyle"
+            :show-line-number="showLineNumber"
+            @command="sendCommand"
+          >
+            <template #input-prefix>
+              <SLPopover v-model:open="quickCommandsOpen">
+                <template #trigger="{ toggle }">
+                  <button
+                    type="button"
+                    class="console-quick"
+                    :disabled="!canSendCommand"
+                    :title="canSendCommand ? undefined : i18n.t('console.server_not_running_hint')"
+                    :aria-expanded="quickCommandsOpen"
+                    @click="toggle"
+                  >
+                    <Zap :size="14" />
+                    {{ i18n.t("console.quick_commands") }}
+                    <ChevronDown :size="14" />
+                  </button>
+                </template>
+                <div class="console-quick-panel">
+                  <div v-for="(group, index) in quickCommandGroups" :key="index">
+                    <button
+                      v-for="item in group"
+                      :key="item.cmd"
+                      type="button"
+                      class="console-quick"
+                      :title="item.cmd"
+                      @click="runQuickCommand(item.cmd)"
+                    >
+                      {{ item.label }}
+                    </button>
+                  </div>
+                </div>
+              </SLPopover>
+            </template>
+          </ConsoleOutput>
         </div>
       </div>
 
