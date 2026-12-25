@@ -89,7 +89,7 @@ pub fn build_router(services: AppServices, assets: FrontendAssets<'static>) -> R
         .route("/system", get(handlers::system_snapshot))
         .route("/system/default-run-path", get(handlers::default_run_path))
         .route("/system/temp-download-dir", get(handlers::temp_download_dir))
-        .route("/system/servers/{instance_id}/usage", get(handlers::server_resource_usage));
+        .route("/system/resources", get(handlers::resources));
 
     let automation_routes = Router::new()
         .route("/instances/{server_id}/automation-tasks", get(handlers::automation_tasks))

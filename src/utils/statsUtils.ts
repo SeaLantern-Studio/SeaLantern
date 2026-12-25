@@ -1,9 +1,9 @@
 import type { EChartsOption } from "echarts";
 import { ref, computed } from "vue";
 import { i18n } from "@language";
-import { systemApi, type SystemInfo, type ServerResourceUsage } from "@api/system";
+import { systemApi, type MachineUsage, type ServerResourceUsage } from "@api/system";
 
-const systemInfo = ref<SystemInfo | null>(null);
+const systemInfo = ref<MachineUsage | null>(null);
 const serverSystemInfo = ref<ServerResourceUsage | null>(null);
 const cpuUsage = ref(0);
 const memUsage = ref(0);
@@ -17,8 +17,6 @@ const serverCpuHistory = ref<number[]>([]);
 const serverMemHistory = ref<number[]>([]);
 const statsViewMode = ref<"detail" | "gauge">("gauge");
 const statsLoading = ref(true);
-const serverStatsLoading = ref(true);
-const serverStatsError = ref(false);
 
 const themeVersion = ref(0);
 
@@ -217,7 +215,7 @@ function pushHistory(target: number[], value: number) {
   if (target.length > 30) target.shift();
 }
 
-function applySystemStatsInfo(info: SystemInfo) {
+function applySystemStatsInfo(info: MachineUsage) {
   systemInfo.value = info;
   cpuUsage.value = Math.min(100, Math.max(0, Math.round(info.cpu.usage)));
   memUsage.value = Math.min(100, Math.max(0, Math.round(info.memory.usage)));
@@ -234,29 +232,22 @@ function applyServerStatsInfo(info: ServerResourceUsage) {
   serverDiskUsage.value = Math.min(100, Math.max(0, Math.round(info.disk.usage)));
   pushHistory(serverCpuHistory.value, serverCpuUsage.value);
   pushHistory(serverMemHistory.value, serverMemUsage.value);
-  serverStatsError.value = false;
-  serverStatsLoading.value = false;
 }
 
-async function fetchSystemInfo() {
-  try {
-    const info = await systemApi.getSystemInfo();
-    applySystemStatsInfo(info);
-  } catch (e) {
-    console.error("Failed to fetch system info:", e);
-    statsLoading.value = false;
-  }
-}
-
-async function fetchServerResourceUsage(serverId: string) {
-  try {
-    const info = await systemApi.getServerResourceUsage(serverId);
-    applyServerStatsInfo(info);
-  } catch (e) {
-    console.error("Failed to fetch server resource usage:", e);
-    serverStatsError.value = true;
-    serverStatsLoading.value = false;
-  }
+/** 开始接收整台电脑和这台服务器的占用，返回停止函数。组件里用 useResourceWatch。 */
+function watchResources(serverId: string | null): () => void {
+  return systemApi.watchResources(
+    serverId,
+    ({ machine, servers }) => {
+      applySystemStatsInfo(machine);
+      const server = servers.find((usage) => usage.server_id === serverId);
+      if (server) applyServerStatsInfo(server);
+    },
+    (error) => {
+      console.error("Failed to watch resource usage:", error);
+      statsLoading.value = false;
+    },
+  );
 }
 
 function resetStatsHistory() {
@@ -363,8 +354,6 @@ export {
   serverMemHistory,
   statsViewMode,
   statsLoading,
-  serverStatsLoading,
-  serverStatsError,
   themeVersion,
   cpuGaugeOption,
   memGaugeOption,
@@ -381,8 +370,7 @@ export {
   parseFontSize,
   createGaugeOption,
   createLineOption,
-  fetchSystemInfo,
-  fetchServerResourceUsage,
+  watchResources,
   resetStatsHistory,
   startThemeObserver,
   stopThemeObserver,

@@ -78,7 +78,6 @@ const axumRouteMap: Record<string, AxumRoute> = {
   },
   force_stop_server: {
     method: "POST",
-    // 后端只收 Path(id)，confirmationToken 仅 Tauri 模式透传
     path: (a) => `/instances/${encodeURIComponent(String(a.id))}/force-stop`,
   },
   send_server_command: {
@@ -89,10 +88,13 @@ const axumRouteMap: Record<string, AxumRoute> = {
   get_system_snapshot: { method: "GET", path: () => "/system" },
   get_default_run_path: { method: "GET", path: () => "/system/default-run-path" },
   get_temp_download_dir: { method: "GET", path: () => "/system/temp-download-dir" },
-  get_server_resource_usage: {
+  // 桌面端由后端推送（watch_resources），浏览器里定时取
+  get_resources: {
     method: "GET",
-    // 参数名与 Tauri 命令契约保持一致（instance_id）
-    path: (a) => `/system/servers/${encodeURIComponent(String(a.instance_id))}/usage`,
+    path: (a) =>
+      a.server
+        ? `/system/resources?server=${encodeURIComponent(String(a.server))}`
+        : "/system/resources",
   },
   // 自动任务
   list_automation_tasks: {

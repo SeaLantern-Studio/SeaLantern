@@ -1,4 +1,5 @@
-import { tauriInvoke } from "@api/tauri";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { isBrowserEnv, tauriInvoke } from "@api/tauri";
 import { invoke } from "@api/invoke";
 import { isUploadSupported, pickFileFromBrowser, uploadFile } from "@api/upload";
 
@@ -15,30 +16,11 @@ export interface MemoryInfo {
   usage: number;
 }
 
-export interface SwapInfo {
-  total: number;
-  used: number;
-  usage: number;
-}
-
-export interface DiskDetail {
-  name: string;
-  mount_point: string;
-  file_system: string;
-  total: number;
-  used: number;
-  available: number;
-  usage: number;
-  is_removable: boolean;
-}
-
 export interface DiskInfo {
   total: number;
   used: number;
   available: number;
   usage: number;
-  disks?: DiskDetail[];
-  path?: string;
 }
 
 /** 目录磁盘占用：实例目录本身占用 + 所在挂载点容量（对齐后端 DirectoryUsage）。 */
@@ -50,32 +32,11 @@ export interface DirectoryUsage {
   usage: number;
 }
 
-export interface NetworkInterface {
-  name: string;
-  received: number;
-  transmitted: number;
-}
-
-export interface NetworkInfo {
-  total_received: number;
-  total_transmitted: number;
-  interfaces: NetworkInterface[];
-}
-
-export interface SystemInfo {
-  os: string;
-  arch: string;
-  os_name: string;
-  os_version: string;
-  kernel_version: string;
-  host_name: string;
+/** 整台电脑的占用。 */
+export interface MachineUsage {
   cpu: CpuInfo;
   memory: MemoryInfo;
-  swap: SwapInfo;
   disk: DiskInfo;
-  network: NetworkInfo;
-  uptime: number;
-  process_count: number;
 }
 
 export interface ServerResourceUsage {
@@ -86,6 +47,13 @@ export interface ServerResourceUsage {
   cpu: CpuInfo;
   memory: MemoryInfo;
   disk: DirectoryUsage;
+}
+
+/** 后端同一次采样得到的资源占用。 */
+export interface ResourceSample {
+  machine: MachineUsage;
+  /** 正在被查看的服务器。 */
+  servers: ServerResourceUsage[];
 }
 
 export interface IPv6TestTarget {
@@ -103,39 +71,8 @@ export interface IPv6TestResult {
   targets?: IPv6TestTarget[];
 }
 
-/** 后端 SystemSnapshot 原始结构，和前端 SystemInfo 字段有差异需转换 */
-interface SystemSnapshotRaw {
-  os: string;
-  arch: string;
-  os_name: string;
-  os_version: string;
-  kernel_version: string;
-  host_name: string;
-  cpu: CpuInfo;
-  memory: MemoryInfo;
-  swap: SwapInfo;
-  disk: {
-    total: number;
-    used: number;
-    available: number;
-    usage: number;
-    disks: DiskDetailRaw[];
-  };
-  networks: { interface: string; received: number; transmitted: number }[];
-  uptime: number;
-  process_count: number;
-}
-
-/** 后端单个磁盘信息，比前端 DiskDetail 少 usage 字段需计算补齐 */
-interface DiskDetailRaw {
-  name: string;
-  mount_point: string;
-  file_system: string;
-  total: number;
-  used: number;
-  available: number;
-  is_removable: boolean;
-}
+/** 浏览器里没有推送，隔这么久取一次。桌面端由后端推送，间隔也是这么久。 */
+const RESOURCE_POLL_MS = 3000;
 
 export const systemApi = {
   async pickAndUploadBrowserFile(accept?: string): Promise<string | null> {
@@ -168,47 +105,58 @@ export const systemApi = {
     return uploaded.saved_path;
   },
 
-  async getSystemInfo(): Promise<SystemInfo> {
-    const raw = await invoke<SystemSnapshotRaw>("get_system_snapshot");
-    // 后端 networks 是数组，前端 NetworkInfo 要汇总总量并映射字段名
-    return {
-      os: raw.os,
-      arch: raw.arch,
-      os_name: raw.os_name,
-      os_version: raw.os_version,
-      kernel_version: raw.kernel_version,
-      host_name: raw.host_name,
-      cpu: raw.cpu,
-      memory: raw.memory,
-      swap: raw.swap,
-      disk: {
-        total: raw.disk.total,
-        used: raw.disk.used,
-        available: raw.disk.available,
-        usage: raw.disk.usage,
-        disks: raw.disk.disks.map((d) => ({
-          ...d,
-          // 后端 DiskInfo 没有 usage，按容量占比计算
-          usage: d.total > 0 ? (d.used / d.total) * 100 : 0,
-        })),
-      },
-      network: {
-        total_received: raw.networks.reduce((s, n) => s + n.received, 0),
-        total_transmitted: raw.networks.reduce((s, n) => s + n.transmitted, 0),
-        interfaces: raw.networks.map((n) => ({
-          name: n.interface,
-          received: n.received,
-          transmitted: n.transmitted,
-        })),
-      },
-      uptime: raw.uptime,
-      process_count: raw.process_count,
-    };
-  },
+  /**
+   * 持续接收整台电脑和 serverId 这台服务器的资源占用，返回停止函数。
+   * 采样统一在后端进行，有人看才采；推来的结果里可能还有别处在看的服务器。
+   */
+  watchResources(
+    serverId: string | null,
+    onSample: (sample: ResourceSample) => void,
+    onError: (error: unknown) => void,
+  ): () => void {
+    let stopped = false;
 
-  async getServerResourceUsage(serverId: string): Promise<ServerResourceUsage> {
-    // 后端命令参数为 instance_id，走统一 invoke 入口，Tauri 与 Axum 模式契约一致
-    return invoke<ServerResourceUsage>("get_server_resource_usage", { instance_id: serverId });
+    if (isBrowserEnv()) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const poll = async () => {
+        try {
+          const sample = await invoke<ResourceSample>("get_resources", { server: serverId });
+          if (!stopped) onSample(sample);
+        } catch (error) {
+          if (!stopped) onError(error);
+        }
+        if (!stopped) timer = setTimeout(poll, RESOURCE_POLL_MS);
+      };
+      void poll();
+      return () => {
+        stopped = true;
+        clearTimeout(timer);
+      };
+    }
+
+    let unlisten: UnlistenFn | undefined;
+    let watchId: number | undefined;
+    const start = async () => {
+      try {
+        unlisten = await listen<ResourceSample>("resource-sample", (event) => {
+          if (!stopped) onSample(event.payload);
+        });
+        watchId = await tauriInvoke<number>("watch_resources", { instance_id: serverId });
+      } catch (error) {
+        if (!stopped) onError(error);
+      }
+    };
+    const started = start();
+    const finish = async () => {
+      // 可能还没登记完就停了，等登记完再取消
+      await started;
+      unlisten?.();
+      if (watchId !== undefined) await tauriInvoke("unwatch_resources", { watch_id: watchId });
+    };
+    return () => {
+      stopped = true;
+      finish().catch((error: unknown) => console.warn("停止接收资源占用失败:", error));
+    };
   },
 
   async pickJarFile(): Promise<string | null> {
@@ -277,6 +225,27 @@ export const systemApi = {
       throw new Error("Docker环境不支持原生文件选择器，请使用文件上传功能");
     }
     return tauriInvoke("desktop_pick_save_file");
+  },
+
+  /**
+   * 把文本存成文件：桌面端由后端弹出保存窗口并写入，网页端交给浏览器下载。
+   * 返回 false 表示用户取消了保存。
+   */
+  async saveTextFile(fileName: string, content: string): Promise<boolean> {
+    if (isUploadSupported()) {
+      const url = URL.createObjectURL(new Blob([content], { type: "text/plain;charset=utf-8" }));
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = fileName;
+      link.click();
+      URL.revokeObjectURL(url);
+      return true;
+    }
+    const path = await tauriInvoke<string | null>("desktop_save_text_file", {
+      file_name: fileName,
+      content,
+    });
+    return path !== null;
   },
 
   async pickFolder(): Promise<string | null> {

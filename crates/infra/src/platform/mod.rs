@@ -27,6 +27,6 @@ pub use locations::{
 pub use proxy::{PlatformSystemProxyProvider, SystemProxyReadError, current_system_proxy};
 pub use system::{
     DiskUsage, NetworkUsage, ProcessUsage, ResourceSnapshot, SystemInfo, collect_cpu_info,
-    collect_disks, collect_networks, collect_process_usage, collect_resource_snapshot,
-    collect_system_info, cpu_brand_name, directory_size, path_disk_capacity, process_count,
+    collect_disks, collect_networks, collect_resource_snapshot, collect_system_info, collect_usage,
+    cpu_brand_name, directory_size, path_disk_capacity, process_count,
 };

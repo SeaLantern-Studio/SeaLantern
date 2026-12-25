@@ -78,20 +78,21 @@ use adapter::tauri::commands::settings::{
     reset_settings, settings_overview, update_settings, update_settings_partial,
 };
 use adapter::tauri::commands::system::{
-    get_default_run_path, get_server_resource_usage, get_system_snapshot, get_temp_download_dir,
-    test_ipv6_connectivity,
+    get_default_run_path, get_system_snapshot, get_temp_download_dir, test_ipv6_connectivity,
+    unwatch_resources, watch_resources,
 };
 use adapter::tauri::commands::update::check_update;
 use adapter::tauri::commands::update_install::{
     update_clear_pending, update_download, update_install, update_pending,
 };
-use adapter::tauri::events::LogSenderState;
+use adapter::tauri::events::{LogSenderState, ResourceWatches, forward_resource_samples};
 use desktop::{
     AutoLightweightState, DesktopAppearanceState, MainWindowState, apply_acrylic,
     desktop_open_folder, desktop_pick_archive_file, desktop_pick_folder, desktop_pick_image_file,
     desktop_pick_jar_file, desktop_pick_java_file, desktop_pick_save_file,
-    desktop_pick_server_executable, desktop_pick_startup_file, hide_main_window,
-    restore_main_window, set_window_material, supports_liquid_glass, toggle_light_weight,
+    desktop_pick_server_executable, desktop_pick_startup_file, desktop_save_text_file,
+    hide_main_window, restore_main_window, set_window_material, supports_liquid_glass,
+    toggle_light_weight,
 };
 
 fn window_state_flags() -> tauri_plugin_window_state::StateFlags {
@@ -144,6 +145,7 @@ fn main() {
                     desktop::automation_notice::on_main_window_focused(window.app_handle());
                 }
                 WindowEvent::Destroyed => {
+                    window.state::<ResourceWatches>().clear();
                     desktop::automation_notice::on_main_window_destroyed(window.app_handle());
                 }
                 _ => {}
@@ -226,6 +228,12 @@ fn main() {
         )
         .manage(OnlineTunnelEventForwarder::default())
         .manage(LogSenderState::new())
+        .manage(ResourceWatches::default())
+        .on_page_load(|webview, payload| {
+            if payload.event() == tauri::webview::PageLoadEvent::Started {
+                webview.state::<ResourceWatches>().clear();
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             //桌面端能力（由desktop/dialog提供）
             desktop_open_folder,
@@ -237,6 +245,7 @@ fn main() {
             desktop_pick_save_file,
             desktop_pick_server_executable,
             desktop_pick_startup_file,
+            desktop_save_text_file,
             //窗口原生材质效果（由desktop/effects提供）
             apply_acrylic,
             set_window_material,
@@ -314,10 +323,11 @@ fn main() {
             render_world_map,
             //系统资源能力（由adapter/tauri/commands接入application）
             get_default_run_path,
-            get_server_resource_usage,
             get_system_snapshot,
             get_temp_download_dir,
             test_ipv6_connectivity,
+            unwatch_resources,
+            watch_resources,
             //日志分享能力（上传到 mclo.gs）
             share_logs,
             //实例与服务器进程服务
@@ -483,6 +493,9 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let log_sender: tauri::State<'_, LogSenderState> = app_handle.state();
     tauri::async_runtime::block_on(async { log_sender.start(handle_for_server_log).await });
 
+    let services: tauri::State<'_, AppServices> = app_handle.state();
+    forward_resource_samples(app_handle.clone(), services.resources());
+
     Ok(())
 }
 
@@ -540,8 +553,9 @@ mod tests {
         "parse_automation_condition",
         "get_automation_default_settings",
         "get_default_run_path",
-        "get_server_resource_usage",
         "get_system_snapshot",
+        "unwatch_resources",
+        "watch_resources",
         "create_instance",
         "delete_instance",
         "get_instance",

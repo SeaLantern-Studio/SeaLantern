@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
@@ -172,34 +173,49 @@ pub fn collect_networks() -> Vec<NetworkUsage> {
 pub struct ProcessUsage {
     /// 进程 ID。
     pub pid: u32,
-    /// CPU 使用率（0.0 - 100.0，瞬时采样值，需二次采样取差值）。
+    /// 占整台电脑的 CPU 使用率（0.0 - 100.0，瞬时采样值，需二次采样取差值）。
     pub cpu_usage: f32,
     /// 进程占用的物理内存（字节）。
     pub memory_bytes: u64,
 }
 
-/// 采集指定进程的瞬时资源使用。
+/// 一起采集整机用量快照和这些进程的瞬时占用；不存在或无权访问的进程不在结果里。
 ///
-/// `cpu_usage` 是「上次刷新到本次刷新」的增量值，单独一次采样意义有限；
-/// 调用方应间隔一段时间连续调用两次并取后一次结果（与
-/// [`collect_resource_snapshot`] 的 CPU 语义一致）。
-///
-/// 进程不存在或无权访问时返回 `None`。
-pub fn collect_process_usage(pid: u32) -> Option<ProcessUsage> {
-    let process_pid = Pid::from_u32(pid);
+/// CPU 使用率都是「上次刷新到本次刷新」的增量值，调用方应间隔一段时间连续调用两次，
+/// 取后一次的结果。
+pub fn collect_usage(pids: &[u32]) -> (ResourceSnapshot, HashMap<u32, ProcessUsage>) {
+    let snapshot = collect_resource_snapshot();
+    if pids.is_empty() {
+        return (snapshot, HashMap::new());
+    }
+
+    let targets: Vec<Pid> = pids.iter().copied().map(Pid::from_u32).collect();
     let mut system = lock_system();
-    system.refresh_memory();
     system.refresh_processes_specifics(
-        ProcessesToUpdate::Some(&[process_pid]),
+        // sysinfo 0.32 在 Linux 上只刷新指定进程时不计算 CPU（一直是 0），要刷新全部才算
+        if cfg!(target_os = "linux") {
+            ProcessesToUpdate::All
+        } else {
+            ProcessesToUpdate::Some(&targets)
+        },
         true,
         ProcessRefreshKind::new().with_cpu().with_memory(),
     );
-
-    system.process(process_pid).map(|process| ProcessUsage {
-        pid,
-        cpu_usage: process.cpu_usage(),
-        memory_bytes: process.memory(),
-    })
+    let cpu_count = system.cpus().len().max(1) as f32;
+    let processes = targets
+        .into_iter()
+        .filter_map(|pid| {
+            let process = system.process(pid)?;
+            let usage = ProcessUsage {
+                pid: pid.as_u32(),
+                // sysinfo 给的是占单个核心的百分比，多核时会超过 100
+                cpu_usage: process.cpu_usage() / cpu_count,
+                memory_bytes: process.memory(),
+            };
+            Some((usage.pid, usage))
+        })
+        .collect();
+    (snapshot, processes)
 }
 
 /// 计算目录（含子目录）占用的总字节数。
@@ -360,13 +376,28 @@ mod tests {
     #[test]
     fn current_process_usage_is_collectable() {
         let pid = std::process::id();
-        let usage = collect_process_usage(pid);
+        let (snapshot, processes) = collect_usage(&[pid]);
 
-        assert!(usage.is_some());
-        let usage = usage.expect("current process must exist");
+        assert!(snapshot.total_memory_bytes > 0);
+        let usage = processes.get(&pid).expect("current process must exist");
         assert_eq!(usage.pid, pid);
         assert!(usage.cpu_usage >= 0.0 && usage.cpu_usage <= 100.0);
         assert!(usage.memory_bytes > 0);
+    }
+
+    /// 正在忙的进程不能报 0，按整台电脑算也不会超过 100。
+    #[test]
+    fn busy_process_reports_its_share_of_the_machine() {
+        let pid = std::process::id();
+        let _ = collect_usage(&[pid]);
+        let start = std::time::Instant::now();
+        while start.elapsed() < std::time::Duration::from_millis(400) {
+            std::hint::black_box(0);
+        }
+        let (_, processes) = collect_usage(&[pid]);
+        let usage = processes.get(&pid).expect("current process must exist");
+        assert!(usage.cpu_usage > 0.0, "{}", usage.cpu_usage);
+        assert!(usage.cpu_usage <= 100.0, "{}", usage.cpu_usage);
     }
 
     #[test]

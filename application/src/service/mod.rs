@@ -22,6 +22,7 @@ mod player;
 mod player_position;
 mod provisioning;
 mod proxy_monitoring;
+mod resource_monitor;
 mod server;
 mod server_config;
 mod server_plugin;
@@ -42,7 +43,7 @@ pub use download::CoreDownloadService;
 pub use instance::CoreInstanceService;
 pub use java::CoreJavaService;
 pub use log_recorder::{
-    LogEvent, LogRecorder, append_detached_system_log, deregister_capture_sender,
+    LogEvent, LogRecorder, append_detached_app_log, deregister_capture_sender,
     forward_to_capture_senders, register_capture_sender, subscribe_log_events,
 };
 pub use map::CoreWorldMapService;
@@ -51,6 +52,7 @@ pub use player::CorePlayerService;
 pub use player_position::CorePlayerPositionService;
 pub use provisioning::CoreProvisioningService;
 pub use proxy_monitoring::ProxyMonitoringService;
+pub use resource_monitor::{ResourceMonitor, ResourceWatch};
 pub use server::{CoreServerService, ServerLifecycleEvent, ServerLifecycleKind};
 pub use server_config::CoreServerConfigService;
 pub use server_plugin::CoreServerPluginService;
