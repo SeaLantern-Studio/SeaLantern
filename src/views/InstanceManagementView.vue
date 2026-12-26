@@ -470,6 +470,11 @@ async function handleLegacyMigrationDismiss() {
   }
 }
 
+async function handleLegacyMigration() {
+  const succeeded = await migrateLegacyConfig();
+  if (succeeded) await refreshAfterChange();
+}
+
 onMounted(() => {
   void loadDiscovery();
   void loadLegacyMigrationStatus();
@@ -1020,7 +1025,7 @@ onMounted(() => {
       :error="legacyMigrationError"
       @close="closeLegacyMigrationDialog"
       @retry="refreshLegacyMigrationStatus"
-      @migrate="migrateLegacyConfig"
+      @migrate="handleLegacyMigration"
       @dismiss="handleLegacyMigrationDismiss"
     />
   </div>

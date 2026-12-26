@@ -153,18 +153,9 @@ export const settingsApi = {
   async get(): Promise<AppPreferences> {
     return invoke("get_settings");
   },
-  async replace(preferences: AppPreferences): Promise<UpdateSettingsResult> {
-    return invoke("update_settings", { settings: preferences });
-  },
   /** 键是设置项字段名（如 default_port）。网页端没有这个接口，拿不到时为空，只靠保存时的检查。 */
   async numberLimits(): Promise<Record<string, NumberLimit>> {
     return invoke("get_settings_number_limits", {}, { silent: true, defaultValue: {} });
-  },
-  async save(settings: AppSettings): Promise<void> {
-    await this.replace(settings);
-  },
-  async saveWithDiff(settings: AppSettings): Promise<UpdateSettingsResult> {
-    return this.replace(settings);
   },
   async updatePartial(partial: PartialSettings): Promise<UpdateSettingsResult> {
     return invoke("update_settings_partial", { partial });

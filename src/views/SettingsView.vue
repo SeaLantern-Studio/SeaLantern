@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // 设置中心:个性化(外观/控制台)与系统设置(通用/服务器/网络/开发者)合并为单页
 // 左侧竖向 tabbar 使用 cmzya 0.6.2 的 scrollSpy 联动:点击滚动到区块,滚动更新指示
-import { ref, computed, onMounted, onUnmounted, onActivated, onDeactivated } from "vue";
+import { ref, computed, onMounted, onUnmounted, onActivated, onDeactivated, toRaw } from "vue";
 import AppearanceCard from "@components/views/paint/AppearanceCard.vue";
 import AutomationSettingsCard from "@components/views/settings/AutomationSettingsCard.vue";
 import ConsoleSettingsCard from "@components/views/settings/ConsoleSettingsCard.vue";
@@ -34,6 +34,7 @@ import { usePluginStore } from "@stores/pluginStore";
 import { useToast } from "cmzya-modern-ui";
 import { useLoading } from "@composables/useAsync";
 import { useLegacyMigration } from "@composables/useLegacyMigration";
+import { useServerStore } from "@stores/serverStore";
 import {
   dispatchSettingsUpdate,
   SETTINGS_UPDATE_EVENT,
@@ -65,6 +66,52 @@ const maxMem = ref("2048");
 const minMem = ref("512");
 const port = ref("25565");
 const defaultRunPath = ref("");
+
+type LocalSettingsInputs = {
+  fontSize: string;
+  consoleFontSize: string;
+  consoleFontFamily: string;
+  consoleLetterSpacing: string;
+  maxLogLines: string;
+  skipKeep: string;
+  bgOpacity: string;
+  bgBlur: string;
+  bgBrightness: string;
+  maxMem: string;
+  minMem: string;
+  port: string;
+  defaultRunPath: string;
+};
+
+function clonePreferences(value: AppPreferences): AppPreferences {
+  const unwrap = (item: unknown): unknown => {
+    const raw = toRaw(item);
+    if (Array.isArray(raw)) return raw.map(unwrap);
+    if (raw && typeof raw === "object") {
+      return Object.fromEntries(Object.entries(raw).map(([key, nested]) => [key, unwrap(nested)]));
+    }
+    return raw;
+  };
+  return structuredClone(unwrap(value) as AppPreferences);
+}
+
+function snapshotLocalSettingsInputs(): LocalSettingsInputs {
+  return {
+    fontSize: fontSize.value,
+    consoleFontSize: consoleFontSize.value,
+    consoleFontFamily: consoleFontFamily.value,
+    consoleLetterSpacing: consoleLetterSpacing.value,
+    maxLogLines: maxLogLines.value,
+    skipKeep: skipKeep.value,
+    bgOpacity: bgOpacity.value,
+    bgBlur: bgBlur.value,
+    bgBrightness: bgBrightness.value,
+    maxMem: maxMem.value,
+    minMem: minMem.value,
+    port: port.value,
+    defaultRunPath: defaultRunPath.value,
+  };
+}
 
 // 直接输入数字的几项：范围由后端给（保存时后端按同一份检查），这里输入时就提示
 const numberLimits = ref<Record<string, NumberLimit>>({});
@@ -112,6 +159,14 @@ const {
 } = useLegacyMigration();
 
 const pluginStore = usePluginStore();
+const serverStore = useServerStore();
+
+async function handleLegacyMigration() {
+  const succeeded = await migrateLegacyConfig();
+  if (succeeded) {
+    await serverStore.refreshList();
+  }
+}
 
 // 主题被 theme-provider 插件接管时,颜色/主题选择项需要降级提示
 const themeProxyPlugin = computed(() => {
@@ -185,8 +240,8 @@ function handleSettingsUpdateEvent(e: CustomEvent<SettingsUpdateEvent>) {
     settings.value && basePreferences.value
       ? buildPreferencePatch(settings.value, basePreferences.value)
       : {};
-  basePreferences.value = structuredClone(next);
-  const merged = { ...structuredClone(next), ...unsaved };
+  basePreferences.value = clonePreferences(next);
+  const merged = { ...clonePreferences(next), ...unsaved };
   settings.value = merged;
   syncLocalValues(merged);
   if (errors.maxMemory) maxMem.value = typed[0];
@@ -230,8 +285,8 @@ async function loadSettings() {
   startLoading();
   try {
     const s = await settingsApi.get();
-    settings.value = structuredClone(s);
-    basePreferences.value = structuredClone(s);
+    settings.value = clonePreferences(s);
+    basePreferences.value = clonePreferences(s);
     syncLocalValues(s);
     settings.value.color = s.color || "default";
     applyTheme(s.theme);
@@ -461,8 +516,10 @@ async function flushPreferenceRound(): Promise<void> {
   if (!settings.value || !basePreferences.value) return;
 
   normalizeLocalValues();
-  const sent = structuredClone(settings.value);
-  const base = structuredClone(basePreferences.value);
+  const sent = clonePreferences(settings.value);
+  const base = clonePreferences(basePreferences.value);
+  const localInputsAtSend = snapshotLocalSettingsInputs();
+  const numberErrorsAtSend = numberErrors.value;
   const patch = buildPreferencePatch(sent, base);
   if (Object.keys(patch).length === 0) return;
 
@@ -470,10 +527,63 @@ async function flushPreferenceRound(): Promise<void> {
   const editsMadeWhileSaving = settings.value ? buildPreferencePatch(settings.value, sent) : {};
 
   // 以服务端提交结果作为新基线，只把请求发出后的本地编辑合并回草稿。
-  basePreferences.value = structuredClone(result.settings);
-  const merged = { ...structuredClone(result.settings), ...editsMadeWhileSaving };
+  basePreferences.value = clonePreferences(result.settings);
+  const merged = { ...clonePreferences(result.settings), ...editsMadeWhileSaving };
+  const currentLocalInputs = snapshotLocalSettingsInputs();
   settings.value = merged;
   syncLocalValues(merged);
+  for (const key of Object.keys(localInputsAtSend) as Array<keyof LocalSettingsInputs>) {
+    const hadRangeError =
+      (key === "maxMem" && Boolean(numberErrorsAtSend.maxMemory)) ||
+      (key === "minMem" && Boolean(numberErrorsAtSend.minMemory)) ||
+      (key === "port" && Boolean(numberErrorsAtSend.port)) ||
+      (key === "skipKeep" && Boolean(numberErrorsAtSend.skipKeep));
+    if (hadRangeError || currentLocalInputs[key] !== localInputsAtSend[key]) {
+      switch (key) {
+        case "fontSize":
+          fontSize.value = currentLocalInputs[key];
+          break;
+        case "consoleFontSize":
+          consoleFontSize.value = currentLocalInputs[key];
+          break;
+        case "consoleFontFamily":
+          consoleFontFamily.value = currentLocalInputs[key];
+          break;
+        case "consoleLetterSpacing":
+          consoleLetterSpacing.value = currentLocalInputs[key];
+          break;
+        case "maxLogLines":
+          maxLogLines.value = currentLocalInputs[key];
+          break;
+        case "skipKeep":
+          skipKeep.value = currentLocalInputs[key];
+          break;
+        case "bgOpacity":
+          bgOpacity.value = currentLocalInputs[key];
+          break;
+        case "bgBlur":
+          bgBlur.value = currentLocalInputs[key];
+          break;
+        case "bgBrightness":
+          bgBrightness.value = currentLocalInputs[key];
+          break;
+        case "maxMem":
+          maxMem.value = currentLocalInputs[key];
+          break;
+        case "minMem":
+          minMem.value = currentLocalInputs[key];
+          break;
+        case "port":
+          port.value = currentLocalInputs[key];
+          break;
+        case "defaultRunPath":
+          defaultRunPath.value = currentLocalInputs[key];
+          break;
+      }
+    }
+  }
+  normalizeLocalValues();
+  if (hasUnsavedPreferences()) saveRequested = true;
 
   localStorage.setItem(
     "sl_theme_cache",
@@ -561,8 +671,8 @@ async function resetSettings() {
   try {
     await flushPendingSettingsSave();
     const result = await settingsApi.resetPreferences();
-    settings.value = structuredClone(result.settings);
-    basePreferences.value = structuredClone(result.settings);
+    settings.value = clonePreferences(result.settings);
+    basePreferences.value = clonePreferences(result.settings);
     syncLocalValues(result.settings);
     showResetConfirm.value = false;
     cacheTheme(result.settings);
@@ -591,8 +701,8 @@ async function handleImport(json: string) {
   try {
     await flushPendingSettingsSave();
     const result = await settingsApi.importPreferences(json);
-    settings.value = structuredClone(result.settings);
-    basePreferences.value = structuredClone(result.settings);
+    settings.value = clonePreferences(result.settings);
+    basePreferences.value = clonePreferences(result.settings);
     syncLocalValues(result.settings);
     showImportModal.value = false;
     applyAllAppearance(result.settings);
@@ -757,7 +867,7 @@ async function handleImport(json: string) {
       :error="legacyMigrationError"
       @close="closeLegacyMigrationDialog"
       @retry="refreshLegacyMigrationStatus"
-      @migrate="migrateLegacyConfig"
+      @migrate="handleLegacyMigration"
       @dismiss="dismissLegacyMigration"
     />
   </div>

@@ -112,7 +112,10 @@ impl CoreLegacyMigrationService {
     }
 
     /// 只读检查单个旧条目的迁移可行性。
-    async fn entry_state(entry: &LegacyServerInstance) -> LegacyMigrationEntryState {
+    async fn entry_state(
+        entry: &LegacyServerInstance,
+        discovery: &crate::port::InstanceDiscoveryView,
+    ) -> LegacyMigrationEntryState {
         let directory = match entry.directory() {
             Ok(directory) => directory,
             Err(_) => return LegacyMigrationEntryState::Invalid,
@@ -121,8 +124,44 @@ impl CoreLegacyMigrationService {
             Ok(metadata) if metadata.is_dir() => {}
             _ => return LegacyMigrationEntryState::MissingDirectory,
         }
+        let directory_key = sealantern_feature::config::instance::dir_key(&directory);
+        if discovery
+            .ignored_dirs
+            .iter()
+            .any(|ignored| sealantern_feature::config::instance::dir_key(ignored) == directory_key)
+        {
+            return LegacyMigrationEntryState::Ignored;
+        }
         if has_document(&directory) {
-            return LegacyMigrationEntryState::AlreadyMigrated;
+            let Ok(store) = DocumentStore::load(DocumentStore::path_for(&directory)).await else {
+                return LegacyMigrationEntryState::Invalid;
+            };
+            let document = store.get();
+            let same_id_elsewhere = discovery
+                .trusted
+                .iter()
+                .any(|instance| instance.id == document.id && instance.directory != directory)
+                || discovery.pending.iter().any(|instance| {
+                    instance.instance_id == document.id.as_str() && instance.dir != directory
+                })
+                || discovery.problems.iter().any(|problem| {
+                    problem.problem.kind
+                        == sealantern_contract::instance::DiscoveryProblemKind::DuplicateId
+                        && problem.problem.id.as_deref() == Some(document.id.as_str())
+                });
+            if same_id_elsewhere {
+                return LegacyMigrationEntryState::IdConflict;
+            }
+            let same_directory_trusted = discovery.trusted.iter().any(|instance| {
+                instance.id == document.id
+                    && sealantern_feature::config::instance::dir_key(&instance.directory)
+                        == directory_key
+            });
+            return if same_directory_trusted {
+                LegacyMigrationEntryState::AlreadyMigrated
+            } else {
+                LegacyMigrationEntryState::RegistrationIncomplete
+            };
         }
         // `sl.json` 被同名目录或其它文件占用时，写入新文档一定会失败，
         // 不能把它展示成「可迁移」，否则用户点击迁移后只能得到 nothing_to_migrate。
@@ -318,12 +357,21 @@ impl LegacyMigrationService for CoreLegacyMigrationService {
             return Ok(LegacyMigrationStatus::empty(dismissed));
         }
 
+        let discovery = self
+            .instance
+            .discovery()
+            .await
+            .map_err(|source| LegacyMigrationError::Discovery { source })?;
         let mut views = Vec::with_capacity(entries.len());
-        let mut migratable = 0usize;
+        let mut actionable = 0usize;
         for entry in &entries {
-            let state = Self::entry_state(entry).await;
-            if state == LegacyMigrationEntryState::Migratable {
-                migratable += 1;
+            let state = Self::entry_state(entry, &discovery).await;
+            if matches!(
+                state,
+                LegacyMigrationEntryState::Migratable
+                    | LegacyMigrationEntryState::RegistrationIncomplete
+            ) {
+                actionable += 1;
             }
             views.push(LegacyMigrationEntry {
                 name: Self::entry_name(entry),
@@ -336,7 +384,7 @@ impl LegacyMigrationService for CoreLegacyMigrationService {
         // 因此这里只报告「存在可迁移条目」这一事实，不再依据受信任实例数量
         // 猜测是否该弹窗——设置页需要在已有服务器时也能看到并手动迁移旧配置。
         Ok(LegacyMigrationStatus {
-            available: !dismissed && migratable > 0,
+            available: !dismissed && actionable > 0,
             dismissed,
             entries: views,
         })
@@ -374,7 +422,7 @@ impl LegacyMigrationService for CoreLegacyMigrationService {
         let entries = servers.entries;
         let unparsable = servers.unparsable;
 
-        let (mut occupied, trusted) = self.occupied_ids().await?;
+        let (mut occupied, _) = self.occupied_ids().await?;
         let mut migrated = Vec::new();
         let mut skipped = Vec::new();
 
@@ -403,11 +451,65 @@ impl LegacyMigrationService for CoreLegacyMigrationService {
                 });
                 continue;
             }
+            let (_, registry) = self.snapshot().await?;
+            let directory_key = sealantern_feature::config::instance::dir_key(&directory);
+            let ignored = registry
+                .ignored_dirs
+                .iter()
+                .any(|path| sealantern_feature::config::instance::dir_key(path) == directory_key);
+            if ignored {
+                skipped.push(SkippedLegacyInstance {
+                    name,
+                    directory,
+                    reason: LegacyMigrationSkipReason::Ignored,
+                });
+                continue;
+            }
+
             if has_document(&directory) {
-                // 文档已在但未登记信任：多半是上次迁移写完文档就中断了，
-                // 补完登记即可恢复；已在受信任集合里的条目按「已迁移」跳过。
+                // 文档已在但未登记信任：可能是上次迁移中断，补登记即可恢复。
+                // 先确保相同 ID 没有被其他目录占用，避免制造重复 ID。
+                let store = DocumentStore::load(DocumentStore::path_for(&directory))
+                    .await
+                    .map_err(|source| LegacyMigrationError::DocumentWrite {
+                        directory: directory.clone(),
+                        source,
+                    })?;
+                let document_id = store.get().id.as_str().to_string();
+                let discovery = self
+                    .instance
+                    .discovery()
+                    .await
+                    .map_err(|source| LegacyMigrationError::Discovery { source })?;
+                let id_conflicts_elsewhere = discovery.trusted.iter().any(|instance| {
+                    instance.id.as_str() == document_id
+                        && sealantern_feature::config::instance::dir_key(&instance.directory)
+                            != directory_key
+                }) || discovery.pending.iter().any(|instance| {
+                    instance.instance_id == document_id
+                        && sealantern_feature::config::instance::dir_key(&instance.dir)
+                            != directory_key
+                }) || discovery.problems.iter().any(|problem| {
+                    matches!(
+                        problem.problem.kind,
+                        sealantern_contract::instance::DiscoveryProblemKind::DuplicateId
+                    ) && problem.problem.id.as_deref() == Some(document_id.as_str())
+                });
+                if id_conflicts_elsewhere {
+                    skipped.push(SkippedLegacyInstance {
+                        name,
+                        directory,
+                        reason: LegacyMigrationSkipReason::IdConflict,
+                    });
+                    continue;
+                }
+                let already_trusted_here = discovery.trusted.iter().any(|instance| {
+                    instance.id.as_str() == document_id
+                        && sealantern_feature::config::instance::dir_key(&instance.directory)
+                            == directory_key
+                });
                 match self.finalize_registration(&directory).await {
-                    Ok(instance) if !trusted.contains(&instance.instance_id) => {
+                    Ok(instance) if !already_trusted_here => {
                         occupied.insert(instance.instance_id.clone());
                         migrated.push(instance);
                     }
@@ -510,6 +612,18 @@ impl LegacyMigrationService for CoreLegacyMigrationService {
         }
 
         if migrated.is_empty() {
+            if skipped.iter().any(|item| {
+                matches!(
+                    item.reason,
+                    LegacyMigrationSkipReason::Ignored | LegacyMigrationSkipReason::IdConflict
+                )
+            }) {
+                return Ok(LegacyMigrationReport {
+                    migrated,
+                    skipped,
+                    legacy_file_archived: false,
+                });
+            }
             return Err(LegacyMigrationServiceError::NothingToMigrate);
         }
 
@@ -701,6 +815,79 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn ignored_legacy_directory_is_not_offered_or_reenabled_by_migration() {
+        let root = TempDir::new().unwrap();
+        let server_dir = root.path().join("srv").join("ignored");
+        tokio::fs::create_dir_all(&server_dir).await.unwrap();
+        write_legacy(
+            root.path(),
+            &format!("[{}]", legacy_entry("ignored-id", "Ignored", &server_dir)),
+        )
+        .await;
+        let service = test_service(root.path()).await;
+        service
+            .settings
+            .instance_registry_access()
+            .update(|_, registry| {
+                sealantern_feature::config::instance::apply_ignore_dir(registry, &server_dir);
+                Ok(())
+            })
+            .await
+            .expect("ignore path");
+
+        let status = service.status().await.expect("status");
+        assert!(!status.available);
+        assert_eq!(status.entries[0].state, LegacyMigrationEntryState::Ignored);
+
+        let report = service
+            .migrate()
+            .await
+            .expect("report skipped ignored entry");
+        assert!(report.migrated.is_empty());
+        assert_eq!(report.skipped[0].reason, LegacyMigrationSkipReason::Ignored);
+        let registry = service.settings.registry().await.expect("registry");
+        assert!(registry.ignored_dirs.iter().any(|path| path == &server_dir));
+        assert!(!has_document(&server_dir));
+    }
+
+    #[tokio::test]
+    async fn interrupted_migration_with_duplicate_document_id_is_not_registered() {
+        let root = TempDir::new().unwrap();
+        let existing_dir = root.path().join("instances").join("existing");
+        let recovery_dir = root.path().join("srv").join("recovery");
+        tokio::fs::create_dir_all(&existing_dir).await.unwrap();
+        tokio::fs::create_dir_all(&recovery_dir).await.unwrap();
+        tokio::fs::write(existing_dir.join("sl.json"), sl_json("shared", "Existing"))
+            .await
+            .unwrap();
+        tokio::fs::write(recovery_dir.join("sl.json"), sl_json("shared", "Recovery"))
+            .await
+            .unwrap();
+        write_legacy(
+            root.path(),
+            &format!("[{}]", legacy_entry("shared", "Recovery", &recovery_dir)),
+        )
+        .await;
+        let service = test_service(root.path()).await;
+
+        let status = service.status().await.expect("status");
+        assert_eq!(status.entries[0].state, LegacyMigrationEntryState::IdConflict);
+        let report = service.migrate().await.expect("report skipped conflict");
+        assert!(report.migrated.is_empty());
+        assert_eq!(report.skipped[0].reason, LegacyMigrationSkipReason::IdConflict);
+        assert!(legacy_servers_path(root.path()).is_file());
+        assert!(
+            service
+                .settings
+                .registry()
+                .await
+                .unwrap()
+                .trusted_instances
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
     async fn migrate_writes_document_registers_and_archives() {
         let root = TempDir::new().unwrap();
         let server_dir = root.path().join("srv").join("paper");
@@ -804,6 +991,10 @@ mod tests {
         write_legacy(root.path(), &format!("[{}]", legacy_entry("abc", "Paper", &server_dir)))
             .await;
         let service = test_service(root.path()).await;
+
+        let status = service.status().await.expect("status before recovery");
+        assert!(status.available, "registration recovery must have a UI entry point");
+        assert_eq!(status.entries[0].state, LegacyMigrationEntryState::RegistrationIncomplete);
 
         let report = service.migrate().await.expect("migrate");
 

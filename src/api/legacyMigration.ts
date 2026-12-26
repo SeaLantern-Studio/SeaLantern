@@ -10,11 +10,16 @@ import { invoke } from "@api/invoke";
 export type LegacyMigrationEntryState =
   | "migratable"
   | "already_migrated"
+  | "registration_incomplete"
+  | "id_conflict"
+  | "ignored"
   | "missing_directory"
   | "invalid";
 
 export type LegacyMigrationSkipReason =
   | "already_migrated"
+  | "ignored"
+  | "id_conflict"
   | "missing_directory"
   | "invalid"
   | "create_failed";
@@ -56,6 +61,9 @@ export interface LegacyMigrationCounts {
   total: number;
   migratable: number;
   already_migrated: number;
+  registration_incomplete: number;
+  id_conflict: number;
+  ignored: number;
   missing_directory: number;
   invalid: number;
 }
@@ -70,6 +78,9 @@ export function countLegacyMigrationEntries(
     total: entries.length,
     migratable: 0,
     already_migrated: 0,
+    registration_incomplete: 0,
+    id_conflict: 0,
+    ignored: 0,
     missing_directory: 0,
     invalid: 0,
   };

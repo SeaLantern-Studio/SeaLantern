@@ -455,15 +455,14 @@ impl CoreInstanceService {
 
     /// 信任前的只读预检：不写 `sl.json`，不改名单。
     ///
-    /// 与 `trust_inner` 共享同一把操作锁，避免「检查完就被改」。检查分两层：
+    /// 预检只读，不持有实例操作锁；真正信任时会重新探查并校验，避免
+    /// 「检查完就被改」造成过期结果被写入。检查分两层：
     /// - 文档层：`probe_dir` 已有校验（可解析、schema 版本、字段合法性）；
     /// - 目录层：`inspect_server_artifact` 看目录里到底有什么服务器。
     ///
     /// 两者结论不一致（如配置说 `paper`、目录里是 `vanilla`）、启动目标不存在、
     /// Java 路径失效等，都会变成 [`TrustIssue`]，由宿主提示用户修正后再信任。
     async fn inspect_trust_inner(&self, id: &InstanceId) -> Result<TrustInspection, InstanceError> {
-        let _ops = self.instance_ops.lock().await;
-
         let scan = self.scan().await?;
         let item = Self::find_classified(&scan.classified, id).ok_or(InstanceError::NotFound)?;
         let dir = item.instance.dir.clone();
@@ -1321,13 +1320,20 @@ fn apply_trust_draft(
     spec.core_version = draft.core_version.clone();
     spec.game_version = draft.game_version.clone();
     spec.launch.startup_mode = StartupMode::parse(&draft.startup_mode)?;
-    spec.launch.startup_target = draft
-        .startup_target
-        .as_ref()
-        .map(|target| directory.join(target));
-    spec.launch.custom_command = draft.custom_command.clone();
-    spec.launch.custom_executable = draft.custom_executable.clone();
-    spec.launch.custom_arguments = draft.custom_arguments.clone();
+    if spec.launch.startup_mode == StartupMode::Custom {
+        spec.launch.startup_target = None;
+        spec.launch.custom_command = draft.custom_command.clone();
+        spec.launch.custom_executable = draft.custom_executable.clone();
+        spec.launch.custom_arguments = draft.custom_arguments.clone();
+    } else {
+        spec.launch.startup_target = draft
+            .startup_target
+            .as_ref()
+            .map(|target| directory.join(target));
+        spec.launch.custom_command = None;
+        spec.launch.custom_executable = None;
+        spec.launch.custom_arguments.clear();
+    }
     spec.launch.java_executable = draft.java_executable.clone();
     spec.launch.jvm_arguments = draft.jvm_arguments.clone();
     // core 字段校验：端口非 0、内存范围、启动模式与目标一致性。
@@ -1359,13 +1365,16 @@ fn trust_draft_from_document(document: &InstanceDocument) -> TrustDraft {
 /// 检查实例目录里的实际服务器构件；检查本身失败时仍返回结果，把原因写进
 /// `artifact.error`。这样「识别不到构件」与「检查失败」在宿主侧可以区分。
 async fn inspect_artifact_for_trust(directory: PathBuf) -> Option<ArtifactInspection> {
-    let inspected = tokio::task::spawn_blocking(move || {
-        inspect_server_artifact(&directory, &InspectionOptions::default())
-    })
+    let inspected = tokio::time::timeout(
+        std::time::Duration::from_secs(20),
+        tokio::task::spawn_blocking(move || {
+            inspect_server_artifact(&directory, &InspectionOptions::default())
+        }),
+    )
     .await;
 
     match inspected {
-        Ok(Ok(report)) => Some(ArtifactInspection {
+        Ok(Ok(Ok(report))) => Some(ArtifactInspection {
             recognized: !report.launches.is_empty()
                 || report.identity.implementation.value.is_some(),
             detected_core_type: report
@@ -1387,15 +1396,20 @@ async fn inspect_artifact_for_trust(directory: PathBuf) -> Option<ArtifactInspec
                 .collect(),
             error: None,
         }),
-        Ok(Err(error)) => Some(ArtifactInspection {
+        Ok(Ok(Err(error))) => Some(ArtifactInspection {
             recognized: false,
             error: Some(error.to_string()),
             ..ArtifactInspection::default()
         }),
         // 检查任务被取消或 panic：这是基础设施问题，不当作「目录不对」。
-        Err(error) => Some(ArtifactInspection {
+        Ok(Err(error)) => Some(ArtifactInspection {
             recognized: false,
             error: Some(format!("server inspection task failed: {error}")),
+            ..ArtifactInspection::default()
+        }),
+        Err(_) => Some(ArtifactInspection {
+            recognized: false,
+            error: Some("server inspection timed out".to_string()),
             ..ArtifactInspection::default()
         }),
     }
@@ -1565,27 +1579,16 @@ fn collect_trust_issues(
     issues
 }
 
-/// 从 Java 可执行文件的版本输出里取主版本号。
-///
-/// 只做尽力而为的解析：不是每个路径都指向真实 JVM（可能是包装脚本），
-/// 解析不出来就返回 `None`，由调用方跳过版本比对而不是误报。
+/// 从 Java 安装目录的 `release` 元数据中取主版本号，不执行未信任目录配置的程序。
 fn detect_java_major(java: &Path) -> Option<u32> {
-    let output = std::process::Command::new(java)
-        .arg("-version")
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .output()
-        .ok()?;
-    let mut text = String::from_utf8_lossy(&output.stderr).into_owned();
-    text.push_str(&String::from_utf8_lossy(&output.stdout));
+    let java_home = java.parent()?.parent()?;
+    let release = std::fs::read_to_string(java_home.join("release")).ok()?;
+    let version = release
+        .lines()
+        .find_map(|line| line.strip_prefix("JAVA_VERSION=\""))?
+        .strip_suffix('"')?;
 
-    // 版本串形如 `21.0.1` 或旧式 `1.8.0_392`。
-    let marker = text.find("version \"")?;
-    let rest = &text[marker + "version \"".len()..];
-    let end = rest.find('"')?;
-    let version = &rest[..end];
-
-    let mut parts = version.split(['.', '_', '-']);
+    let mut parts = version.split(['.', '_', '-', '+']);
     let first = parts.next()?.parse::<u32>().ok()?;
     if first == 1 {
         // `1.8.0` 语义上是 Java 8。
@@ -1717,6 +1720,49 @@ mod tests {
                 jvm_arguments: Vec::new(),
             },
         }
+    }
+
+    #[test]
+    fn java_release_metadata_is_read_without_running_the_executable() {
+        let root = tempfile::tempdir().expect("temp dir");
+        let home = root.path().join("jdk");
+        let java = home
+            .join("bin")
+            .join(if cfg!(windows) { "java.exe" } else { "java" });
+        fs::create_dir_all(java.parent().unwrap()).expect("create bin directory");
+        fs::write(&java, b"not an executable").expect("create inert java placeholder");
+        fs::write(home.join("release"), "JAVA_VERSION=\"21.0.2\"\n").expect("write release file");
+
+        assert_eq!(detect_java_major(&java), Some(21));
+    }
+
+    #[test]
+    fn trust_draft_clears_fields_that_do_not_match_the_selected_startup_mode() {
+        let root = tempfile::tempdir().expect("temp dir");
+        let existing = sample_spec(root.path(), "mode-switch");
+        let directory = existing.directory.clone();
+        let document = InstanceDocument::try_from_instance(
+            &Instance::new(existing).expect("valid source instance"),
+        )
+        .expect("document");
+
+        let mut jar_draft = trust_draft_from_document(&document);
+        jar_draft.startup_mode = "jar".into();
+        jar_draft.startup_target = Some("server.jar".into());
+        jar_draft.custom_command = Some("stale command".into());
+        jar_draft.custom_arguments = vec!["--stale".into()];
+        let jar_spec = apply_trust_draft(&jar_draft, &document, directory.clone())
+            .expect("JAR draft should discard stale custom fields");
+        assert!(jar_spec.launch.custom_command.is_none());
+        assert!(jar_spec.launch.custom_arguments.is_empty());
+
+        let mut custom_draft = trust_draft_from_document(&document);
+        custom_draft.startup_mode = "custom".into();
+        custom_draft.startup_target = Some("stale.jar".into());
+        custom_draft.custom_command = Some("echo trusted".into());
+        let custom_spec = apply_trust_draft(&custom_draft, &document, directory)
+            .expect("custom draft should discard stale startup target");
+        assert!(custom_spec.launch.startup_target.is_none());
     }
 
     #[tokio::test]

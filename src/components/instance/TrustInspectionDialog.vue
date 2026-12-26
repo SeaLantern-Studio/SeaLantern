@@ -174,14 +174,25 @@ function issueMessage(issue: TrustIssue): string {
 }
 
 /** 采用某个启动候选：写回启动方式与目标（相对实例目录）。 */
-function applyCandidate(candidatePath: string, mode: string) {
-  if (!draft.value || !props.inspection) return;
+function setStartupMode(mode: string, target: string | null = null) {
+  if (!draft.value) return;
   draft.value.startup_mode = mode;
+  draft.value.startup_target = mode === "custom" ? null : target;
+  if (mode !== "custom") {
+    draft.value.custom_command = null;
+    draft.value.custom_executable = null;
+    draft.value.custom_arguments = [];
+  }
+}
+
+function applyCandidate(candidatePath: string, mode: string) {
+  if (!props.inspection) return;
   const base = props.inspection.directory.replace(/\\/g, "/");
   const normalized = candidatePath.replace(/\\/g, "/");
-  draft.value.startup_target = normalized.startsWith(base)
+  const target = normalized.startsWith(base)
     ? normalized.slice(base.length).replace(/^\/+/, "")
     : candidatePath;
+  setStartupMode(mode, target);
 }
 
 function submit() {
@@ -357,152 +368,173 @@ function handleOpenChange(open: boolean) {
             <h4 class="trust-dialog-section-title">{{ i18n.t("trust_dialog.step_config") }}</h4>
           </div>
           <div v-if="draft" class="trust-dialog-form">
-            <div class="trust-dialog-field">
-              <span class="trust-dialog-label">{{ i18n.t("trust_dialog.field_name") }}</span>
-              <cmz-input v-model="draft.name" :disabled="submitting" />
-            </div>
+            <section class="trust-config-group">
+              <h5>{{ i18n.t("trust_dialog.section_basic") }}</h5>
+              <div class="trust-config-panel">
+                <div class="trust-dialog-field">
+                  <span class="trust-dialog-label">{{ i18n.t("trust_dialog.field_name") }}</span>
+                  <cmz-input v-model="draft.name" :disabled="submitting" />
+                </div>
 
-            <div class="trust-dialog-field-row trust-dialog-field-row--two">
-              <div class="trust-dialog-field">
-                <span class="trust-dialog-label">{{ i18n.t("trust_dialog.field_core_type") }}</span>
-                <div class="trust-dialog-field-control">
+                <div class="trust-dialog-field-row trust-dialog-field-row--two">
+                  <div class="trust-dialog-field">
+                    <span class="trust-dialog-label">{{
+                      i18n.t("trust_dialog.field_core_type")
+                    }}</span>
+                    <div class="trust-dialog-field-control">
+                      <cmz-input
+                        v-model="draft.core_type"
+                        :invalid="isFlagged('core_type')"
+                        :disabled="submitting"
+                      />
+                      <span v-if="artifact?.detected_core_type" class="trust-dialog-detected">
+                        {{
+                          i18n.t("trust_dialog.detected_value", {
+                            value: artifact.detected_core_type,
+                          })
+                        }}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div class="trust-dialog-field">
+                    <span class="trust-dialog-label">{{
+                      i18n.t("trust_dialog.field_game_version")
+                    }}</span>
+                    <div class="trust-dialog-field-control">
+                      <cmz-input v-model="draft.game_version" :disabled="submitting" />
+                      <span v-if="artifact?.detected_mc_version" class="trust-dialog-detected">
+                        {{
+                          i18n.t("trust_dialog.detected_value", {
+                            value: artifact.detected_mc_version,
+                          })
+                        }}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <section class="trust-config-group">
+              <h5>{{ i18n.t("trust_dialog.section_runtime") }}</h5>
+              <div class="trust-config-panel">
+                <div class="trust-dialog-field-row">
+                  <div class="trust-dialog-field">
+                    <span class="trust-dialog-label">{{ i18n.t("trust_dialog.field_port") }}</span>
+                    <cmz-input
+                      :model-value="draft.port"
+                      type="number"
+                      :invalid="isFlagged('port')"
+                      :disabled="submitting"
+                      @update:model-value="
+                        (v: string) => {
+                          if (draft) draft.port = Number(v) || 0;
+                        }
+                      "
+                    />
+                  </div>
+                  <div class="trust-dialog-field">
+                    <span class="trust-dialog-label">
+                      {{ i18n.t("trust_dialog.field_max_memory") }}
+                    </span>
+                    <cmz-input
+                      :model-value="draft.max_memory_mib"
+                      type="number"
+                      :invalid="isFlagged('max_memory_mib')"
+                      :disabled="submitting"
+                      @update:model-value="
+                        (v: string) => {
+                          if (draft) draft.max_memory_mib = Number(v) || 0;
+                        }
+                      "
+                    />
+                  </div>
+                  <div class="trust-dialog-field">
+                    <span class="trust-dialog-label">
+                      {{ i18n.t("trust_dialog.field_min_memory") }}
+                    </span>
+                    <cmz-input
+                      :model-value="draft.min_memory_mib"
+                      type="number"
+                      :invalid="isFlagged('min_memory_mib')"
+                      :disabled="submitting"
+                      @update:model-value="
+                        (v: string) => {
+                          if (draft) draft.min_memory_mib = Number(v) || 0;
+                        }
+                      "
+                    />
+                  </div>
+                </div>
+
+                <div class="trust-dialog-field">
+                  <span class="trust-dialog-label">{{ i18n.t("trust_dialog.field_java") }}</span>
                   <cmz-input
-                    v-model="draft.core_type"
-                    :invalid="isFlagged('core_type')"
+                    :model-value="draft.java_executable ?? ''"
+                    :invalid="isFlagged('java_executable')"
                     :disabled="submitting"
+                    @update:model-value="
+                      (v: string) => draft && (draft.java_executable = v || null)
+                    "
                   />
-                  <span v-if="artifact?.detected_core_type" class="trust-dialog-detected">
-                    {{
-                      i18n.t("trust_dialog.detected_value", {
-                        value: artifact.detected_core_type,
-                      })
-                    }}
+                </div>
+
+                <div class="trust-dialog-field">
+                  <span class="trust-dialog-label">
+                    {{ i18n.t("trust_dialog.field_jvm_args") }}
+                    <span class="trust-dialog-label-hint">
+                      {{ i18n.t("trust_dialog.field_jvm_args_hint") }}
+                    </span>
                   </span>
+                  <cmz-textarea v-model="jvmArgsText" rows="3" :disabled="submitting" />
                 </div>
               </div>
+            </section>
 
-              <div class="trust-dialog-field">
-                <span class="trust-dialog-label">
-                  {{ i18n.t("trust_dialog.field_game_version") }}
-                </span>
-                <div class="trust-dialog-field-control">
-                  <cmz-input v-model="draft.game_version" :disabled="submitting" />
-                  <span v-if="artifact?.detected_mc_version" class="trust-dialog-detected">
-                    {{
-                      i18n.t("trust_dialog.detected_value", {
-                        value: artifact.detected_mc_version,
-                      })
-                    }}
+            <section class="trust-config-group">
+              <h5>{{ i18n.t("trust_dialog.section_startup") }}</h5>
+              <div class="trust-config-panel">
+                <div class="trust-dialog-field-row trust-dialog-field-row--two">
+                  <div class="trust-dialog-field">
+                    <span class="trust-dialog-label">
+                      {{ i18n.t("trust_dialog.field_startup_mode") }}
+                    </span>
+                    <cmz-select
+                      :model-value="draft.startup_mode"
+                      :options="startupModes"
+                      :disabled="submitting"
+                      @update:model-value="setStartupMode"
+                    />
+                  </div>
+                  <div class="trust-dialog-field">
+                    <span class="trust-dialog-label">
+                      {{ i18n.t("trust_dialog.field_startup_target") }}
+                    </span>
+                    <cmz-input
+                      :model-value="draft.startup_target ?? ''"
+                      :invalid="isFlagged('startup_target')"
+                      :disabled="submitting"
+                      @update:model-value="
+                        (v: string) => draft && (draft.startup_target = v || null)
+                      "
+                    />
+                  </div>
+                </div>
+
+                <div v-if="draft.startup_mode === 'custom'" class="trust-dialog-field">
+                  <span class="trust-dialog-label">
+                    {{ i18n.t("trust_dialog.field_custom_command") }}
                   </span>
+                  <cmz-input
+                    :model-value="draft.custom_command ?? ''"
+                    :invalid="isFlagged('custom_command')"
+                    :disabled="submitting"
+                    @update:model-value="(v: string) => draft && (draft.custom_command = v || null)"
+                  />
                 </div>
               </div>
-            </div>
-
-            <div class="trust-dialog-field-row">
-              <div class="trust-dialog-field">
-                <span class="trust-dialog-label">{{ i18n.t("trust_dialog.field_port") }}</span>
-                <cmz-input
-                  :model-value="draft.port"
-                  type="number"
-                  :invalid="isFlagged('port')"
-                  :disabled="submitting"
-                  @update:model-value="
-                    (v: string) => {
-                      if (draft) draft.port = Number(v) || 0;
-                    }
-                  "
-                />
-              </div>
-              <div class="trust-dialog-field">
-                <span class="trust-dialog-label">
-                  {{ i18n.t("trust_dialog.field_max_memory") }}
-                </span>
-                <cmz-input
-                  :model-value="draft.max_memory_mib"
-                  type="number"
-                  :invalid="isFlagged('max_memory_mib')"
-                  :disabled="submitting"
-                  @update:model-value="
-                    (v: string) => {
-                      if (draft) draft.max_memory_mib = Number(v) || 0;
-                    }
-                  "
-                />
-              </div>
-              <div class="trust-dialog-field">
-                <span class="trust-dialog-label">
-                  {{ i18n.t("trust_dialog.field_min_memory") }}
-                </span>
-                <cmz-input
-                  :model-value="draft.min_memory_mib"
-                  type="number"
-                  :invalid="isFlagged('min_memory_mib')"
-                  :disabled="submitting"
-                  @update:model-value="
-                    (v: string) => {
-                      if (draft) draft.min_memory_mib = Number(v) || 0;
-                    }
-                  "
-                />
-              </div>
-            </div>
-
-            <div class="trust-dialog-field">
-              <span class="trust-dialog-label">{{ i18n.t("trust_dialog.field_java") }}</span>
-              <cmz-input
-                :model-value="draft.java_executable ?? ''"
-                :invalid="isFlagged('java_executable')"
-                :disabled="submitting"
-                @update:model-value="(v: string) => draft && (draft.java_executable = v || null)"
-              />
-            </div>
-
-            <div class="trust-dialog-field">
-              <span class="trust-dialog-label">
-                {{ i18n.t("trust_dialog.field_jvm_args") }}
-                <span class="trust-dialog-label-hint">
-                  {{ i18n.t("trust_dialog.field_jvm_args_hint") }}
-                </span>
-              </span>
-              <cmz-textarea v-model="jvmArgsText" rows="3" :disabled="submitting" />
-            </div>
-
-            <div class="trust-dialog-field-row trust-dialog-field-row--two">
-              <div class="trust-dialog-field">
-                <span class="trust-dialog-label">
-                  {{ i18n.t("trust_dialog.field_startup_mode") }}
-                </span>
-                <cmz-select
-                  :model-value="draft.startup_mode"
-                  :options="startupModes"
-                  :disabled="submitting"
-                  @update:model-value="(v: string) => draft && (draft.startup_mode = v)"
-                />
-              </div>
-              <div class="trust-dialog-field">
-                <span class="trust-dialog-label">
-                  {{ i18n.t("trust_dialog.field_startup_target") }}
-                </span>
-                <cmz-input
-                  :model-value="draft.startup_target ?? ''"
-                  :invalid="isFlagged('startup_target')"
-                  :disabled="submitting"
-                  @update:model-value="(v: string) => draft && (draft.startup_target = v || null)"
-                />
-              </div>
-            </div>
-
-            <div v-if="draft.startup_mode === 'custom'" class="trust-dialog-field">
-              <span class="trust-dialog-label">
-                {{ i18n.t("trust_dialog.field_custom_command") }}
-              </span>
-              <cmz-input
-                :model-value="draft.custom_command ?? ''"
-                :invalid="isFlagged('custom_command')"
-                :disabled="submitting"
-                @update:model-value="(v: string) => draft && (draft.custom_command = v || null)"
-              />
-            </div>
+            </section>
           </div>
         </section>
 
@@ -934,11 +966,27 @@ function handleOpenChange(open: boolean) {
   gap: var(--sl-space-md);
 }
 
-.trust-dialog-section--config .trust-dialog-form::before {
-  content: "";
-  display: block;
-  height: 1px;
-  background: var(--sl-border-light);
+.trust-config-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sl-space-xs);
+}
+
+.trust-config-group h5 {
+  margin: 0;
+  color: var(--sl-text-secondary);
+  font-size: var(--sl-font-size-xs);
+  font-weight: 600;
+}
+
+.trust-config-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sl-space-sm);
+  padding: var(--sl-space-sm);
+  border: 1px solid var(--sl-border-light);
+  border-radius: var(--sl-radius-md);
+  background: color-mix(in srgb, var(--sl-bg-secondary) 44%, var(--sl-surface));
 }
 
 .trust-dialog-field {

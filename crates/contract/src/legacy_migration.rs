@@ -57,6 +57,12 @@ pub enum LegacyMigrationEntryState {
     Migratable,
     /// 目录内已存在 `sl.json`，视为已迁移过。
     AlreadyMigrated,
+    /// 文档存在但注册尚未完成，可重试补登记。
+    RegistrationIncomplete,
+    /// 实例 ID 已由其他目录使用。
+    IdConflict,
+    /// 目录被用户明确忽略，不应被迁移自动重新启用。
+    Ignored,
     /// 旧配置记录的目录已不存在（或不是目录）。
     MissingDirectory,
     /// 旧配置条目无法转换为有效的新实例文档。
@@ -112,6 +118,10 @@ pub struct SkippedLegacyInstance {
 pub enum LegacyMigrationSkipReason {
     /// 目录内已有 `sl.json`，无需重复迁移。
     AlreadyMigrated,
+    /// 目录已被用户明确忽略。
+    Ignored,
+    /// 文档 ID 与其他目录冲突。
+    IdConflict,
     /// 旧配置记录的目录已不存在。
     MissingDirectory,
     /// 条目内容无法转换为有效的实例文档。

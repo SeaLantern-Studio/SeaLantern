@@ -36,7 +36,7 @@ const counts = computed(() => countLegacyMigrationEntries(props.status.entries))
             i18n.t("legacy_migration.card_summary", {
               file: LEGACY_SERVERS_FILE_NAME,
               total: String(counts.total),
-              migratable: String(counts.migratable),
+              migratable: String(counts.migratable + counts.registration_incomplete),
             })
           }}
         </p>

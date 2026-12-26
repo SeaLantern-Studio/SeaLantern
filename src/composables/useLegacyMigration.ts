@@ -27,7 +27,9 @@ let refreshInFlight: Promise<boolean> | null = null;
 const available = computed(() => status.value?.available === true);
 const hasEntries = computed(() => (status.value?.entries.length ?? 0) > 0);
 const counts = computed(() => countLegacyMigrationEntries(status.value?.entries ?? []));
-const migratableCount = computed(() => counts.value.migratable);
+const migratableCount = computed(
+  () => counts.value.migratable + counts.value.registration_incomplete,
+);
 
 /** 读取迁移状态；并发调用共享同一次请求。返回是否成功。 */
 async function refreshStatus(): Promise<boolean> {
@@ -73,7 +75,8 @@ function closeDialog(): void {
 async function migrate(): Promise<boolean> {
   if (migrating.value || dismissing.value || !status.value) return false;
   const current = status.value;
-  if (countLegacyMigrationEntries(current.entries).migratable === 0) return false;
+  const entryCounts = countLegacyMigrationEntries(current.entries);
+  if (entryCounts.migratable + entryCounts.registration_incomplete === 0) return false;
   migrating.value = true;
   error.value = "";
   try {

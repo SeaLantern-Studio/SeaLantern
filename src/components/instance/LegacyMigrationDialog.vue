@@ -48,17 +48,25 @@ const busy = computed(() => Boolean(props.migrating || props.dismissing));
 const entries = computed(() => props.status?.entries ?? []);
 const counts = computed(() => countLegacyMigrationEntries(entries.value));
 const migratableCount = computed(() => counts.value.migratable);
-const hasMigratable = computed(() => migratableCount.value > 0);
+const actionableCount = computed(
+  () => migratableCount.value + counts.value.registration_incomplete,
+);
+const hasMigratable = computed(() => actionableCount.value > 0);
 
 const stateLabelKeys: Record<LegacyMigrationEntryState, string> = {
   migratable: "legacy_migration.state_migratable",
   already_migrated: "legacy_migration.state_already_migrated",
+  registration_incomplete: "legacy_migration.state_registration_incomplete",
+  id_conflict: "legacy_migration.state_id_conflict",
+  ignored: "legacy_migration.state_ignored",
   missing_directory: "legacy_migration.state_missing_directory",
   invalid: "legacy_migration.state_invalid",
 };
 
 const skipLabelKeys: Record<LegacyMigrationSkipReason, string> = {
   already_migrated: "legacy_migration.state_already_migrated",
+  ignored: "legacy_migration.state_ignored",
+  id_conflict: "legacy_migration.skip_id_conflict",
   missing_directory: "legacy_migration.state_missing_directory",
   invalid: "legacy_migration.state_invalid",
   create_failed: "legacy_migration.skip_create_failed",
@@ -221,7 +229,7 @@ function handleOpenChange(open: boolean): void {
           <span class="legacy-summary-chip legacy-summary-chip--migratable">
             {{
               i18n.t("legacy_migration.summary_migratable", {
-                count: String(counts.migratable),
+                count: String(actionableCount),
               })
             }}
           </span>
@@ -230,6 +238,24 @@ function handleOpenChange(open: boolean): void {
               i18n.t("legacy_migration.summary_already_migrated", {
                 count: String(counts.already_migrated),
               })
+            }}
+          </span>
+          <span
+            v-if="counts.registration_incomplete"
+            class="legacy-summary-chip legacy-summary-chip--migratable"
+          >
+            {{
+              i18n.t("legacy_migration.summary_registration_incomplete", {
+                count: String(counts.registration_incomplete),
+              })
+            }}
+          </span>
+          <span v-if="counts.ignored" class="legacy-summary-chip">
+            {{ i18n.t("legacy_migration.summary_ignored", { count: String(counts.ignored) }) }}
+          </span>
+          <span v-if="counts.id_conflict" class="legacy-summary-chip legacy-summary-chip--invalid">
+            {{
+              i18n.t("legacy_migration.summary_id_conflict", { count: String(counts.id_conflict) })
             }}
           </span>
           <span class="legacy-summary-chip legacy-summary-chip--missing_directory">
@@ -261,7 +287,11 @@ function handleOpenChange(open: boolean): void {
                 :class="`legacy-entry-icon--${entry.state}`"
                 aria-hidden="true"
               >
-                <CheckCircle2 v-if="entry.state === 'migratable'" :size="16" />
+                <CheckCircle2
+                  v-if="entry.state === 'migratable' || entry.state === 'registration_incomplete'"
+                  :size="16"
+                />
+                <MinusCircle v-else-if="entry.state === 'ignored'" :size="16" />
                 <MinusCircle v-else-if="entry.state === 'already_migrated'" :size="16" />
                 <AlertTriangle v-else-if="entry.state === 'missing_directory'" :size="16" />
                 <XCircle v-else :size="16" />
@@ -329,7 +359,7 @@ function handleOpenChange(open: boolean): void {
         >
           {{
             i18n.t("legacy_migration.action_migrate_count", {
-              count: String(migratableCount),
+              count: String(actionableCount),
             })
           }}
         </cmz-button>
