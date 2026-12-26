@@ -3,7 +3,7 @@
 use async_trait::async_trait;
 use sealantern_contract::SettingsServiceError;
 use sealantern_contract::settings::{
-    AppSettings, PartialAppSettings, SettingsOverview, UpdateResult,
+    AppPreferences, PartialAppPreferences, PreferencesUpdateResult, SettingsOverview,
 };
 
 /// 设置管理宿主能力端口。
@@ -15,17 +15,20 @@ pub trait SettingsService: Send + Sync {
     /// 获取设置概览（所有分组及其设置项列表）。
     async fn settings_overview(&self) -> Result<SettingsOverview, SettingsServiceError>;
 
-    /// 获取当前完整设置。
+    /// 获取基础偏好，不包含实例注册表。
     ///
     /// 默认返回 [`SettingsServiceError::Unsupported`]，允许宿主分阶段接入新契约。
-    async fn get(&self) -> Result<AppSettings, SettingsServiceError> {
+    async fn preferences(&self) -> Result<AppPreferences, SettingsServiceError> {
         Err(SettingsServiceError::Unsupported)
     }
 
-    /// 全量替换并持久化当前设置。
+    /// 替换基础偏好；不得修改注册表。
     ///
     /// 默认返回 [`SettingsServiceError::Unsupported`]，允许宿主分阶段接入新契约。
-    async fn update(&self, _settings: AppSettings) -> Result<UpdateResult, SettingsServiceError> {
+    async fn replace_preferences(
+        &self,
+        _preferences: AppPreferences,
+    ) -> Result<PreferencesUpdateResult, SettingsServiceError> {
         Err(SettingsServiceError::Unsupported)
     }
 
@@ -34,29 +37,32 @@ pub trait SettingsService: Send + Sync {
     /// 默认返回 [`SettingsServiceError::Unsupported`]，允许宿主分阶段接入新契约。
     async fn update_partial(
         &self,
-        _partial: PartialAppSettings,
-    ) -> Result<UpdateResult, SettingsServiceError> {
+        _partial: PartialAppPreferences,
+    ) -> Result<PreferencesUpdateResult, SettingsServiceError> {
         Err(SettingsServiceError::Unsupported)
     }
 
-    /// 将当前设置恢复为默认值。
+    /// 将基础偏好恢复为默认值，保留实例注册表。
     ///
     /// 默认返回 [`SettingsServiceError::Unsupported`]，允许宿主分阶段接入新契约。
-    async fn reset(&self) -> Result<AppSettings, SettingsServiceError> {
+    async fn reset_preferences(&self) -> Result<PreferencesUpdateResult, SettingsServiceError> {
         Err(SettingsServiceError::Unsupported)
     }
 
     /// 将当前设置导出为 JSON 字符串。
     ///
     /// 默认返回 [`SettingsServiceError::Unsupported`]，允许宿主分阶段接入新契约。
-    async fn export_json(&self) -> Result<String, SettingsServiceError> {
+    async fn export_preferences_json(&self) -> Result<String, SettingsServiceError> {
         Err(SettingsServiceError::Unsupported)
     }
 
     /// 从 JSON 字符串导入并持久化设置。
     ///
     /// 默认返回 [`SettingsServiceError::Unsupported`]，允许宿主分阶段接入新契约。
-    async fn import_json(&self, _json: &str) -> Result<UpdateResult, SettingsServiceError> {
+    async fn import_preferences_json(
+        &self,
+        _json: &str,
+    ) -> Result<PreferencesUpdateResult, SettingsServiceError> {
         Err(SettingsServiceError::Unsupported)
     }
 
@@ -89,19 +95,20 @@ mod tests {
     async fn unimplemented_settings_operations_are_explicitly_unsupported() {
         let service = OverviewOnlySettingsService;
 
-        assert!(matches!(service.get().await, Err(SettingsServiceError::Unsupported)));
+        assert!(matches!(service.preferences().await, Err(SettingsServiceError::Unsupported)));
         assert!(matches!(
-            service.update(AppSettings::default()).await,
+            service
+                .update_partial(PartialAppPreferences::default())
+                .await,
             Err(SettingsServiceError::Unsupported)
         ));
         assert!(matches!(
-            service.update_partial(PartialAppSettings::default()).await,
+            service.reset_preferences().await,
             Err(SettingsServiceError::Unsupported)
         ));
-        assert!(matches!(service.reset().await, Err(SettingsServiceError::Unsupported)));
-        assert_eq!(service.export_json().await, Err(SettingsServiceError::Unsupported));
+        assert_eq!(service.export_preferences_json().await, Err(SettingsServiceError::Unsupported));
         assert!(matches!(
-            service.import_json("{}").await,
+            service.import_preferences_json("{}").await,
             Err(SettingsServiceError::Unsupported)
         ));
         assert_eq!(service.system_fonts().await, Err(SettingsServiceError::Unsupported));

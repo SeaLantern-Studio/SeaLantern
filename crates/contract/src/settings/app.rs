@@ -158,6 +158,12 @@ pub struct AppSettings {
 
     /// 实例注册表：主资源目录、附加服务器目录与信任状态。
     pub registry: InstanceRegistrySection,
+
+    /// 用户已关闭旧版实例配置迁移提示（一次性弹窗的「不再提示」）。
+    ///
+    /// 属于机器级状态，**不进入 `AppPreferences`**：普通偏好保存、导入导出
+    /// 都不会触碰它。新增 `#[serde(default)]` 字段，不涉及 `config_version` 升级。
+    pub legacy_migration_dismissed: bool,
 }
 
 impl Default for AppSettings {
@@ -213,6 +219,7 @@ impl Default for AppSettings {
             plugin_allowed_commands: vec![],
             plugin_blocked_commands: vec![],
             registry: InstanceRegistrySection::default(),
+            legacy_migration_dismissed: false,
         }
     }
 }
@@ -257,8 +264,13 @@ pub fn number_limit(field: &str) -> Option<NumberLimit> {
 pub const AUTOMATION_SKIP_KEEP_MAX: u32 = 100_000;
 
 impl AppSettings {
-    /// 校验写入配置文件前必须满足的业务不变量。
-    pub fn validate(&self) -> Result<(), SettingsValidationError> {
+    /// 提取基础偏好，不包含文件版本和本机实例注册表。
+    pub fn preferences(&self) -> super::preferences::AppPreferences {
+        super::preferences::AppPreferences::from_settings(self)
+    }
+
+    /// 校验基础偏好字段及其跨字段约束。
+    pub fn validate_preferences(&self) -> Result<(), SettingsValidationError> {
         // 设置页直接输入数字的几项：范围和设置页提示用的是同一份（NUMBER_LIMITS）
         for (field, value) in [
             ("default_max_memory", u64::from(self.default_max_memory)),
@@ -330,6 +342,12 @@ impl AppSettings {
                 "must be greater than zero when set",
             ));
         }
+        Ok(())
+    }
+
+    /// 校验写入配置文件前必须满足的业务不变量。
+    pub fn validate(&self) -> Result<(), SettingsValidationError> {
+        self.validate_preferences()?;
         // 注册表分区自带校验（空路径/空信任 id/重复条目）；嵌套字段名保持
         // 原样上报，调用方按需再映射。
         self.registry.validate()?;

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // 设置中心:个性化(外观/控制台)与系统设置(通用/服务器/网络/开发者)合并为单页
 // 左侧竖向 tabbar 使用 cmzya 0.6.2 的 scrollSpy 联动:点击滚动到区块,滚动更新指示
-import { ref, computed, onMounted, onUnmounted, onActivated, onDeactivated } from "vue";
+import { ref, computed, onMounted, onUnmounted, onActivated, onDeactivated, toRaw } from "vue";
 import AppearanceCard from "@components/views/paint/AppearanceCard.vue";
 import AutomationSettingsCard from "@components/views/settings/AutomationSettingsCard.vue";
 import ConsoleSettingsCard from "@components/views/settings/ConsoleSettingsCard.vue";
@@ -10,14 +10,16 @@ import ServerDefaultsCard from "@components/views/settings/ServerDefaultsCard.vu
 import NetworkSettingsCard from "@components/views/settings/NetworkSettingsCard.vue";
 import DeveloperModeCard from "@components/views/settings/DeveloperModeCard.vue";
 import SettingsActions from "@components/views/settings/SettingsActions.vue";
+import LegacyMigrationCard from "@components/views/settings/LegacyMigrationCard.vue";
+import LegacyMigrationDialog from "@components/instance/LegacyMigrationDialog.vue";
 import ImportSettingsModal from "@components/views/settings/ImportSettingsModal.vue";
 import ResetConfirmModal from "@components/views/settings/ResetConfirmModal.vue";
 import {
   settingsApi,
   getSystemFonts,
-  type AppSettings,
+  type AppPreferences,
   type NumberLimit,
-  type SettingsGroup,
+  type PartialSettings,
 } from "@api/settings";
 import { systemApi } from "@api/system";
 import { i18n } from "@language";
@@ -31,6 +33,8 @@ import {
 import { usePluginStore } from "@stores/pluginStore";
 import { useToast } from "cmzya-modern-ui";
 import { useLoading } from "@composables/useAsync";
+import { useLegacyMigration } from "@composables/useLegacyMigration";
+import { useServerStore } from "@stores/serverStore";
 import {
   dispatchSettingsUpdate,
   SETTINGS_UPDATE_EVENT,
@@ -40,7 +44,10 @@ import {
 const toast = useToast();
 const { loading, start: startLoading, stop: stopLoading } = useLoading();
 
-const settings = ref<AppSettings | null>(null);
+const settings = ref<AppPreferences | null>(null);
+const basePreferences = ref<AppPreferences | null>(null);
+let savePromise: Promise<void> | null = null;
+let saveRequested = false;
 
 // 外观/控制台本地值(字符串输入框)
 const fontSize = ref("14");
@@ -59,6 +66,52 @@ const maxMem = ref("2048");
 const minMem = ref("512");
 const port = ref("25565");
 const defaultRunPath = ref("");
+
+type LocalSettingsInputs = {
+  fontSize: string;
+  consoleFontSize: string;
+  consoleFontFamily: string;
+  consoleLetterSpacing: string;
+  maxLogLines: string;
+  skipKeep: string;
+  bgOpacity: string;
+  bgBlur: string;
+  bgBrightness: string;
+  maxMem: string;
+  minMem: string;
+  port: string;
+  defaultRunPath: string;
+};
+
+function clonePreferences(value: AppPreferences): AppPreferences {
+  const unwrap = (item: unknown): unknown => {
+    const raw = toRaw(item);
+    if (Array.isArray(raw)) return raw.map(unwrap);
+    if (raw && typeof raw === "object") {
+      return Object.fromEntries(Object.entries(raw).map(([key, nested]) => [key, unwrap(nested)]));
+    }
+    return raw;
+  };
+  return structuredClone(unwrap(value) as AppPreferences);
+}
+
+function snapshotLocalSettingsInputs(): LocalSettingsInputs {
+  return {
+    fontSize: fontSize.value,
+    consoleFontSize: consoleFontSize.value,
+    consoleFontFamily: consoleFontFamily.value,
+    consoleLetterSpacing: consoleLetterSpacing.value,
+    maxLogLines: maxLogLines.value,
+    skipKeep: skipKeep.value,
+    bgOpacity: bgOpacity.value,
+    bgBlur: bgBlur.value,
+    bgBrightness: bgBrightness.value,
+    maxMem: maxMem.value,
+    minMem: minMem.value,
+    port: port.value,
+    defaultRunPath: defaultRunPath.value,
+  };
+}
 
 // 直接输入数字的几项：范围由后端给（保存时后端按同一份检查），这里输入时就提示
 const numberLimits = ref<Record<string, NumberLimit>>({});
@@ -89,7 +142,31 @@ const fontsLoading = ref(false);
 const showImportModal = ref(false);
 const showResetConfirm = ref(false);
 
+// ── 旧版服务器配置迁移 ────────────────────────────────────────────────────────
+const {
+  status: legacyMigrationStatus,
+  error: legacyMigrationError,
+  dialogVisible: legacyMigrationDialogVisible,
+  report: legacyMigrationReport,
+  migrating: legacyMigrationMigrating,
+  dismissing: legacyMigrationDismissing,
+  hasEntries: legacyMigrationHasEntries,
+  openDialog: openLegacyMigrationDialog,
+  closeDialog: closeLegacyMigrationDialog,
+  refreshStatus: refreshLegacyMigrationStatus,
+  migrate: migrateLegacyConfig,
+  dismiss: dismissLegacyMigration,
+} = useLegacyMigration();
+
 const pluginStore = usePluginStore();
+const serverStore = useServerStore();
+
+async function handleLegacyMigration() {
+  const succeeded = await migrateLegacyConfig();
+  if (succeeded) {
+    await serverStore.refreshList();
+  }
+}
 
 // 主题被 theme-provider 插件接管时,颜色/主题选择项需要降级提示
 const themeProxyPlugin = computed(() => {
@@ -122,7 +199,15 @@ const sectionTabs = computed(() => [
   { key: "actions", label: i18n.t("settings.actions") },
 ]);
 
+async function loadLegacyMigrationStatus() {
+  const succeeded = await refreshLegacyMigrationStatus();
+  if (!succeeded && legacyMigrationError.value) {
+    toast.error(legacyMigrationError.value);
+  }
+}
+
 onMounted(async () => {
+  void loadLegacyMigrationStatus();
   void settingsApi.numberLimits().then((limits) => (numberLimits.value = limits));
   await loadSettings();
   await loadSystemFonts();
@@ -150,15 +235,22 @@ function handleSettingsUpdateEvent(e: CustomEvent<SettingsUpdateEvent>) {
   // 有提示的数字项没有保存：同步时保留输入框里的内容，提示不消失
   const errors = numberErrors.value;
   const typed = [maxMem.value, minMem.value, port.value, skipKeep.value];
-  settings.value = e.detail.settings;
-  syncLocalValues(e.detail.settings);
+  const next = e.detail.settings;
+  const unsaved =
+    settings.value && basePreferences.value
+      ? buildPreferencePatch(settings.value, basePreferences.value)
+      : {};
+  basePreferences.value = clonePreferences(next);
+  const merged = { ...clonePreferences(next), ...unsaved };
+  settings.value = merged;
+  syncLocalValues(merged);
   if (errors.maxMemory) maxMem.value = typed[0];
   if (errors.minMemory) minMem.value = typed[1];
   if (errors.port) port.value = typed[2];
   if (errors.skipKeep) skipKeep.value = typed[3];
 }
 
-function syncLocalValues(s: AppSettings) {
+function syncLocalValues(s: AppPreferences) {
   fontSize.value = String(s.font_size);
   consoleFontSize.value = String(s.console_font_size);
   consoleFontFamily.value = s.console_font_family || "";
@@ -193,7 +285,8 @@ async function loadSettings() {
   startLoading();
   try {
     const s = await settingsApi.get();
-    settings.value = s;
+    settings.value = clonePreferences(s);
+    basePreferences.value = clonePreferences(s);
     syncLocalValues(s);
     settings.value.color = s.color || "default";
     applyTheme(s.theme);
@@ -343,10 +436,62 @@ function clearBackgroundImage() {
   }
 }
 
-async function saveSettings() {
-  if (!settings.value) return;
+const preferencePatchKeys: (keyof AppPreferences)[] = [
+  "close_servers_on_exit",
+  "close_servers_on_update",
+  "auto_accept_eula",
+  "auto_lightweight_minutes",
+  "default_max_memory",
+  "default_min_memory",
+  "default_port",
+  "default_java_path",
+  "default_jvm_args",
+  "console_font_size",
+  "console_font_family",
+  "console_letter_spacing",
+  "max_log_lines",
+  "console_drop_empty_line",
+  "automation_skip_keep",
+  "background_image",
+  "background_opacity",
+  "background_blur",
+  "background_brightness",
+  "background_size",
+  "acrylic_enabled",
+  "acrylic_blur_level",
+  "theme",
+  "font_size",
+  "font_family",
+  "color",
+  "language",
+  "locales_base_url",
+  "developer_mode",
+  "close_action",
+  "proxy",
+  "last_run_path",
+  "minimal_mode",
+  "agreed_to_terms",
+  "tunnel_relay_url",
+  "tunnel_join_port",
+  "tunnel_join_uri",
+  "tunnel_host_link_lifetime",
+  "tunnel_host_max_players",
+];
 
-  // 字符串输入框回写数字字段
+function buildPreferencePatch(current: AppPreferences, base: AppPreferences): PartialSettings {
+  const patch: PartialSettings = {};
+  const target = patch as Record<string, unknown>;
+  for (const key of preferencePatchKeys) {
+    if (JSON.stringify(current[key]) !== JSON.stringify(base[key])) {
+      target[key] = current[key];
+    }
+  }
+  return patch;
+}
+
+function normalizeLocalValues() {
+  if (!settings.value) return;
+  // 字符串输入框回写数字字段。
   settings.value.console_font_size = parseInt(consoleFontSize.value) || 13;
   settings.value.console_font_family = consoleFontFamily.value;
   settings.value.console_letter_spacing = parseInt(consoleLetterSpacing.value) || 0;
@@ -364,37 +509,147 @@ async function saveSettings() {
   settings.value.last_run_path = defaultRunPath.value;
   settings.value.color = settings.value.color || "default";
   settings.value.developer_mode = settings.value.developer_mode || false;
+}
+
+/** 单轮保存：提交一次补丁并把请求期间的新编辑合并回草稿。 */
+async function flushPreferenceRound(): Promise<void> {
+  if (!settings.value || !basePreferences.value) return;
+
+  normalizeLocalValues();
+  const sent = clonePreferences(settings.value);
+  const base = clonePreferences(basePreferences.value);
+  const localInputsAtSend = snapshotLocalSettingsInputs();
+  const numberErrorsAtSend = numberErrors.value;
+  const patch = buildPreferencePatch(sent, base);
+  if (Object.keys(patch).length === 0) return;
+
+  const result = await settingsApi.updatePartial(patch);
+  const editsMadeWhileSaving = settings.value ? buildPreferencePatch(settings.value, sent) : {};
+
+  // 以服务端提交结果作为新基线，只把请求发出后的本地编辑合并回草稿。
+  basePreferences.value = clonePreferences(result.settings);
+  const merged = { ...clonePreferences(result.settings), ...editsMadeWhileSaving };
+  const currentLocalInputs = snapshotLocalSettingsInputs();
+  settings.value = merged;
+  syncLocalValues(merged);
+  for (const key of Object.keys(localInputsAtSend) as Array<keyof LocalSettingsInputs>) {
+    const hadRangeError =
+      (key === "maxMem" && Boolean(numberErrorsAtSend.maxMemory)) ||
+      (key === "minMem" && Boolean(numberErrorsAtSend.minMemory)) ||
+      (key === "port" && Boolean(numberErrorsAtSend.port)) ||
+      (key === "skipKeep" && Boolean(numberErrorsAtSend.skipKeep));
+    if (hadRangeError || currentLocalInputs[key] !== localInputsAtSend[key]) {
+      switch (key) {
+        case "fontSize":
+          fontSize.value = currentLocalInputs[key];
+          break;
+        case "consoleFontSize":
+          consoleFontSize.value = currentLocalInputs[key];
+          break;
+        case "consoleFontFamily":
+          consoleFontFamily.value = currentLocalInputs[key];
+          break;
+        case "consoleLetterSpacing":
+          consoleLetterSpacing.value = currentLocalInputs[key];
+          break;
+        case "maxLogLines":
+          maxLogLines.value = currentLocalInputs[key];
+          break;
+        case "skipKeep":
+          skipKeep.value = currentLocalInputs[key];
+          break;
+        case "bgOpacity":
+          bgOpacity.value = currentLocalInputs[key];
+          break;
+        case "bgBlur":
+          bgBlur.value = currentLocalInputs[key];
+          break;
+        case "bgBrightness":
+          bgBrightness.value = currentLocalInputs[key];
+          break;
+        case "maxMem":
+          maxMem.value = currentLocalInputs[key];
+          break;
+        case "minMem":
+          minMem.value = currentLocalInputs[key];
+          break;
+        case "port":
+          port.value = currentLocalInputs[key];
+          break;
+        case "defaultRunPath":
+          defaultRunPath.value = currentLocalInputs[key];
+          break;
+      }
+    }
+  }
+  normalizeLocalValues();
+  if (hasUnsavedPreferences()) saveRequested = true;
+
+  localStorage.setItem(
+    "sl_theme_cache",
+    JSON.stringify({
+      theme: result.settings.theme || "auto",
+      fontSize: result.settings.font_size || 14,
+    }),
+  );
+  if (result.changed_groups.includes("Appearance")) {
+    applyTheme(result.settings.theme);
+    applyFontSize(result.settings.font_size);
+    applyFontFamily(result.settings.font_family);
+  }
+  dispatchSettingsUpdate(result.changed_groups, result.settings);
+}
+
+function hasUnsavedPreferences(): boolean {
+  if (!settings.value || !basePreferences.value) return false;
+  return Object.keys(buildPreferencePatch(settings.value, basePreferences.value)).length > 0;
+}
+
+/**
+ * 保存队列：同一时刻只允许一个请求在飞行中，避免两个补丁基于同一基线互相覆盖。
+ *
+ * 保存期间到达的新编辑会在本轮结束后继续下一轮，因此用递归而不是循环——
+ * 每一轮都依赖上一轮返回的服务端状态，必须严格串行。
+ */
+async function saveSettings(): Promise<void> {
+  if (savePromise) {
+    saveRequested = true;
+    return savePromise;
+  }
+
+  savePromise = (async () => {
+    saveRequested = false;
+    await flushPreferenceRound();
+    if (!saveRequested && !hasUnsavedPreferences()) return;
+    saveRequested = false;
+    await saveSettingsNextRound();
+  })();
 
   try {
-    const result = await settingsApi.saveWithDiff(settings.value);
-
-    localStorage.setItem(
-      "sl_theme_cache",
-      JSON.stringify({
-        theme: settings.value.theme || "auto",
-        fontSize: settings.value.font_size || 14,
-      }),
-    );
-
-    if (result.changed_groups.includes("Appearance")) {
-      applyTheme(settings.value.theme);
-      applyFontSize(settings.value.font_size);
-      applyFontFamily(settings.value.font_family);
-    }
-
-    dispatchSettingsUpdate(result.changed_groups, result.settings);
-  } catch (e) {
-    toast.error(handleError(e));
+    await savePromise;
+  } catch (error) {
+    toast.error(handleError(error));
+  } finally {
+    savePromise = null;
   }
 }
 
-function applyAllAppearance(s: AppSettings) {
+/** 队列内部的后续轮次：沿用已存在的 savePromise，不再创建新的队列。 */
+async function saveSettingsNextRound(): Promise<void> {
+  saveRequested = false;
+  await flushPreferenceRound();
+  if (!saveRequested && !hasUnsavedPreferences()) return;
+  saveRequested = false;
+  await saveSettingsNextRound();
+}
+
+function applyAllAppearance(s: AppPreferences) {
   applyTheme(s.theme);
   applyFontSize(s.font_size);
   applyFontFamily(s.font_family);
 }
 
-function cacheTheme(s: AppSettings) {
+function cacheTheme(s: AppPreferences) {
   localStorage.setItem(
     "sl_theme_cache",
     JSON.stringify({
@@ -404,17 +659,25 @@ function cacheTheme(s: AppSettings) {
   );
 }
 
+async function flushPendingSettingsSave() {
+  if (saveTimeout) {
+    clearTimeout(saveTimeout);
+    saveTimeout = null;
+  }
+  await saveSettings();
+}
+
 async function resetSettings() {
   try {
-    const s = await settingsApi.reset();
-    settings.value = s;
-    syncLocalValues(s);
+    await flushPendingSettingsSave();
+    const result = await settingsApi.resetPreferences();
+    settings.value = clonePreferences(result.settings);
+    basePreferences.value = clonePreferences(result.settings);
+    syncLocalValues(result.settings);
     showResetConfirm.value = false;
-    settings.value.color = "default";
-
-    cacheTheme(s);
-    applyAllAppearance(s);
-    dispatchSettingsUpdate(["Appearance"] as SettingsGroup[], s);
+    cacheTheme(result.settings);
+    applyAllAppearance(result.settings);
+    dispatchSettingsUpdate(result.changed_groups, result.settings);
   } catch (e) {
     toast.error(handleError(e));
   }
@@ -422,7 +685,7 @@ async function resetSettings() {
 
 async function exportSettings() {
   try {
-    const json = await settingsApi.exportJson();
+    const json = await settingsApi.exportPreferences();
     await navigator.clipboard.writeText(json);
     toast.success(i18n.t("settings.export_success"));
   } catch (e) {
@@ -436,12 +699,14 @@ async function handleImport(json: string) {
     return;
   }
   try {
-    const s = await settingsApi.importJson(json);
-    settings.value = s;
-    syncLocalValues(s);
+    await flushPendingSettingsSave();
+    const result = await settingsApi.importPreferences(json);
+    settings.value = clonePreferences(result.settings);
+    basePreferences.value = clonePreferences(result.settings);
+    syncLocalValues(result.settings);
     showImportModal.value = false;
-    applyAllAppearance(s);
-    dispatchSettingsUpdate(["Appearance"] as SettingsGroup[], s);
+    applyAllAppearance(result.settings);
+    dispatchSettingsUpdate(result.changed_groups, result.settings);
   } catch (e) {
     toast.error(handleError(e));
   }
@@ -574,6 +839,11 @@ async function handleImport(json: string) {
         </section>
 
         <section data-settings-section="actions" class="settings-section">
+          <LegacyMigrationCard
+            v-if="legacyMigrationHasEntries && legacyMigrationStatus"
+            :status="legacyMigrationStatus"
+            @review="openLegacyMigrationDialog"
+          />
           <SettingsActions
             @export="exportSettings"
             @import="showImportModal = true"
@@ -586,6 +856,20 @@ async function handleImport(json: string) {
     <ImportSettingsModal v-model:visible="showImportModal" @import="handleImport" />
 
     <ResetConfirmModal v-model:visible="showResetConfirm" @confirm="resetSettings" />
+
+    <!-- 旧版服务器配置迁移对话框 -->
+    <LegacyMigrationDialog
+      :visible="legacyMigrationDialogVisible"
+      :status="legacyMigrationStatus"
+      :report="legacyMigrationReport"
+      :migrating="legacyMigrationMigrating"
+      :dismissing="legacyMigrationDismissing"
+      :error="legacyMigrationError"
+      @close="closeLegacyMigrationDialog"
+      @retry="refreshLegacyMigrationStatus"
+      @migrate="handleLegacyMigration"
+      @dismiss="dismissLegacyMigration"
+    />
   </div>
 </template>
 

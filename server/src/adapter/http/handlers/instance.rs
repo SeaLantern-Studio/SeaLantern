@@ -9,11 +9,22 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 
 use sealantern_application::port::{InstanceDiscoveryView, InstanceService};
+use sealantern_contract::instance::{TrustDraft, TrustInspection, TrustRequest};
 use sealantern_core::instance::{Instance, InstanceId, InstanceSpec};
 use sealantern_core::provisioning::ImportExistingServerRequest;
 
 use super::super::error::HttpError;
 use super::super::state::AppState;
+
+/// 信任请求体。
+///
+/// `apply` 缺省表示保留原配置、只登记信任。实例 id 由路径给出，请求体不再重复。
+#[derive(Debug, serde::Deserialize)]
+pub struct TrustRequestBody {
+    /// 用户确认后要写入的配置。
+    #[serde(default)]
+    pub apply: Option<TrustDraft>,
+}
 
 /// PATCH 重命名请求体。
 #[derive(Debug, serde::Deserialize)]
@@ -33,6 +44,13 @@ pub struct UpdatePathRequest {
 #[derive(Debug, serde::Deserialize)]
 pub struct IgnoreDirRequest {
     /// 要忽略 / 恢复提示的目录路径。
+    pub path: String,
+}
+
+/// 附加扫描目录请求体。
+#[derive(Debug, serde::Deserialize)]
+pub struct ExtraDirRequest {
+    /// 要登记或移除的目录路径。
     pub path: String,
 }
 
@@ -134,13 +152,36 @@ fn parse_id(raw: &str) -> Result<InstanceId, HttpError> {
         .map_err(|_| HttpError::bad_request("invalid_instance_id", "invalid instance id"))
 }
 
+/// `GET /api/instances/{id}/trust` — 信任前的只读预检。
+///
+/// 返回配置草案、目录实际内容与逐项检查结果；不写 `sl.json`，不改名单。
+pub async fn inspect_trust(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<TrustInspection>, HttpError> {
+    let id = parse_id(&id)?;
+    state
+        .instance()
+        .inspect_trust(&id)
+        .await
+        .map(Json)
+        .map_err(HttpError::from)
+}
+
 /// `POST /api/instances/{id}/trust` — 把实例登记为受信任。幂等。
+///
+/// 请求体可省略：缺省表示保留原配置，只登记信任（与引入预检前的行为一致）。
 pub async fn trust_instance(
     State(state): State<AppState>,
     Path(id): Path<String>,
+    body: Option<Json<TrustRequestBody>>,
 ) -> Result<StatusCode, HttpError> {
     let id = parse_id(&id)?;
-    state.instance().trust(&id).await?;
+    let request = TrustRequest {
+        id: id.as_str().to_string(),
+        apply: body.and_then(|Json(body)| body.apply),
+    };
+    state.instance().trust(request).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -171,6 +212,24 @@ pub async fn unignore_instance_dir(
     Json(request): Json<IgnoreDirRequest>,
 ) -> Result<StatusCode, HttpError> {
     state.instance().unignore_dir(&request.path).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `POST /api/instance-registry/extra-dirs` — 添加附加扫描目录。
+pub async fn add_extra_instance_dir(
+    State(state): State<AppState>,
+    Json(request): Json<ExtraDirRequest>,
+) -> Result<StatusCode, HttpError> {
+    state.instance().add_extra_dir(&request.path).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `DELETE /api/instance-registry/extra-dirs` — 移除附加扫描目录登记。
+pub async fn remove_extra_instance_dir(
+    State(state): State<AppState>,
+    Json(request): Json<ExtraDirRequest>,
+) -> Result<StatusCode, HttpError> {
+    state.instance().remove_extra_dir(&request.path).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

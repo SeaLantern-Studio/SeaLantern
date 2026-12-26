@@ -1,7 +1,7 @@
 {
   "languageName": "Русский",
   "header": {
-    "chinese": "簡體中文",
+    "chinese": "简体中文",
     "english": "English",
     "chinese_tw": "繁體中文",
     "deutsch": "Deutsch",
@@ -11,6 +11,95 @@
     "vietnamese": "Tiếng Việt",
     "korean": "한국어",
     "french": "Français"
+  },
+  "instance_management_page": {
+    "action": {
+      "add": "Добавить",
+      "add_extra_dir": "Добавить дополнительный путь",
+      "cancel": "Отмена",
+      "choose_directory": "Выбрать папку",
+      "clear_record": "Удалить запись",
+      "ignore_directory": "Игнорировать папку",
+      "import_server": "Импортировать сервер",
+      "reassign_id": "Переназначить ID",
+      "remove_path": "Удалить путь",
+      "rescan": "Сканировать повторно",
+      "retry_load": "Повторить загрузку",
+      "trust": "Доверять",
+      "unignore": "Перестать игнорировать",
+      "untrust": "Отозвать доверие",
+      "reinspect": "Проверить конфигурацию"
+    },
+    "add_extra_dir_title": "Добавить дополнительный путь",
+    "empty": {
+      "extra_dirs": "Дополнительные пути не добавлены.",
+      "extra_dirs_search": "Совпадений среди дополнительных путей нет.",
+      "ignored": "Игнорируемых папок нет.",
+      "ignored_search": "Совпадений среди игнорируемых папок нет.",
+      "issues": "Нет проблем, требующих решения.",
+      "issues_search": "Совпадающих проблем нет.",
+      "pending": "Нет серверов, ожидающих подтверждения.",
+      "pending_search": "Совпадающих серверов, ожидающих подтверждения, нет.",
+      "trusted": "Доверенных серверов нет.",
+      "trusted_search": "Совпадающих доверенных серверов нет.",
+      "unrecognized": "Неизвестных папок нет.",
+      "unrecognized_search": "Совпадающих неизвестных папок нет."
+    },
+    "error": {
+      "absolute_path_required": "Введите абсолютный путь.",
+      "add_extra_dir": "Не удалось добавить путь: {reason}",
+      "discovery_incompatible": "Интерфейс управления экземплярами несовместим. Обновите приложение.",
+      "load_discovery": "Не удалось загрузить данные об обнаружении экземпляров: {reason}",
+      "load_extra_dirs": "Не удалось загрузить дополнительные пути: {reason}",
+      "operation_failed": "Не удалось выполнить действие: {reason}",
+      "pick_directory": "Не удалось выбрать папку: {reason}",
+      "refresh_list": "Изменения сохранены, но список серверов обновить не удалось: {reason}",
+      "refresh_servers": "Путь обновлён, но список серверов обновить не удалось: {reason}",
+      "remove_extra_dir": "Не удалось удалить путь: {reason}"
+    },
+    "error_context": {
+      "add_extra_dir": "Добавление дополнительного пути",
+      "load_discovery": "Загрузка данных об обнаружении экземпляров",
+      "load_extra_dirs": "Загрузка дополнительных путей",
+      "operation": "Управление экземплярами",
+      "pick_directory": "Выбор дополнительного пути",
+      "refresh_servers": "Обновление списка серверов",
+      "remove_extra_dir": "Удаление дополнительного пути"
+    },
+    "ignored_description": "Эта папка игнорируется; её настройки и файлы сервера сохранены.",
+    "instance_core_id": "{core} · ID {id}",
+    "loading_discovery": "Сканирование папок экземпляров…",
+    "loading_extra_dirs": "Загрузка дополнительных путей…",
+    "path_placeholder": "Введите путь",
+    "pending_description": "Найдена конфигурация экземпляра. Подтвердите добавление в список серверов.",
+    "problem": {
+      "duplicate_dir_alias_message": "Этот путь — псевдоним, который указывает на ту же физическую папку, что и другой путь.",
+      "duplicate_dir_alias_title": "Дублирующий путь к папке",
+      "duplicate_id_message": "В файлах sl.json в нескольких папках указан один и тот же ID экземпляра.",
+      "duplicate_id_title": "Конфликт ID экземпляра: {id}",
+      "invalid_document_message": "Формат sl.json неверен или не прошёл структурную проверку.",
+      "invalid_document_title": "Не удалось прочитать конфигурацию экземпляра",
+      "orphan_message": "Папка экземпляра с этим ID не найдена.",
+      "orphan_title": "Осиротевшая запись доверия",
+      "unreadable_message": "Проверьте, существует ли папка и есть ли у текущего пользователя доступ.",
+      "unreadable_title": "Не удалось прочитать папку",
+      "unsupported_schema_message": "В sl.json этой папки используется формат, который текущая версия не поддерживает.",
+      "unsupported_schema_title": "Конфигурация экземпляра создана более новой версией"
+    },
+    "search_aria": "Поиск и управление экземплярами серверов",
+    "search_label": "Поиск экземпляров серверов",
+    "search_placeholder": "Поиск по имени, папке или ID экземпляра",
+    "section": {
+      "extra_dirs": "Добавленные дополнительные пути",
+      "ignored": "Игнорируемые папки",
+      "issues": "Проблемы, требующие решения",
+      "pending": "Серверы, ожидающие подтверждения",
+      "trusted": "Доверенные серверы",
+      "unrecognized": "Неизвестные папки"
+    },
+    "server_directory": "Папка сервера",
+    "unrecognized_missing_document": "В этой папке нет sl.json, поэтому она не распознана как управляемый экземпляр.",
+    "unverified_trust": "Доверие с предупреждениями: {issues}"
   },
   "common": {
     "app_name": "Sea Lantern",
@@ -26,6 +115,7 @@
     "personalize": "Персонализация",
     "about": "О программе",
     "download": "Скачать",
+    "instance_management": "Управление экземплярами серверов",
     "download-file": "Скачать файл",
     "download-server": "Скачать сервер",
     "loading": "Загрузка...",
@@ -1209,7 +1299,6 @@
     "mode_join": "Присоединиться",
     "share_link": "Ссылка для приглашения",
     "copy_link": "Копировать ссылку",
-
     "copied": "Скопировано",
     "stop": "Остановить туннель",
     "host_title": "Хост",
@@ -2136,6 +2225,152 @@
       "features": "Features",
       "faq": "FAQ",
       "contributor": "Contributors"
+    }
+  },
+  "trust_dialog": {
+    "summary_label": "Сервер ожидает подтверждения",
+    "summary_status_ready": "Проверка пройдена",
+    "summary_status_warning": "Есть предупреждения",
+    "summary_status_blocking": "Обнаружены блокирующие проблемы",
+    "step_inspection": "Проверка конфигурации",
+    "step_config": "Подтверждение конфигурации",
+    "step_trust": "Подтверждение доверия",
+    "section_basic": "Основная информация",
+    "section_runtime": "Среда выполнения",
+    "section_startup": "Настройки запуска",
+    "title": "Доверять серверу",
+    "loading": "Проверка каталога сервера…",
+    "loading_hint": "Чтение конфигурации, сканирование каталога, проверка артефактов",
+    "section_directory": "Каталог",
+    "section_blocking": "Блокирующих проблем: {count}",
+    "section_issues": "Предупреждений: {count}",
+    "section_ok": "Проверка пройдена",
+    "ok_hint": "Конфигурация соответствует содержимому каталога, можно доверять.",
+    "section_config": "Конфигурация",
+    "section_candidates": "Обнаруженные варианты запуска",
+    "field_name": "Имя",
+    "field_core_type": "Тип ядра",
+    "field_game_version": "Версия игры",
+    "field_port": "Порт",
+    "field_max_memory": "Макс. память (MiB)",
+    "field_min_memory": "Мин. память (MiB)",
+    "field_java": "Путь к Java",
+    "field_jvm_args": "Аргументы JVM",
+    "field_jvm_args_hint": "по одному на строку",
+    "field_startup_mode": "Режим запуска",
+    "field_startup_target": "Цель запуска",
+    "field_custom_command": "Пользовательская команда",
+    "detected_value": "Обнаружено: {value}",
+    "apply_candidate": "Применить",
+    "severity_warning": "Предупреждение",
+    "severity_blocking": "Блокирующее",
+    "action_cancel": "Отмена",
+    "action_trust": "Доверять",
+    "action_trust_anyway": "Всё равно доверять",
+    "mode_custom": "Пользовательский",
+    "action_retry": "Повторить",
+    "success": "Серверу доверено",
+    "list_separator": ", ",
+    "error_load": "Не удалось загрузить проверку: {reason}",
+    "error_trust": "Не удалось подтвердить доверие: {reason}",
+    "error_context": {
+      "load": "Загрузка проверки",
+      "trust": "Доверие серверу"
+    }
+  },
+  "legacy_migration": {
+    "banner_title": "Обнаружена конфигурация серверов из старой версии",
+    "banner_summary": "Экземпляров для переноса или восстановления регистрации: {count} · старый список sea_lantern_servers.json",
+    "card_title": "Перенос конфигурации серверов из старой версии",
+    "card_subtitle": "Перенесите серверы из старой конфигурации в управление экземплярами",
+    "card_summary": "В старом списке {file} {total} записей, {migratable} можно перенести или восстановить.",
+    "card_dismissed_hint": "Баннер на странице управления экземплярами закрыт, но здесь вы по-прежнему можете просмотреть или выполнить перенос.",
+    "dialog_title": "Перенос конфигурации серверов из старой версии",
+    "loading": "Чтение конфигурации серверов из старой версии…",
+    "intro": "Обнаружен старый список {file}. Указанные ниже серверы можно перенести в управление экземплярами; непереносимые записи будут пропущены с указанием причины.",
+    "summary_migratable": "{count} можно перенести",
+    "summary_already_migrated": "{count} уже перенесено",
+    "summary_missing_directory": "{count} без каталога",
+    "summary_invalid": "{count} недействительных",
+    "summary_registration_incomplete": "Требуется восстановить регистрацию: {count}",
+    "summary_id_conflict": "Конфликтов ID: {count}",
+    "summary_ignored": "Игнорируется: {count}",
+    "unknown_directory": "Неизвестный каталог",
+    "state_migratable": "Можно перенести",
+    "state_already_migrated": "Перенесено",
+    "state_registration_incomplete": "Регистрация не завершена",
+    "state_id_conflict": "Конфликт ID экземпляра",
+    "state_ignored": "Игнорируется",
+    "state_missing_directory": "Каталог отсутствует",
+    "state_invalid": "Недействительная запись",
+    "skip_create_failed": "Не удалось создать экземпляр",
+    "skip_id_conflict": "ID экземпляра конфликтует с другим каталогом",
+    "empty": "Нет записей старых серверов для переноса.",
+    "no_migratable": "Сейчас нет записей, которые можно перенести. Можно закрыть это окно.",
+    "hint": "Перенос не удаляет старые каталоги. Уже перенесённые или требующие ручного внимания записи пропускаются; если такие записи остались, старый список сохраняется для дальнейшей обработки.",
+    "migrating": "Выполняется перенос, подождите…",
+    "action_retry": "Повторить",
+    "action_cancel": "Отмена",
+    "action_close": "Закрыть",
+    "action_dismiss": "Больше не показывать",
+    "action_review": "Просмотреть и перенести",
+    "action_migrate_count": "Перенести {count} экземпляр(ов)",
+    "action_done": "Готово",
+    "result_title": "Перенесено экземпляров: {count}",
+    "result_skipped": "Пропущено записей: {count}",
+    "result_migrated_section": "Перенесено ({count})",
+    "result_skipped_section": "Пропущено ({count})",
+    "result_id": "ID экземпляра: {id}",
+    "result_archived": "Старый список архивирован как sea_lantern_servers.json.migrated и больше не будет напоминать.",
+    "result_kept": "Старый список сохранён; повторите перенос после устранения пропущенных записей.",
+    "error_load": "Не удалось загрузить состояние переноса: {reason}",
+    "error_operation": "Ошибка операции: {reason}",
+    "error_context": {
+      "load": "Загрузка состояния переноса",
+      "migrate": "Перенос конфигурации серверов из старой версии",
+      "dismiss": "Скрыть напоминание о переносе"
+    }
+  },
+  "trust_issue": {
+    "startup_target_missing": {
+      "title": "Цель запуска не найдена",
+      "message": "{path} не найден в каталоге; запуск завершится ошибкой."
+    },
+    "startup_target_outside_directory": {
+      "title": "Цель запуска вне каталога экземпляра",
+      "message": "{path} указывает за пределы каталога экземпляра и будет отклонён."
+    },
+    "java_executable_missing": {
+      "title": "Путь к Java не найден",
+      "message": "{path} не существует; запуск завершится ошибкой."
+    },
+    "java_version_too_low": {
+      "title": "Слишком старая версия Java",
+      "message": "Требуется Java {required} или новее, найдено {actual}."
+    },
+    "artifact_unrecognized": {
+      "title": "Артефакт сервера не распознан",
+      "message": "Распознаваемые файлы сервера не найдены; проверьте правильность каталога."
+    },
+    "core_type_mismatch": {
+      "title": "Тип ядра не совпадает с содержимым каталога",
+      "message": "Настроено {configured}, но обнаружено {detected}."
+    },
+    "invalid_memory_range": {
+      "title": "Недопустимый диапазон памяти",
+      "message": "Минимальная память {min} MiB больше максимальной {max} MiB."
+    },
+    "invalid_port": {
+      "title": "Недопустимый порт",
+      "message": "Порт должен быть больше 0."
+    },
+    "custom_command_missing": {
+      "title": "Отсутствует пользовательская команда",
+      "message": "Пользовательский режим запуска требует команды или исполняемого файла."
+    },
+    "invalid_configuration": {
+      "title": "Конфигурация непригодна",
+      "message": "{message}"
     }
   }
 }

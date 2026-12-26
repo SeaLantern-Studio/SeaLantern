@@ -91,6 +91,12 @@ const routes = [
     meta: { titleKey: "common.download", icon: "download" },
   },
   {
+    path: "/instances",
+    name: "instance-management",
+    component: () => import("@views/InstanceManagementView.vue"),
+    meta: { titleKey: "common.instance_management", icon: "server" },
+  },
+  {
     path: "/backup/:id?",
     name: "backup",
     component: () => import("@views/BackupView.vue"),

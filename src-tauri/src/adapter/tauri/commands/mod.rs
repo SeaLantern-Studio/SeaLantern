@@ -10,6 +10,7 @@ pub mod console;
 pub mod download;
 pub mod instance;
 pub mod java;
+pub mod legacy_migration;
 pub mod logging;
 pub mod map;
 pub mod online_tunnel;

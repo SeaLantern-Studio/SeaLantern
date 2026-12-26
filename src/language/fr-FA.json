@@ -1,7 +1,7 @@
 {
   "languageName": "Français",
   "header": {
-    "chinese": "簡體中文",
+    "chinese": "简体中文",
     "english": "English",
     "chinese_tw": "繁體中文",
     "deutsch": "Deutsch",
@@ -11,6 +11,95 @@
     "vietnamese": "Tiếng Việt",
     "korean": "한국어",
     "french": "Français"
+  },
+  "instance_management_page": {
+    "action": {
+      "add": "Ajouter",
+      "add_extra_dir": "Ajouter un chemin supplémentaire",
+      "cancel": "Annuler",
+      "choose_directory": "Choisir un dossier",
+      "clear_record": "Supprimer l’entrée",
+      "ignore_directory": "Ignorer le dossier",
+      "import_server": "Importer le serveur",
+      "reassign_id": "Réattribuer l’ID",
+      "remove_path": "Supprimer le chemin",
+      "rescan": "Relancer l’analyse",
+      "retry_load": "Réessayer",
+      "trust": "Faire confiance",
+      "unignore": "Ne plus ignorer",
+      "untrust": "Retirer la confiance",
+      "reinspect": "Vérifier la configuration"
+    },
+    "add_extra_dir_title": "Ajouter un chemin supplémentaire",
+    "empty": {
+      "extra_dirs": "Aucun chemin supplémentaire n’a été ajouté.",
+      "extra_dirs_search": "Aucun chemin supplémentaire correspondant.",
+      "ignored": "Aucun dossier ignoré.",
+      "ignored_search": "Aucun dossier ignoré correspondant.",
+      "issues": "Aucun problème à résoudre.",
+      "issues_search": "Aucun problème correspondant.",
+      "pending": "Aucun serveur en attente de confirmation.",
+      "pending_search": "Aucun serveur en attente correspondant.",
+      "trusted": "Aucun serveur de confiance.",
+      "trusted_search": "Aucun serveur de confiance correspondant.",
+      "unrecognized": "Aucun dossier non reconnu.",
+      "unrecognized_search": "Aucun dossier non reconnu correspondant."
+    },
+    "error": {
+      "absolute_path_required": "Saisissez un chemin absolu.",
+      "add_extra_dir": "Impossible d’ajouter le chemin : {reason}",
+      "discovery_incompatible": "L'interface de gestion des instances est incompatible. Veuillez mettre à jour l'application.",
+      "load_discovery": "Impossible de charger la découverte des instances : {reason}",
+      "load_extra_dirs": "Impossible de charger les chemins supplémentaires : {reason}",
+      "operation_failed": "L’opération a échoué : {reason}",
+      "pick_directory": "Impossible de choisir le dossier : {reason}",
+      "refresh_list": "Les modifications ont été enregistrées, mais la liste des serveurs n’a pas pu être actualisée : {reason}",
+      "refresh_servers": "Le chemin a été mis à jour, mais la liste des serveurs n’a pas pu être actualisée : {reason}",
+      "remove_extra_dir": "Impossible de supprimer le chemin : {reason}"
+    },
+    "error_context": {
+      "add_extra_dir": "Ajouter un chemin supplémentaire",
+      "load_discovery": "Charger la découverte des instances",
+      "load_extra_dirs": "Charger les chemins supplémentaires",
+      "operation": "Gestion des instances",
+      "pick_directory": "Choisir un chemin supplémentaire",
+      "refresh_servers": "Actualiser la liste des serveurs",
+      "remove_extra_dir": "Supprimer un chemin supplémentaire"
+    },
+    "ignored_description": "Ce dossier est ignoré ; sa configuration et ses fichiers serveur sont conservés.",
+    "instance_core_id": "{core} · ID {id}",
+    "loading_discovery": "Analyse des dossiers d’instance…",
+    "loading_extra_dirs": "Chargement des chemins supplémentaires…",
+    "path_placeholder": "Saisissez un chemin",
+    "pending_description": "Une configuration d’instance a été détectée et attend votre confirmation avant son ajout à la liste des serveurs.",
+    "problem": {
+      "duplicate_dir_alias_message": "Ce chemin est un alias et pointe vers le même dossier physique qu’un autre chemin.",
+      "duplicate_dir_alias_title": "Chemin de dossier en double",
+      "duplicate_id_message": "Les fichiers sl.json de plusieurs dossiers utilisent le même ID d’instance.",
+      "duplicate_id_title": "Conflit d’ID d’instance : {id}",
+      "invalid_document_message": "Le format de sl.json est invalide ou ne respecte pas la structure attendue.",
+      "invalid_document_title": "Impossible de lire la configuration de l’instance",
+      "orphan_message": "Aucun dossier d’instance ne correspond à cet ID.",
+      "orphan_title": "Enregistrement de confiance orphelin",
+      "unreadable_message": "Vérifiez que le dossier existe et que l’utilisateur actuel peut y accéder.",
+      "unreadable_title": "Impossible de lire le dossier",
+      "unsupported_schema_message": "Le sl.json de ce dossier utilise un format de configuration non pris en charge par cette version.",
+      "unsupported_schema_title": "La configuration de l’instance provient d’une version plus récente"
+    },
+    "search_aria": "Rechercher et gérer les instances serveur",
+    "search_label": "Rechercher des instances serveur",
+    "search_placeholder": "Rechercher par nom, dossier ou ID d’instance",
+    "section": {
+      "extra_dirs": "Chemins supplémentaires ajoutés",
+      "ignored": "Dossiers ignorés",
+      "issues": "Problèmes à résoudre",
+      "pending": "Serveurs en attente de confirmation",
+      "trusted": "Serveurs de confiance",
+      "unrecognized": "Dossiers non reconnus"
+    },
+    "server_directory": "Dossier du serveur",
+    "unrecognized_missing_document": "Ce dossier ne contient pas de sl.json et n’a pas été reconnu comme instance gérée.",
+    "unverified_trust": "Approuvé avec avertissements : {issues}"
   },
   "common": {
     "app_name": "Sea Lantern",
@@ -26,6 +115,7 @@
     "personalize": "Personnaliser",
     "about": "À propos",
     "download": "Télécharger",
+    "instance_management": "Gestion des instances de serveur",
     "download-file": "Télécharger le fichier",
     "download-server": "Télécharger le serveur",
     "loading": "Chargement...",
@@ -1209,7 +1299,6 @@
     "mode_join": "Rejoindre",
     "share_link": "Lien de partage",
     "copy_link": "Copier le lien",
-
     "copied": "Copié",
     "stop": "Arrêter le tunnel",
     "host_title": "Hôte",
@@ -2136,6 +2225,152 @@
       "features": "Features",
       "faq": "FAQ",
       "contributor": "Contributors"
+    }
+  },
+  "trust_dialog": {
+    "summary_label": "Serveur en attente de confirmation",
+    "summary_status_ready": "Vérification réussie",
+    "summary_status_warning": "Avertissements à examiner",
+    "summary_status_blocking": "Problèmes bloquants détectés",
+    "step_inspection": "Vérification de la configuration",
+    "step_config": "Confirmer la configuration",
+    "step_trust": "Confirmer la confiance",
+    "section_basic": "Informations de base",
+    "section_runtime": "Environnement d’exécution",
+    "section_startup": "Configuration de démarrage",
+    "title": "Faire confiance au serveur",
+    "loading": "Inspection du dossier du serveur…",
+    "loading_hint": "Lecture de la configuration, analyse du dossier, vérification des artefacts",
+    "section_directory": "Dossier",
+    "section_blocking": "{count} problème(s) bloquant(s)",
+    "section_issues": "{count} avertissement(s)",
+    "section_ok": "Inspection réussie",
+    "ok_hint": "La configuration correspond au contenu du dossier et peut être approuvée.",
+    "section_config": "Configuration",
+    "section_candidates": "Candidats de démarrage détectés",
+    "field_name": "Nom",
+    "field_core_type": "Type de noyau",
+    "field_game_version": "Version du jeu",
+    "field_port": "Port",
+    "field_max_memory": "Mémoire maximale (MiB)",
+    "field_min_memory": "Mémoire minimale (MiB)",
+    "field_java": "Chemin Java",
+    "field_jvm_args": "Arguments JVM",
+    "field_jvm_args_hint": "un par ligne",
+    "field_startup_mode": "Mode de démarrage",
+    "field_startup_target": "Cible de démarrage",
+    "field_custom_command": "Commande personnalisée",
+    "detected_value": "Détecté : {value}",
+    "apply_candidate": "Utiliser",
+    "severity_warning": "Avertissement",
+    "severity_blocking": "Bloquant",
+    "action_cancel": "Annuler",
+    "action_trust": "Faire confiance",
+    "action_trust_anyway": "Faire confiance quand même",
+    "mode_custom": "Personnalisé",
+    "action_retry": "Réessayer",
+    "success": "Serveur approuvé",
+    "list_separator": ", ",
+    "error_load": "Échec du chargement de l’inspection : {reason}",
+    "error_trust": "Échec de l’approbation : {reason}",
+    "error_context": {
+      "load": "Charger l’inspection",
+      "trust": "Approuver le serveur"
+    }
+  },
+  "legacy_migration": {
+    "banner_title": "Ancienne configuration de serveurs détectée",
+    "banner_summary": "{count} instance(s) migrable(s) ou à rétablir · ancienne liste sea_lantern_servers.json",
+    "card_title": "Migration de l'ancienne configuration de serveurs",
+    "card_subtitle": "Transférer les serveurs de l'ancienne configuration vers la gestion des instances",
+    "card_summary": "L'ancienne liste {file} contient {total} entrée(s), dont {migratable} à migrer ou à rétablir.",
+    "card_dismissed_hint": "La bannière de la gestion des instances est masquée, mais vous pouvez toujours consulter ou migrer ici.",
+    "dialog_title": "Migrer l'ancienne configuration de serveurs",
+    "loading": "Lecture de l'ancienne configuration de serveurs…",
+    "intro": "L'ancienne liste {file} a été détectée. Les serveurs ci-dessous peuvent être transférés vers la gestion des instances ; les entrées non migrables seront ignorées avec la raison.",
+    "summary_migratable": "{count} migrable(s)",
+    "summary_already_migrated": "{count} déjà migrée(s)",
+    "summary_missing_directory": "{count} dossier manquant",
+    "summary_invalid": "{count} non valide(s)",
+    "summary_registration_incomplete": "{count} inscription(s) à rétablir",
+    "summary_id_conflict": "{count} conflit(s) d’identifiant",
+    "summary_ignored": "{count} ignoré(s)",
+    "unknown_directory": "Dossier inconnu",
+    "state_migratable": "Migrable",
+    "state_already_migrated": "Migrée",
+    "state_registration_incomplete": "Inscription incomplète",
+    "state_id_conflict": "Conflit d’identifiant d’instance",
+    "state_ignored": "Ignorée",
+    "state_missing_directory": "Dossier manquant",
+    "state_invalid": "Entrée invalide",
+    "skip_create_failed": "Échec de la création de l'instance",
+    "skip_id_conflict": "L'identifiant de l'instance est utilisé dans un autre dossier",
+    "empty": "Aucune entrée de serveur ancien à migrer.",
+    "no_migratable": "Aucune entrée migrable pour le moment. Vous pouvez fermer cette fenêtre.",
+    "hint": "La migration ne supprime pas les anciens dossiers. Les entrées déjà migrées ou nécessitant une intervention manuelle sont ignorées ; s'il en reste, l'ancienne liste est conservée pour un traitement ultérieur.",
+    "migrating": "Migration en cours, veuillez patienter…",
+    "action_retry": "Réessayer",
+    "action_cancel": "Annuler",
+    "action_close": "Fermer",
+    "action_dismiss": "Ne plus afficher",
+    "action_review": "Consulter et migrer",
+    "action_migrate_count": "Migrer {count} instance(s)",
+    "action_done": "Terminé",
+    "result_title": "{count} instance(s) migrée(s)",
+    "result_skipped": "{count} entrée(s) ignorée(s)",
+    "result_migrated_section": "Migrées ({count})",
+    "result_skipped_section": "Ignorées ({count})",
+    "result_id": "ID d'instance : {id}",
+    "result_archived": "L'ancienne liste a été archivée sous sea_lantern_servers.json.migrated et ne sera plus signalée.",
+    "result_kept": "L'ancienne liste a été conservée ; vous pouvez réessayer la migration après avoir traité les entrées ignorées.",
+    "error_load": "Échec du chargement de l'état de migration : {reason}",
+    "error_operation": "Échec de l'opération : {reason}",
+    "error_context": {
+      "load": "Charger l'état de migration",
+      "migrate": "Migrer l'ancienne configuration de serveurs",
+      "dismiss": "Masquer l'invite de migration"
+    }
+  },
+  "trust_issue": {
+    "startup_target_missing": {
+      "title": "Cible de démarrage introuvable",
+      "message": "{path} est introuvable dans le dossier ; le démarrage échouera."
+    },
+    "startup_target_outside_directory": {
+      "title": "Cible de démarrage hors du dossier d’instance",
+      "message": "{path} pointe en dehors du dossier d’instance et sera refusé."
+    },
+    "java_executable_missing": {
+      "title": "Chemin Java introuvable",
+      "message": "{path} n’existe pas ; le démarrage échouera."
+    },
+    "java_version_too_low": {
+      "title": "Version Java trop ancienne",
+      "message": "Java {required} ou plus est requis, trouvé {actual}."
+    },
+    "artifact_unrecognized": {
+      "title": "Aucun artefact serveur reconnu",
+      "message": "Aucun fichier serveur reconnaissable n’a été trouvé ; vérifiez qu’il s’agit du bon dossier."
+    },
+    "core_type_mismatch": {
+      "title": "Le type de noyau ne correspond pas au dossier",
+      "message": "Configuré en {configured}, mais {detected} a été détecté."
+    },
+    "invalid_memory_range": {
+      "title": "Plage de mémoire invalide",
+      "message": "La mémoire minimale {min} MiB est supérieure à la mémoire maximale {max} MiB."
+    },
+    "invalid_port": {
+      "title": "Port invalide",
+      "message": "Le port doit être supérieur à 0."
+    },
+    "custom_command_missing": {
+      "title": "Commande personnalisée manquante",
+      "message": "Le mode de démarrage personnalisé nécessite une commande ou un exécutable."
+    },
+    "invalid_configuration": {
+      "title": "Configuration inutilisable",
+      "message": "{message}"
     }
   }
 }

@@ -1,7 +1,7 @@
 {
   "languageName": "한국어",
   "header": {
-    "chinese": "簡體中文",
+    "chinese": "简体中文",
     "english": "English",
     "chinese_tw": "繁體中文",
     "deutsch": "Deutsch",
@@ -11,6 +11,95 @@
     "vietnamese": "Tiếng Việt",
     "korean": "한국어",
     "french": "Français"
+  },
+  "instance_management_page": {
+    "action": {
+      "add": "추가",
+      "add_extra_dir": "추가 경로 추가",
+      "cancel": "취소",
+      "choose_directory": "폴더 선택",
+      "clear_record": "기록 삭제",
+      "ignore_directory": "폴더 무시",
+      "import_server": "서버 가져오기",
+      "reassign_id": "ID 재할당",
+      "remove_path": "경로 제거",
+      "rescan": "다시 검색",
+      "retry_load": "다시 불러오기",
+      "trust": "신뢰",
+      "unignore": "무시 해제",
+      "untrust": "신뢰 취소",
+      "reinspect": "설정 확인"
+    },
+    "add_extra_dir_title": "추가 경로 추가",
+    "empty": {
+      "extra_dirs": "추가된 경로가 없습니다.",
+      "extra_dirs_search": "일치하는 추가 경로가 없습니다.",
+      "ignored": "무시된 폴더가 없습니다.",
+      "ignored_search": "일치하는 무시된 폴더가 없습니다.",
+      "issues": "처리할 문제가 없습니다.",
+      "issues_search": "일치하는 문제가 없습니다.",
+      "pending": "확인 대기 중인 서버가 없습니다.",
+      "pending_search": "일치하는 확인 대기 서버가 없습니다.",
+      "trusted": "신뢰할 수 있는 서버가 없습니다.",
+      "trusted_search": "일치하는 신뢰 서버가 없습니다.",
+      "unrecognized": "인식되지 않은 폴더가 없습니다.",
+      "unrecognized_search": "일치하는 미인식 폴더가 없습니다."
+    },
+    "error": {
+      "absolute_path_required": "절대 경로를 입력하세요.",
+      "add_extra_dir": "경로를 추가하지 못했습니다: {reason}",
+      "discovery_incompatible": "인스턴스 관리 인터페이스 버전이 호환되지 않습니다. 앱을 업데이트하세요.",
+      "load_discovery": "인스턴스 검색 정보를 불러오지 못했습니다: {reason}",
+      "load_extra_dirs": "추가 경로를 불러오지 못했습니다: {reason}",
+      "operation_failed": "작업에 실패했습니다: {reason}",
+      "pick_directory": "폴더를 선택하지 못했습니다: {reason}",
+      "refresh_list": "변경 사항은 저장되었지만 서버 목록을 새로 고치지 못했습니다: {reason}",
+      "refresh_servers": "경로는 업데이트했지만 서버 목록을 새로 고치지 못했습니다: {reason}",
+      "remove_extra_dir": "경로를 제거하지 못했습니다: {reason}"
+    },
+    "error_context": {
+      "add_extra_dir": "추가 경로 추가",
+      "load_discovery": "인스턴스 검색 정보 불러오기",
+      "load_extra_dirs": "추가 경로 불러오기",
+      "operation": "인스턴스 관리 작업",
+      "pick_directory": "추가 경로 선택",
+      "refresh_servers": "서버 목록 새로 고침",
+      "remove_extra_dir": "추가 경로 제거"
+    },
+    "ignored_description": "이 폴더는 무시됩니다. 설정과 서버 파일은 그대로 유지됩니다.",
+    "instance_core_id": "{core} · ID {id}",
+    "loading_discovery": "인스턴스 폴더를 검색하는 중…",
+    "loading_extra_dirs": "추가 경로를 불러오는 중…",
+    "path_placeholder": "경로를 입력하세요",
+    "pending_description": "인스턴스 설정을 찾았습니다. 서버 목록에 추가하기 전에 확인이 필요합니다.",
+    "problem": {
+      "duplicate_dir_alias_message": "이 경로는 별칭이며, 다른 경로와 동일한 물리적 폴더를 가리킵니다.",
+      "duplicate_dir_alias_title": "중복된 폴더 경로",
+      "duplicate_id_message": "여러 폴더의 sl.json에서 동일한 인스턴스 ID를 사용하고 있습니다.",
+      "duplicate_id_title": "인스턴스 ID 충돌: {id}",
+      "invalid_document_message": "sl.json 형식이 잘못되었거나 구조 검증에 실패했습니다.",
+      "invalid_document_title": "인스턴스 설정을 읽을 수 없습니다",
+      "orphan_message": "이 ID에 해당하는 인스턴스 폴더를 찾을 수 없습니다.",
+      "orphan_title": "고아 신뢰 기록",
+      "unreadable_message": "폴더가 존재하는지, 현재 사용자에게 접근 권한이 있는지 확인하세요.",
+      "unreadable_title": "폴더를 읽을 수 없습니다",
+      "unsupported_schema_message": "이 폴더의 sl.json은 현재 버전에서 지원하지 않는 설정 형식입니다.",
+      "unsupported_schema_title": "더 최신 버전의 인스턴스 설정입니다"
+    },
+    "search_aria": "서버 인스턴스 검색 및 관리",
+    "search_label": "서버 인스턴스 검색",
+    "search_placeholder": "이름, 폴더 또는 인스턴스 ID로 검색",
+    "section": {
+      "extra_dirs": "추가된 경로",
+      "ignored": "무시된 폴더",
+      "issues": "처리할 문제",
+      "pending": "확인 대기 서버",
+      "trusted": "신뢰할 수 있는 서버",
+      "unrecognized": "인식되지 않은 폴더"
+    },
+    "server_directory": "서버 폴더",
+    "unrecognized_missing_document": "이 폴더에는 sl.json이 없어 관리되는 인스턴스로 인식되지 않았습니다.",
+    "unverified_trust": "경고와 함께 신뢰됨: {issues}"
   },
   "common": {
     "app_name": "Sea Lantern",
@@ -26,6 +115,7 @@
     "personalize": "개인 설정",
     "about": "정보",
     "download": "다운로드",
+    "instance_management": "서버 인스턴스 관리",
     "download-file": "파일 다운로드",
     "download-server": "서버 다운로드",
     "loading": "로딩 중...",
@@ -1209,7 +1299,6 @@
     "mode_join": "참여",
     "share_link": "공유 링크",
     "copy_link": "링크 복사",
-
     "copied": "복사됨",
     "stop": "터널 중지",
     "host_title": "호스트",
@@ -2136,6 +2225,152 @@
       "features": "Features",
       "faq": "FAQ",
       "contributor": "Contributors"
+    }
+  },
+  "trust_dialog": {
+    "summary_label": "확인 대기 중인 서버",
+    "summary_status_ready": "검사 통과",
+    "summary_status_warning": "확인이 필요한 경고가 있습니다",
+    "summary_status_blocking": "차단 문제가 발견되었습니다",
+    "step_inspection": "구성 검사",
+    "step_config": "구성 확인",
+    "step_trust": "신뢰 확인",
+    "section_basic": "기본 정보",
+    "section_runtime": "실행 환경",
+    "section_startup": "시작 구성",
+    "title": "서버 신뢰",
+    "loading": "서버 디렉터리 검사 중…",
+    "loading_hint": "설정 읽기, 디렉터리 스캔, 아티팩트 확인",
+    "section_directory": "디렉터리",
+    "section_blocking": "{count}개 차단 문제",
+    "section_issues": "{count}개 경고",
+    "section_ok": "검사 통과",
+    "ok_hint": "설정이 디렉터리 내용과 일치하며 신뢰할 수 있습니다.",
+    "section_config": "설정",
+    "section_candidates": "감지된 시작 후보",
+    "field_name": "이름",
+    "field_core_type": "코어 유형",
+    "field_game_version": "게임 버전",
+    "field_port": "포트",
+    "field_max_memory": "최대 메모리 (MiB)",
+    "field_min_memory": "최소 메모리 (MiB)",
+    "field_java": "Java 경로",
+    "field_jvm_args": "JVM 인수",
+    "field_jvm_args_hint": "한 줄에 하나",
+    "field_startup_mode": "시작 방식",
+    "field_startup_target": "시작 대상",
+    "field_custom_command": "사용자 지정 명령",
+    "detected_value": "감지됨: {value}",
+    "apply_candidate": "사용",
+    "severity_warning": "경고",
+    "severity_blocking": "차단",
+    "action_cancel": "취소",
+    "action_trust": "신뢰",
+    "action_trust_anyway": "그래도 신뢰",
+    "mode_custom": "사용자 지정",
+    "action_retry": "재시도",
+    "success": "서버를 신뢰했습니다",
+    "list_separator": ", ",
+    "error_load": "검사 정보를 불러오지 못했습니다: {reason}",
+    "error_trust": "신뢰하지 못했습니다: {reason}",
+    "error_context": {
+      "load": "검사 정보 불러오기",
+      "trust": "서버 신뢰"
+    }
+  },
+  "legacy_migration": {
+    "banner_title": "이전 버전 서버 구성이 발견되었습니다",
+    "banner_summary": "마이그레이션 또는 등록 복구 대상 인스턴스 {count}개 · 이전 목록 sea_lantern_servers.json",
+    "card_title": "이전 버전 서버 구성 마이그레이션",
+    "card_subtitle": "이전 버전 서버 구성을 현재 인스턴스 관리로 옮깁니다",
+    "card_summary": "이전 목록 {file}의 {total}개 기록 중 {migratable}개를 마이그레이션하거나 등록을 복구할 수 있습니다.",
+    "card_dismissed_hint": "인스턴스 관리 페이지의 상단 안내를 닫았지만 여기에서 계속 확인하거나 마이그레이션할 수 있습니다.",
+    "dialog_title": "이전 버전 서버 구성 마이그레이션",
+    "loading": "이전 버전 서버 구성을 읽는 중…",
+    "intro": "이전 목록 {file}을(를) 발견했습니다. 다음 서버를 현재 인스턴스 관리로 옮길 수 있으며, 옮길 수 없는 항목은 사유와 함께 건너뜁니다.",
+    "summary_migratable": "{count}개 마이그레이션 가능",
+    "summary_already_migrated": "{count}개 이미 마이그레이션됨",
+    "summary_missing_directory": "{count}개 디렉터리 없음",
+    "summary_invalid": "{count}개 잘못됨",
+    "summary_registration_incomplete": "등록 복구 필요 {count}개",
+    "summary_id_conflict": "ID 충돌 {count}개",
+    "summary_ignored": "무시됨 {count}개",
+    "unknown_directory": "알 수 없는 디렉터리",
+    "state_migratable": "마이그레이션 가능",
+    "state_already_migrated": "마이그레이션됨",
+    "state_registration_incomplete": "등록 미완료",
+    "state_id_conflict": "인스턴스 ID 충돌",
+    "state_ignored": "무시됨",
+    "state_missing_directory": "디렉터리 없음",
+    "state_invalid": "잘못된 항목",
+    "skip_create_failed": "인스턴스 생성 실패",
+    "skip_id_conflict": "인스턴스 ID가 다른 디렉터리와 충돌합니다",
+    "empty": "마이그레이션할 이전 버전 서버 항목이 없습니다.",
+    "no_migratable": "현재 마이그레이션할 수 있는 항목이 없습니다. 이 대화상자를 닫아도 됩니다.",
+    "hint": "마이그레이션은 이전 디렉터리를 삭제하지 않습니다. 이미 마이그레이션되었거나 수동 처리가 필요한 항목은 건너뜁니다. 건너뛴 항목이 남아 있으면 나중에 처리할 수 있도록 이전 목록을 보관합니다.",
+    "migrating": "마이그레이션 중입니다. 잠시 기다려 주세요…",
+    "action_retry": "다시 시도",
+    "action_cancel": "취소",
+    "action_close": "닫기",
+    "action_dismiss": "다시 표시 안 함",
+    "action_review": "검토 후 마이그레이션",
+    "action_migrate_count": "{count}개 인스턴스 마이그레이션",
+    "action_done": "완료",
+    "result_title": "인스턴스 {count}개를 마이그레이션했습니다",
+    "result_skipped": "항목 {count}개를 건너뛰었습니다",
+    "result_migrated_section": "마이그레이션됨 ({count})",
+    "result_skipped_section": "건너뜀 ({count})",
+    "result_id": "인스턴스 ID: {id}",
+    "result_archived": "이전 목록은 sea_lantern_servers.json.migrated로 보관되었으며 다시 알리지 않습니다.",
+    "result_kept": "이전 목록을 보관했습니다. 건너뛴 항목을 해결한 뒤 다시 마이그레이션할 수 있습니다.",
+    "error_load": "마이그레이션 상태를 불러오지 못했습니다: {reason}",
+    "error_operation": "작업 실패: {reason}",
+    "error_context": {
+      "load": "마이그레이션 상태 불러오기",
+      "migrate": "이전 버전 서버 구성 마이그레이션",
+      "dismiss": "마이그레이션 안내 닫기"
+    }
+  },
+  "trust_issue": {
+    "startup_target_missing": {
+      "title": "시작 대상을 찾을 수 없음",
+      "message": "{path}을(를) 디렉터리에서 찾을 수 없습니다. 시작 시 실패합니다."
+    },
+    "startup_target_outside_directory": {
+      "title": "시작 대상이 인스턴스 디렉터리 밖에 있음",
+      "message": "{path}이(가) 인스턴스 디렉터리 밖을 가리켜 거부됩니다."
+    },
+    "java_executable_missing": {
+      "title": "Java 경로를 찾을 수 없음",
+      "message": "{path}이(가) 존재하지 않습니다. 시작 시 실패합니다."
+    },
+    "java_version_too_low": {
+      "title": "Java 버전이 너무 낮음",
+      "message": "Java {required} 이상이 필요하지만 {actual}이(가) 감지되었습니다."
+    },
+    "artifact_unrecognized": {
+      "title": "서버 아티팩트를 인식하지 못함",
+      "message": "인식 가능한 서버 파일을 찾을 수 없습니다. 올바른 디렉터리인지 확인하세요."
+    },
+    "core_type_mismatch": {
+      "title": "코어 유형이 디렉터리 내용과 일치하지 않음",
+      "message": "설정은 {configured}이지만 디렉터리에서 {detected}이(가) 감지되었습니다."
+    },
+    "invalid_memory_range": {
+      "title": "메모리 범위가 잘못됨",
+      "message": "최소 메모리 {min} MiB가 최대 메모리 {max} MiB보다 큽니다."
+    },
+    "invalid_port": {
+      "title": "포트가 잘못됨",
+      "message": "포트는 0보다 커야 합니다."
+    },
+    "custom_command_missing": {
+      "title": "사용자 지정 명령이 없음",
+      "message": "사용자 지정 시작 방식에는 명령 또는 실행 파일이 필요합니다."
+    },
+    "invalid_configuration": {
+      "title": "설정을 사용할 수 없음",
+      "message": "{message}"
     }
   }
 }

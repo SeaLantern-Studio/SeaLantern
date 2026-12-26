@@ -21,9 +21,9 @@ async fn app_language(app: &tauri::AppHandle) -> String {
     match app.try_state::<sealantern_application::services::AppServices>() {
         Some(services) => services
             .settings()
-            .get()
+            .preferences()
             .await
-            .map(|settings| settings.language)
+            .map(|preferences| preferences.language)
             .unwrap_or_default(),
         None => String::new(),
     }

@@ -31,7 +31,7 @@ export interface DownloadConnectionLimits {
   per_server: number;
 }
 
-export interface AppSettings {
+export interface AppPreferences {
   close_servers_on_exit: boolean;
   close_servers_on_update: boolean;
   auto_accept_eula: boolean;
@@ -45,6 +45,7 @@ export interface AppSettings {
   console_font_family: string;
   console_letter_spacing: number;
   max_log_lines: number;
+  console_drop_empty_line: boolean;
   /** 每个自动任务最多保留几条未执行记录。 */
   automation_skip_keep: number;
   cached_java_list: JavaInfo[];
@@ -59,6 +60,7 @@ export interface AppSettings {
   window_y?: number | null;
   window_maximized?: boolean;
   acrylic_enabled: boolean;
+  acrylic_blur_level: string;
   theme: string;
   font_size: number;
   font_family: string;
@@ -84,6 +86,9 @@ export interface AppSettings {
   tunnel_host_max_players: number | null;
 }
 
+/** 迁移期别名；应用设置状态只包含基础偏好。 */
+export type AppSettings = AppPreferences;
+
 export interface PartialSettings {
   close_servers_on_exit?: boolean;
   close_servers_on_update?: boolean;
@@ -98,6 +103,7 @@ export interface PartialSettings {
   console_font_family?: string;
   console_letter_spacing?: number;
   max_log_lines?: number;
+  console_drop_empty_line?: boolean;
   automation_skip_keep?: number;
   cached_java_list?: JavaInfo[];
   background_image?: string;
@@ -111,6 +117,7 @@ export interface PartialSettings {
   window_y?: number | null;
   window_maximized?: boolean;
   acrylic_enabled?: boolean;
+  acrylic_blur_level?: string;
   theme?: string;
   font_size?: number;
   font_family?: string;
@@ -132,7 +139,7 @@ export interface PartialSettings {
 }
 
 export interface UpdateSettingsResult {
-  settings: AppSettings;
+  settings: AppPreferences;
   changed_groups: SettingsGroup[];
 }
 
@@ -143,30 +150,23 @@ export interface NumberLimit {
 }
 
 export const settingsApi = {
-  async get(): Promise<AppSettings> {
+  async get(): Promise<AppPreferences> {
     return invoke("get_settings");
   },
   /** 键是设置项字段名（如 default_port）。网页端没有这个接口，拿不到时为空，只靠保存时的检查。 */
   async numberLimits(): Promise<Record<string, NumberLimit>> {
     return invoke("get_settings_number_limits", {}, { silent: true, defaultValue: {} });
   },
-  async save(settings: AppSettings): Promise<void> {
-    // 后端 update_settings 返回 UpdateResult，这里只关心副作用，丢弃结果
-    await invoke("update_settings", { settings });
-  },
-  async saveWithDiff(settings: AppSettings): Promise<UpdateSettingsResult> {
-    return invoke("update_settings", { settings });
-  },
   async updatePartial(partial: PartialSettings): Promise<UpdateSettingsResult> {
     return invoke("update_settings_partial", { partial });
   },
-  async reset(): Promise<AppSettings> {
+  async resetPreferences(): Promise<UpdateSettingsResult> {
     return invoke("reset_settings");
   },
-  async exportJson(): Promise<string> {
+  async exportPreferences(): Promise<string> {
     return invoke("export_settings");
   },
-  async importJson(json: string): Promise<AppSettings> {
+  async importPreferences(json: string): Promise<UpdateSettingsResult> {
     return invoke("import_settings", { json });
   },
   // 原生亚克力由系统合成器模糊桌面,CSS backdrop-filter 够不到窗外内容

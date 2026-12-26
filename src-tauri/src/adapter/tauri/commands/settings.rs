@@ -7,7 +7,8 @@ use sealantern_application::service::CoreSettingsService;
 use sealantern_application::services::AppServices;
 use sealantern_contract::SettingsServiceError;
 use sealantern_contract::settings::{
-    AppSettings, NUMBER_LIMITS, NumberLimit, PartialAppSettings, SettingsOverview, UpdateResult,
+    AppPreferences, NUMBER_LIMITS, NumberLimit, PartialAppPreferences, PreferencesUpdateResult,
+    SettingsOverview,
 };
 use tauri::{AppHandle, Manager, State};
 
@@ -26,12 +27,12 @@ pub async fn settings_overview(
     settings_service(&services).settings_overview().await
 }
 
-/// 获取当前完整设置。
+/// 获取基础偏好，不包含实例注册表。
 #[tauri::command(rename_all = "snake_case")]
 pub async fn get_settings(
     services: State<'_, AppServices>,
-) -> Result<AppSettings, SettingsServiceError> {
-    settings_service(&services).get().await
+) -> Result<AppPreferences, SettingsServiceError> {
+    settings_service(&services).preferences().await
 }
 
 /// 设置页直接输入数字的几项的取值范围（后端保存时按同一份检查）：设置页在输入框下提示用。
@@ -43,14 +44,16 @@ pub async fn get_settings_number_limits() -> std::collections::BTreeMap<String, 
         .collect()
 }
 
-/// 全量替换当前设置。
+/// 替换基础偏好。保留命令参数名 `settings` 以兼容旧前端请求形状。
 #[tauri::command(rename_all = "snake_case")]
 pub async fn update_settings(
     app: AppHandle,
     services: State<'_, AppServices>,
-    settings: AppSettings,
-) -> Result<UpdateResult, SettingsServiceError> {
-    let result = settings_service(&services).update(settings).await?;
+    settings: AppPreferences,
+) -> Result<PreferencesUpdateResult, SettingsServiceError> {
+    let result = settings_service(&services)
+        .replace_preferences(settings)
+        .await?;
     sync_auto_lightweight(&app, &result.settings);
     Ok(result)
 }
@@ -60,22 +63,22 @@ pub async fn update_settings(
 pub async fn update_settings_partial(
     app: AppHandle,
     services: State<'_, AppServices>,
-    partial: PartialAppSettings,
-) -> Result<UpdateResult, SettingsServiceError> {
+    partial: PartialAppPreferences,
+) -> Result<PreferencesUpdateResult, SettingsServiceError> {
     let result = settings_service(&services).update_partial(partial).await?;
     sync_auto_lightweight(&app, &result.settings);
     Ok(result)
 }
 
-/// 恢复默认设置。
+/// 恢复默认基础偏好，保留实例注册表。
 #[tauri::command(rename_all = "snake_case")]
 pub async fn reset_settings(
     app: AppHandle,
     services: State<'_, AppServices>,
-) -> Result<AppSettings, SettingsServiceError> {
-    let settings = settings_service(&services).reset().await?;
-    sync_auto_lightweight(&app, &settings);
-    Ok(settings)
+) -> Result<PreferencesUpdateResult, SettingsServiceError> {
+    let result = settings_service(&services).reset_preferences().await?;
+    sync_auto_lightweight(&app, &result.settings);
+    Ok(result)
 }
 
 /// 导出当前设置为 JSON 字符串。
@@ -83,7 +86,7 @@ pub async fn reset_settings(
 pub async fn export_settings(
     services: State<'_, AppServices>,
 ) -> Result<String, SettingsServiceError> {
-    settings_service(&services).export_json().await
+    settings_service(&services).export_preferences_json().await
 }
 
 /// 从 JSON 字符串导入设置。
@@ -92,8 +95,10 @@ pub async fn import_settings(
     app: AppHandle,
     services: State<'_, AppServices>,
     json: String,
-) -> Result<UpdateResult, SettingsServiceError> {
-    let result = settings_service(&services).import_json(&json).await?;
+) -> Result<PreferencesUpdateResult, SettingsServiceError> {
+    let result = settings_service(&services)
+        .import_preferences_json(&json)
+        .await?;
     sync_auto_lightweight(&app, &result.settings);
     Ok(result)
 }
@@ -107,7 +112,7 @@ pub async fn get_system_fonts(
 }
 
 /// 设置变了以后同步给桌面端：自动轻量模式、托盘菜单的语言。
-fn sync_auto_lightweight(app: &AppHandle, settings: &AppSettings) {
+fn sync_auto_lightweight(app: &AppHandle, settings: &AppPreferences) {
     app.state::<AutoLightweightState>()
         .configure(settings.auto_lightweight_minutes);
     tray::schedule_auto_lightweight(app);

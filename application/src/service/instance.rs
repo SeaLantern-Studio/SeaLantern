@@ -2,12 +2,10 @@
 //!
 //! 实现 [`crate::port::InstanceService`] 能力端口。实例以 `sl.json` 为权威
 //! 存储（`DocumentStore` 锁内读写）；目录布局、信任名单与忽略名单统一来自
-//! [`CoreSettingsService`]（懒加载 `SettingsManager`）——服务不再持有自己的
-//! 注册表文件，「哪些实例受管理」由发现层 + 名单合成：
+//! `InstanceRegistryAccess`——服务不再持有自己的注册表文件，「哪些实例受管理」由发现层 + 名单合成：
 //!
 //! - `discover`/`classify`：按 `AppLayout` + 注册表分区只读扫描与分类；
-//! - `trust_instance`/`ignore_dir`/`register_extra_dir` 等：经
-//!   `SettingsManager::update_registry` 做设置文件锁内的名单维护；
+//! - `trust`/`ignore`/`register_extra_dir` 等：经注册表专用访问器做设置文件锁内的名单维护；
 //! - `DocumentStore`：`sl.json` 的创建/重载/局部更新。
 //!
 //! `instances.json`（`sea_lantern_servers.json`）体系已随阶段 7 移除。
@@ -21,20 +19,24 @@ use std::sync::Arc;
 
 use sealantern_contract::InstanceServiceError;
 use sealantern_contract::instance::{
-    ClassifiedProblemEntry, DiscoveryProblemEntry, DiscoveryProblemKind, PendingInstance,
+    ArtifactInspection, ClassifiedProblemEntry, DiscoveryProblemEntry, DiscoveryProblemKind,
+    PendingInstance, TrustDraft, TrustInspection, TrustIssue, TrustIssueCode, TrustIssueDetail,
+    TrustLaunchCandidate, TrustRequest,
 };
 use sealantern_contract::settings::InstanceRegistrySection;
-use sealantern_core::instance::{Instance, InstanceId, InstanceSpec};
+use sealantern_core::instance::{Instance, InstanceId, InstanceSpec, StartupMode};
 use sealantern_core::provisioning::{
     ImportExistingServerRequest, ImportModpackError as CoreModpackError, ImportModpackRequest,
-    SourceType, build_import_spec, infer_source_type, plan_existing_instance, plan_import_modpack,
-    source_directories_equal, validate_source_directory,
+    InspectionOptions, SourceType, build_import_spec, infer_source_type, inspect_server_artifact,
+    plan_existing_instance, plan_import_modpack, source_directories_equal,
+    validate_source_directory,
 };
 use sealantern_feature::config::instance::{
     ClassifiedInstance, DiscoveryOrigin, DiscoveryProblem, DocumentError, DocumentStore,
-    InstanceDocument, TrustReport, TrustState, classify, discover, ignore_dir, orphan_trusted_ids,
-    probe_dir, register_extra_dir, trust_and_unignore, unignore_dir, unregister_extra_dir,
-    untrust_instance,
+    InstanceDocument, TrustReport, TrustState, apply_ignore_dir, apply_register_extra_dir,
+    apply_trust_and_unignore, apply_unignore_dir, apply_unregister_extra_dir, apply_untrust,
+    apply_unverified_trust, apply_verified_trust, classify, dir_key, discover, orphan_trusted_ids,
+    probe_dir,
 };
 use sealantern_infra::archive::{
     ArchiveFormat, detect_archive_format, extract_tar_gz, extract_zip,
@@ -44,6 +46,7 @@ use uuid::Uuid;
 
 use crate::error::InstanceError;
 use crate::port::{InstanceDiscoveryView, InstanceService};
+use crate::service::InstanceRegistryAccess;
 use crate::service::settings::CoreSettingsService;
 
 /// 实例目录名长度：v4 UUID 去除连字符后取前 30 位（沿用 v1.2.0 的目录命名形态）。
@@ -51,9 +54,8 @@ const INSTANCE_DIRECTORY_NAME_LEN: usize = 30;
 
 /// 一次「布局 + 名单快照 + 只读发现 + 信任分类」的扫描结果。
 ///
-/// 布局与名单是读取时刻的快照（发现层纯只读，快照即可满足查询）；
-/// 写路径（信任/忽略/目录注册）由调用方经 `lock_manager` 单独持锁完成，
-/// 不与本快照共享锁。
+/// 布局与名单来自同一份已提交设置状态；发现层纯只读，目录扫描期间不持配置锁。
+/// 注册表写入由 `InstanceRegistryAccess` 在文件事务锁内重读最新状态。
 struct InstanceScan {
     /// 当前生效的目录布局。
     layout: AppLayout,
@@ -67,23 +69,39 @@ struct InstanceScan {
 
 /// 基于 `core` + `feature` 的实例管理宿主能力实现。
 pub struct CoreInstanceService {
-    settings: Arc<CoreSettingsService>,
+    registry_access: Arc<InstanceRegistryAccess>,
     /// 实例名单维护的全局互斥。
     ///
     /// 串行化「扫描 → 判定 → 写文档/名单」的复合操作。缺了它，两个并发的
     /// `reassign_id` 会各自通过冲突扫描后写入不同文档，制造新的重复组；
     /// `trust` 的探查与登记之间也会被 `reassign` 插空，登记到过期的 id。
     /// 单文档锁只能串行化同一文件的更新，无法覆盖跨文件的唯一性判定。
-    instance_ops: tokio::sync::Mutex<()>,
+    ///
+    /// 以 `Arc` 共享给需要写实例文档的其他服务（旧版配置迁移），让它们与
+    /// 创建/删除/信任操作落在同一把操作锁上。
+    instance_ops: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl CoreInstanceService {
-    /// 以共享的设置服务构造实例服务（设置必须先于实例装配）。
+    /// 从共享设置服务提取注册表专用句柄；实例服务本身不保留偏好服务。
     pub fn new(settings: Arc<CoreSettingsService>) -> Self {
+        Self::with_registry_access(settings.instance_registry_access())
+    }
+
+    /// 以注册表专用访问器构造，供宿主装配层和受控测试使用。
+    pub fn with_registry_access(registry_access: Arc<InstanceRegistryAccess>) -> Self {
         Self {
-            settings,
-            instance_ops: tokio::sync::Mutex::new(()),
+            registry_access,
+            instance_ops: Arc::new(tokio::sync::Mutex::new(())),
         }
+    }
+
+    /// 与创建/删除/信任等实例写操作共用的互斥锁。
+    ///
+    /// 供旧版配置迁移使用：迁移直接写 `sl.json` 与注册表，需要与实例写操作
+    /// 串行化，避免并发覆盖身份判定。
+    pub(crate) fn mutation_lock(&self) -> Arc<tokio::sync::Mutex<()>> {
+        self.instance_ops.clone()
     }
 
     /// 测试/独立装配用：以独占的设置服务构造。
@@ -93,8 +111,11 @@ impl CoreInstanceService {
 
     /// 完整扫描：布局 + 名单快照 → 只读发现 → 信任分类 + 孤儿记录。
     async fn scan(&self) -> Result<InstanceScan, InstanceError> {
-        let layout = self.settings.layout().await.map_err(internal_error)?;
-        let registry = self.settings.registry().await.map_err(internal_error)?;
+        let (layout, registry) = self
+            .registry_access
+            .snapshot()
+            .await
+            .map_err(internal_error)?;
         let report = discover(&layout, &registry).await;
         let orphans = orphan_trusted_ids(&report, &registry);
         let classified = classify(report, &registry);
@@ -155,9 +176,18 @@ impl CoreInstanceService {
 
     /// 内部创建实例：校验 → 冲突检查 → 写 `sl.json` → 名单登记，返回应用层主错误。
     ///
-    /// 同目录冲突按信任状态区分：受信任实例占用、目录存在不可用文档或重复 id 组
-    /// 时拒绝；裸目录与未标记/已忽略条目允许接管。接管沿用原文档的 id、别名、
-    /// 时间戳与元数据，避免备份/日志等按 id 归属的资产变成孤儿。
+    /// 同目录处置只有三种结果：
+    /// - 占用者受信任（含「目录被忽略但 id 仍在信任名单」的中间态）→ 拒绝；
+    /// - 目录在本机忽略名单中（即本应用删除/忽略过）→ 接管，沿用原文档的 id、
+    ///   别名、创建时间、定时任务与元数据，其余字段取本次规格；
+    /// - 其余（含目录里有未标记 `sl.json`）→ 拒绝。
+    ///
+    /// 第三条是刻意收紧的：`Unmarked` 只代表「从未登记信任」，不是「本应用
+    /// 删除过的目录」。把外来实例文档当成重建目标会静默覆盖它的名称、内存、
+    /// 端口与启动配置，用户没有任何撤销入口。这类目录应走
+    /// `import_existing_server`（保留原文档）或实例管理页的显式信任。
+    ///
+    /// 目录归属以 [`dir_key`] 比较，与忽略名单的写入语义保持一致。
     async fn create_inner(&self, spec: InstanceSpec) -> Result<Instance, InstanceError> {
         // 全局互斥：接管分支用 update 覆盖既有文档，没有 create 的存在性检查兜底。
         let _ops = self.instance_ops.lock().await;
@@ -165,21 +195,27 @@ impl CoreInstanceService {
         let instance = Instance::new(spec)?;
         let scan = self.scan().await?;
 
-        // 同目录处置：受信任实例（即使目录被忽略）是真冲突；其余成为接管对象。
+        // 同目录处置：受信任实例（即使目录被忽略）是真冲突；只有本机忽略过的
+        // 目录才是接管对象——`Unmarked` 是外来文档，覆盖它等于丢失用户配置。
         let occupant = scan
             .classified
             .instances
             .iter()
             .find(|item| source_directories_equal(&item.instance.dir, &instance.directory));
-        if occupant.is_some_and(|item| {
-            item.state == TrustState::Trusted
-                || scan
-                    .registry
-                    .trusted_instances
-                    .iter()
-                    .any(|id| id == item.instance.document.id.as_str())
-        }) {
-            return Err(InstanceError::AlreadyExists);
+        if let Some(item) = occupant {
+            let id_trusted = scan
+                .registry
+                .trusted_instances
+                .iter()
+                .any(|id| id == item.instance.document.id.as_str());
+            let dir_ignored = scan
+                .registry
+                .ignored_dirs
+                .iter()
+                .any(|dir| dir_key(dir) == dir_key(&item.instance.dir));
+            if item.state == TrustState::Trusted || id_trusted || !dir_ignored {
+                return Err(InstanceError::AlreadyExists);
+            }
         }
         let occupied_dir = occupant.map(|item| item.instance.dir.clone());
         let previous = occupant.map(|item| item.instance.document.clone());
@@ -263,19 +299,17 @@ impl CoreInstanceService {
         // 名单登记（设置文件锁内）：非 `instances/` 下的目录登记为附加服务器目录，
         // 再一次性「解除忽略 + 登记信任」——分两步写会在失败时留下已解除忽略但
         // 仍未信任的中间态。登记失败时回滚已写文档。
-        let registration = async {
-            let mut manager = self.settings.lock_manager().await.map_err(internal_error)?;
-            if !is_managed_dir(&instance.directory, &manager.layout()) {
-                register_extra_dir(&mut manager, &instance.directory)
-                    .await
-                    .map_err(internal_error)?;
-            }
-            trust_and_unignore(&mut manager, instance.id.as_str(), &instance.directory)
-                .await
-                .map_err(internal_error)?;
-            Ok::<(), InstanceError>(())
-        }
-        .await;
+        let registration = self
+            .registry_access
+            .update(|layout, registry| {
+                if !is_managed_dir(&instance.directory, layout) {
+                    apply_register_extra_dir(registry, &instance.directory);
+                }
+                apply_trust_and_unignore(registry, instance.id.as_str(), &instance.directory);
+                Ok(())
+            })
+            .await
+            .map_err(internal_error);
         if let Err(error) = registration {
             // 接管场景不能删文档（会连同旧身份一起删掉），写回原文档。
             let rollback = match &previous {
@@ -329,14 +363,14 @@ impl CoreInstanceService {
 
         // 先忽略目录、再撤销信任：若忽略失败，信任仍在、实例仍受管——状态
         // 一致（不会出现「已不受信任但仍作为待处理实例被发现」的中间态）。
-        let mut manager = self.settings.lock_manager().await.map_err(internal_error)?;
-        ignore_dir(&mut manager, &dir)
+        self.registry_access
+            .update(|_, registry| {
+                apply_ignore_dir(registry, &dir);
+                apply_untrust(registry, id.as_str());
+                Ok(())
+            })
             .await
             .map_err(internal_error)?;
-        untrust_instance(&mut manager, id.as_str())
-            .await
-            .map_err(internal_error)?;
-        drop(manager);
 
         tracing::info!(
             target: "sealantern.application.instance",
@@ -403,60 +437,181 @@ impl CoreInstanceService {
             Err(problem) => return Err(discovery_problem_error(&problem)),
         }
 
-        let new_extra = !is_managed_dir(&target, &scan.layout);
-        let mut manager = self.settings.lock_manager().await.map_err(internal_error)?;
-        if new_extra {
-            register_extra_dir(&mut manager, &target)
-                .await
-                .map_err(internal_error)?;
-        }
-        if old_extra {
-            unregister_extra_dir(&mut manager, &item.instance.dir)
-                .await
-                .map_err(internal_error)?;
-        }
-        drop(manager);
+        self.registry_access
+            .update(|layout, registry| {
+                let mut changed = false;
+                if !is_managed_dir(&target, layout) {
+                    changed |= apply_register_extra_dir(registry, &target);
+                }
+                if old_extra {
+                    changed |= apply_unregister_extra_dir(registry, &item.instance.dir);
+                }
+                Ok(changed)
+            })
+            .await
+            .map_err(internal_error)?;
         Ok(())
+    }
+
+    /// 信任前的只读预检：不写 `sl.json`，不改名单。
+    ///
+    /// 预检只读，不持有实例操作锁；真正信任时会重新探查并校验，避免
+    /// 「检查完就被改」造成过期结果被写入。检查分两层：
+    /// - 文档层：`probe_dir` 已有校验（可解析、schema 版本、字段合法性）；
+    /// - 目录层：`inspect_server_artifact` 看目录里到底有什么服务器。
+    ///
+    /// 两者结论不一致（如配置说 `paper`、目录里是 `vanilla`）、启动目标不存在、
+    /// Java 路径失效等，都会变成 [`TrustIssue`]，由宿主提示用户修正后再信任。
+    async fn inspect_trust_inner(&self, id: &InstanceId) -> Result<TrustInspection, InstanceError> {
+        let scan = self.scan().await?;
+        let item = Self::find_classified(&scan.classified, id).ok_or(InstanceError::NotFound)?;
+        let dir = item.instance.dir.clone();
+        let origin = item.instance.origin;
+
+        // 复核文档仍有效：与 trust 同一套检查，保证预检看到的与实际登记的一致。
+        let discovered = match probe_dir(dir.clone(), origin).await {
+            Ok(discovered) if discovered.document.id.as_str() == id.as_str() => discovered,
+            Ok(_) => return Err(InstanceError::InvalidInput),
+            Err(problem) => return Err(discovery_problem_error(&problem)),
+        };
+
+        let draft = trust_draft_from_document(&discovered.document);
+        // 与创建/导入保持同一默认端口语义：文档里的端口即实例端口。
+        let spec = discovered.document.to_spec(dir.clone());
+
+        // 目录内容检查走阻塞线程池：会扫目录、读 jar 清单。
+        let artifact = inspect_artifact_for_trust(dir.clone()).await;
+
+        // 配置本身无法构成合法实例时，不抛错，而是把它包成一条阻断 issue：
+        // 宿主拿到的预检结果形状一致，可以直接展示「哪一条配置不合法」。
+        let issues = match Instance::new(spec) {
+            Ok(instance) => collect_trust_issues(&instance, &draft, &artifact),
+            Err(error) => vec![TrustIssue::new(TrustIssueCode::InvalidConfiguration).with_detail(
+                TrustIssueDetail::InvalidConfiguration { message: error.to_string() },
+            )],
+        };
+
+        tracing::info!(
+            target: "sealantern.application.instance",
+            id = %id.as_str(),
+            dir = %dir.display(),
+            issue_count = issues.len(),
+            "instance trust inspected"
+        );
+
+        Ok(TrustInspection {
+            id: id.as_str().to_string(),
+            directory: dir,
+            draft,
+            artifact,
+            issues,
+        })
     }
 
     /// 内部信任登记：要求实例在本次扫描中身份有效（`sl.json` 可解析通过）。
     ///
     /// 与 `import_existing_server` 的「已验证条目」分支同源：先 `probe_dir`
     /// 确认文档身份，再登记信任——绝不凭一个未经验证的 id 写名单。
-    async fn trust_inner(&self, id: &InstanceId) -> Result<(), InstanceError> {
+    ///
+    /// 请求携带 `apply` 时，先按草案重写可编辑字段（id / 目录 / 别名 / 时间戳 /
+    /// 定时任务 / 元数据保持原样），再登记信任；登记失败时把文档写回原内容。
+    async fn trust_inner(&self, request: TrustRequest) -> Result<(), InstanceError> {
         // 全局互斥：与 reassign 等名单维护操作串行化。持锁完成「扫描 → 探查
-        // → 登记」全程，否则 reassign 会在探查与登记之间改掉文档 id，导致
-        // 这里登记到过期 id。
+        // → 写文档 → 登记」全程，否则 reassign 会在探查与登记之间改掉文档 id，
+        // 导致这里登记到过期 id。
         let _ops = self.instance_ops.lock().await;
 
+        let id = InstanceId::new(request.id.clone())?;
         let scan = self.scan().await?;
-        let item = Self::find_classified(&scan.classified, id).ok_or(InstanceError::NotFound)?;
+        let item = Self::find_classified(&scan.classified, &id).ok_or(InstanceError::NotFound)?;
         let origin = item.instance.origin;
         let dir = item.instance.dir.clone();
 
-        // 已信任：幂等返回，不做多余写盘。
-        if item.state == TrustState::Trusted {
-            return Ok(());
-        }
         // 复核文档仍有效（持锁后并发写已被排除，此处兜底外部改动）。
-        match probe_dir(dir.clone(), origin).await {
-            Ok(discovered) if discovered.document.id.as_str() == id.as_str() => {}
+        let discovered = match probe_dir(dir.clone(), origin).await {
+            Ok(discovered) if discovered.document.id.as_str() == id.as_str() => discovered,
             Ok(_) => return Err(InstanceError::InvalidInput),
             Err(problem) => return Err(discovery_problem_error(&problem)),
+        };
+
+        // 有确认后的配置：先写文档，写失败则整个信任操作失败（名单未动）。
+        let document_path = DocumentStore::path_for(&dir);
+        // 信任前跑一次与预检相同的检查：阻断项直接拒绝（后端独立防线），
+        // 警告项随信任写入 unverified_trust，供界面标记「没通过预检」。
+        let draft_for_issues = request
+            .apply
+            .clone()
+            .unwrap_or_else(|| trust_draft_from_document(&discovered.document));
+        let spec = match &request.apply {
+            Some(draft) => apply_trust_draft(draft, &discovered.document, dir.clone())?,
+            None => discovered.document.to_spec(dir.clone()),
+        };
+        let instance = Instance::new(spec)?;
+        let artifact = inspect_artifact_for_trust(dir.clone()).await;
+        let issues = collect_trust_issues(&instance, &draft_for_issues, &artifact);
+        if issues.iter().any(|issue| issue.code.is_blocking()) {
+            return Err(InstanceError::InvalidInput);
+        }
+        let warning_codes: Vec<TrustIssueCode> = issues
+            .iter()
+            .filter(|issue| !issue.code.is_blocking())
+            .map(|issue| issue.code)
+            .collect();
+
+        let mut applied = false;
+        if request.apply.is_some() {
+            let mut document = InstanceDocument::try_from_instance(&instance).map_err(doc_error)?;
+            let mut store = DocumentStore::load(document_path.clone())
+                .await
+                .map_err(doc_error)?;
+            store
+                .update(|current| {
+                    // 定时任务、最近启动与元数据由运行期写入，确认配置不得回退它们。
+                    keep_runtime_fields(&mut document, current);
+                    *current = document;
+                    Ok(true)
+                })
+                .await
+                .map_err(doc_error)?;
+            applied = true;
         }
 
-        // 显式信任即用户处置：单次写入内解除忽略 + 登记信任（原子），避免
-        // 两步之间失败留下「已解除忽略但仍未信任」的中间态。
-        let mut manager = self.settings.lock_manager().await.map_err(internal_error)?;
-        trust_and_unignore(&mut manager, id.as_str(), &dir)
+        // 显式信任即用户处置：单次写入内解除忽略 + 登记信任，并同步预检记录。
+        let registration = self
+            .registry_access
+            .update(|_, registry| {
+                apply_trust_and_unignore(registry, id.as_str(), &dir);
+                if warning_codes.is_empty() {
+                    apply_verified_trust(registry, id.as_str());
+                } else {
+                    apply_unverified_trust(registry, id.as_str(), &warning_codes, unix_now_secs());
+                }
+                Ok(())
+            })
             .await
-            .map_err(internal_error)?;
-        drop(manager);
+            .map_err(internal_error);
+
+        if let Err(error) = registration {
+            // 已写文档就写回原内容：否则会留下「配置已改但未信任」的残留。
+            if applied
+                && let Err(rollback) = restore_document(&document_path, &discovered.document).await
+            {
+                tracing::warn!(
+                    target: "sealantern.application.instance",
+                    id = %id.as_str(),
+                    dir = %dir.display(),
+                    error = %rollback,
+                    "failed to roll back instance document after trust registration failure"
+                );
+            }
+            return Err(error);
+        }
 
         tracing::info!(
             target: "sealantern.application.instance",
             id = %id.as_str(),
             dir = %dir.display(),
+            config_applied = applied,
             "instance trusted"
         );
         Ok(())
@@ -468,11 +623,13 @@ impl CoreInstanceService {
     /// 「忽略这个提示」就永远做不到。
     async fn ignore_dir_inner(&self, path: &str) -> Result<(), InstanceError> {
         let target = parse_dir_path(path)?;
-        let mut manager = self.settings.lock_manager().await.map_err(internal_error)?;
-        ignore_dir(&mut manager, &target)
+        self.registry_access
+            .update(|_, registry| {
+                apply_ignore_dir(registry, &target);
+                Ok(())
+            })
             .await
             .map_err(internal_error)?;
-        drop(manager);
 
         tracing::info!(
             target: "sealantern.application.instance",
@@ -485,11 +642,13 @@ impl CoreInstanceService {
     /// 内部解除忽略：仅维护名单，不做文件系统探查（目录可能已被删除）。
     async fn unignore_dir_inner(&self, path: &str) -> Result<(), InstanceError> {
         let target = parse_dir_path(path)?;
-        let mut manager = self.settings.lock_manager().await.map_err(internal_error)?;
-        unignore_dir(&mut manager, &target)
+        self.registry_access
+            .update(|_, registry| {
+                apply_unignore_dir(registry, &target);
+                Ok(())
+            })
             .await
             .map_err(internal_error)?;
-        drop(manager);
         Ok(())
     }
 
@@ -516,7 +675,7 @@ impl CoreInstanceService {
 
         // 扫描一次，取「已知目录集合」与名单快照；后续校验与冲突检查复用。
         let scan = self.scan().await?;
-        let registry = self.settings.registry().await.map_err(internal_error)?;
+        let registry = scan.registry.clone();
 
         // 目标必须属于已知集合：已发现实例目录，或问题条目涉及的目录
         // （重复组成员只在这里可见）。否则拒绝——避免凭任意路径改写无关文档。
@@ -609,8 +768,11 @@ impl CoreInstanceService {
             .iter()
             .any(|item| item.instance.document.id.as_str() == old_id.as_str());
         if !old_id_still_live {
-            let mut manager = self.settings.lock_manager().await.map_err(internal_error)?;
-            untrust_instance(&mut manager, old_id.as_str())
+            self.registry_access
+                .update(|_, registry| {
+                    apply_untrust(registry, old_id.as_str());
+                    Ok(())
+                })
                 .await
                 .map_err(internal_error)?;
         }
@@ -637,7 +799,11 @@ impl CoreInstanceService {
     ) -> Result<Instance, InstanceError> {
         validate_source_directory(&request.source_directory)?;
 
-        let layout = self.settings.layout().await.map_err(internal_error)?;
+        let (layout, _) = self
+            .registry_access
+            .snapshot()
+            .await
+            .map_err(internal_error)?;
         let origin = if is_managed_dir(&request.source_directory, &layout) {
             DiscoveryOrigin::Managed
         } else {
@@ -675,16 +841,20 @@ impl CoreInstanceService {
                 let instance = Instance::new(spec).map_err(InstanceError::from)?;
 
                 // 名单操作统一用探查得到的真实目录（请求可能是符号链接别名）。
-                let mut manager = self.settings.lock_manager().await.map_err(internal_error)?;
-                if !is_managed_dir(&discovered.dir, &manager.layout()) {
-                    register_extra_dir(&mut manager, &discovered.dir)
-                        .await
-                        .map_err(internal_error)?;
-                }
-                trust_and_unignore(&mut manager, discovered.document.id.as_str(), &discovered.dir)
+                self.registry_access
+                    .update(|layout, registry| {
+                        if !is_managed_dir(&discovered.dir, layout) {
+                            apply_register_extra_dir(registry, &discovered.dir);
+                        }
+                        apply_trust_and_unignore(
+                            registry,
+                            discovered.document.id.as_str(),
+                            &discovered.dir,
+                        );
+                        Ok(())
+                    })
                     .await
                     .map_err(internal_error)?;
-                drop(manager);
 
                 Ok(instance)
             }
@@ -765,6 +935,9 @@ impl InstanceService for CoreInstanceService {
             pending,
             problems,
             orphan_trusted_ids: scan.orphan_trusted_ids,
+            extra_server_dirs: scan.registry.extra_server_dirs.clone(),
+            ignored_dirs: scan.registry.ignored_dirs.clone(),
+            unverified_trust: scan.registry.unverified_trust.clone(),
         })
     }
 
@@ -802,21 +975,29 @@ impl InstanceService for CoreInstanceService {
             })
     }
 
-    async fn trust(&self, id: &InstanceId) -> Result<(), InstanceServiceError> {
-        self.trust_inner(id)
+    async fn inspect_trust(
+        &self,
+        id: &InstanceId,
+    ) -> Result<TrustInspection, InstanceServiceError> {
+        self.inspect_trust_inner(id)
+            .await
+            .map_err(InstanceServiceError::from)
+    }
+
+    async fn trust(&self, request: TrustRequest) -> Result<(), InstanceServiceError> {
+        self.trust_inner(request)
             .await
             .map_err(InstanceServiceError::from)
     }
 
     async fn untrust(&self, id: &InstanceId) -> Result<(), InstanceServiceError> {
-        let mut manager = self
-            .settings
-            .lock_manager()
+        self.registry_access
+            .update(|_, registry| {
+                apply_untrust(registry, id.as_str());
+                Ok(())
+            })
             .await
-            .map_err(|e| InstanceServiceError::from(internal_error(e)))?;
-        untrust_instance(&mut manager, id.as_str())
-            .await
-            .map_err(|e| InstanceServiceError::from(internal_error(e)))?;
+            .map_err(|error| InstanceServiceError::from(internal_error(error)))?;
         Ok(())
     }
 
@@ -830,6 +1011,38 @@ impl InstanceService for CoreInstanceService {
         self.unignore_dir_inner(path)
             .await
             .map_err(InstanceServiceError::from)
+    }
+
+    async fn add_extra_dir(&self, path: &str) -> Result<(), InstanceServiceError> {
+        let dir = parse_dir_path(path)?;
+        if !dir.is_absolute()
+            || !tokio::fs::metadata(&dir)
+                .await
+                .is_ok_and(|metadata| metadata.is_dir())
+        {
+            return Err(InstanceError::InvalidInput.into());
+        }
+
+        self.registry_access
+            .update(|_, registry| {
+                apply_register_extra_dir(registry, &dir);
+                Ok(())
+            })
+            .await
+            .map_err(internal_error)?;
+        Ok(())
+    }
+
+    async fn remove_extra_dir(&self, path: &str) -> Result<(), InstanceServiceError> {
+        let dir = parse_dir_path(path)?;
+        self.registry_access
+            .update(|_, registry| {
+                apply_unregister_extra_dir(registry, &dir);
+                Ok(())
+            })
+            .await
+            .map_err(internal_error)?;
+        Ok(())
     }
 
     async fn reassign_id(
@@ -849,10 +1062,11 @@ impl InstanceService for CoreInstanceService {
         // run_path 缺省时落到主资源 `instances/` 容器（子目录由派生步生成）。
         if request.run_path.as_os_str().is_empty() {
             request.run_path = self
-                .settings
-                .layout()
+                .registry_access
+                .snapshot()
                 .await
                 .map_err(|e| InstanceServiceError::from(internal_error(e)))?
+                .0
                 .instances_dir();
         }
         // run_path 的语义是「实例存放位置」而非最终目录：先派生实例独占子目录再规划。
@@ -1009,7 +1223,7 @@ fn internal_error(error: impl std::fmt::Display) -> InstanceError {
     InstanceError::Internal(error.to_string())
 }
 
-/// 解析忽略名单 / 重分配操作传入的目录字符串。
+/// 解析实例注册表操作传入的目录字符串。
 ///
 /// 只做非空校验，不要求目录存在——被忽略的目录可能早已被删除，用户仍需要
 /// 能把它移出名单。路径的规范化（消 `.`/`..`、统一分隔符）由 feature 层的
@@ -1031,6 +1245,14 @@ fn parse_dir_path(path: &str) -> Result<PathBuf, InstanceError> {
 fn keep_runtime_fields(target: &mut InstanceDocument, current: &mut InstanceDocument) {
     target.last_started_at_unix_secs = current.last_started_at_unix_secs;
     target.server_metadata = current.server_metadata.take();
+}
+
+/// 当前 Unix 秒；系统时间早于纪元时按 0 处理，不 panic。
+fn unix_now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0)
 }
 
 /// 把文档写回指定路径（锁内整体替换），供接管场景回滚：与 `create` 不同，
@@ -1075,6 +1297,304 @@ fn discovery_problem_error(problem: &DiscoveryProblem) -> InstanceError {
         | DiscoveryProblem::UnsupportedSchemaVersion { .. }
         | DiscoveryProblem::DuplicateId { .. }
         | DiscoveryProblem::DuplicateDirAlias { .. } => InstanceError::InvalidInput,
+    }
+}
+
+/// 用草案覆盖既有文档的可编辑字段，产出待校验的实例规格。
+///
+/// 只取草案里的名称、端口、内存、Java、JVM 参数、启动与核心描述；
+/// id、目录、别名、创建/启动时间、元数据一律沿用原文档，定时任务由
+/// 调用方在文档层保留。启动目标在草案里是相对实例目录的路径（与实际
+/// `sl.json` 存储形态一致），此处在换算为完整路径后由 core 校验。
+fn apply_trust_draft(
+    draft: &TrustDraft,
+    existing: &InstanceDocument,
+    directory: PathBuf,
+) -> Result<InstanceSpec, InstanceError> {
+    let mut spec = existing.to_spec(directory.clone());
+    spec.name = draft.name.trim().to_string();
+    spec.port = draft.port;
+    spec.max_memory_mib = draft.max_memory_mib;
+    spec.min_memory_mib = draft.min_memory_mib;
+    spec.core_type = draft.core_type.clone();
+    spec.core_version = draft.core_version.clone();
+    spec.game_version = draft.game_version.clone();
+    spec.launch.startup_mode = StartupMode::parse(&draft.startup_mode)?;
+    if spec.launch.startup_mode == StartupMode::Custom {
+        spec.launch.startup_target = None;
+        spec.launch.custom_command = draft.custom_command.clone();
+        spec.launch.custom_executable = draft.custom_executable.clone();
+        spec.launch.custom_arguments = draft.custom_arguments.clone();
+    } else {
+        spec.launch.startup_target = draft
+            .startup_target
+            .as_ref()
+            .map(|target| directory.join(target));
+        spec.launch.custom_command = None;
+        spec.launch.custom_executable = None;
+        spec.launch.custom_arguments.clear();
+    }
+    spec.launch.java_executable = draft.java_executable.clone();
+    spec.launch.jvm_arguments = draft.jvm_arguments.clone();
+    // core 字段校验：端口非 0、内存范围、启动模式与目标一致性。
+    Instance::new(spec.clone())?;
+    Ok(spec)
+}
+
+/// 从既有 `sl.json` 提取可编辑草案。
+fn trust_draft_from_document(document: &InstanceDocument) -> TrustDraft {
+    let startup = &document.startup;
+    TrustDraft {
+        name: document.name.clone(),
+        port: startup.port,
+        max_memory_mib: startup.memory_mib.max,
+        min_memory_mib: startup.memory_mib.min,
+        java_executable: startup.java_path.clone(),
+        jvm_arguments: startup.jvm_args.clone(),
+        startup_mode: startup.mode.as_str().to_string(),
+        startup_target: startup.target.clone(),
+        custom_command: startup.custom_command.clone(),
+        custom_executable: startup.custom_executable.clone(),
+        custom_arguments: startup.custom_arguments.clone(),
+        core_type: document.core.core_type.clone(),
+        core_version: document.core.version.clone(),
+        game_version: document.mc_version.clone().unwrap_or_default(),
+    }
+}
+
+/// 检查实例目录里的实际服务器构件；检查本身失败时仍返回结果，把原因写进
+/// `artifact.error`。这样「识别不到构件」与「检查失败」在宿主侧可以区分。
+async fn inspect_artifact_for_trust(directory: PathBuf) -> Option<ArtifactInspection> {
+    let inspected = tokio::time::timeout(
+        std::time::Duration::from_secs(20),
+        tokio::task::spawn_blocking(move || {
+            inspect_server_artifact(&directory, &InspectionOptions::default())
+        }),
+    )
+    .await;
+
+    match inspected {
+        Ok(Ok(Ok(report))) => Some(ArtifactInspection {
+            recognized: !report.launches.is_empty()
+                || report.identity.implementation.value.is_some(),
+            detected_core_type: report
+                .identity
+                .implementation
+                .value
+                .as_ref()
+                .map(|product| product.key.clone()),
+            detected_mc_version: report
+                .minecraft
+                .as_ref()
+                .and_then(|info| info.version.value.clone()),
+            required_java_major: report.java.required_major.value,
+            launch_candidates: report
+                .launches
+                .iter()
+                .enumerate()
+                .filter_map(|(index, launch)| trust_launch_candidate(launch, index))
+                .collect(),
+            error: None,
+        }),
+        Ok(Ok(Err(error))) => Some(ArtifactInspection {
+            recognized: false,
+            error: Some(error.to_string()),
+            ..ArtifactInspection::default()
+        }),
+        // 检查任务被取消或 panic：这是基础设施问题，不当作「目录不对」。
+        Ok(Err(error)) => Some(ArtifactInspection {
+            recognized: false,
+            error: Some(format!("server inspection task failed: {error}")),
+            ..ArtifactInspection::default()
+        }),
+        Err(_) => Some(ArtifactInspection {
+            recognized: false,
+            error: Some("server inspection timed out".to_string()),
+            ..ArtifactInspection::default()
+        }),
+    }
+}
+
+/// 把检查报告里的启动候选映射为契约候选。
+///
+/// 只映射当前 `LocalLaunch` 能表达的两种目标（jar 与脚本）；`main_class`、
+/// `argument_files` 无法用现有模型表达，映射它们会导致启动时丢失参数，因此
+/// 不提供给宿主选择。
+fn trust_launch_candidate(
+    launch: &sealantern_core::provisioning::server_inspection::Attributed<
+        sealantern_core::provisioning::server_inspection::LaunchProfile,
+    >,
+    index: usize,
+) -> Option<TrustLaunchCandidate> {
+    use sealantern_core::provisioning::server_inspection::LaunchTarget;
+
+    let profile = &launch.value;
+    let (mode, path, kind_label): (&str, PathBuf, &str) = match &profile.target {
+        LaunchTarget::Jar { path } => {
+            // 带程序参数的 jar 无法由 `LocalLaunch` 还原，不能作为候选。
+            if !profile.program_arguments.is_empty() {
+                return None;
+            }
+            ("jar", path.clone(), "JAR")
+        }
+        LaunchTarget::Script { path } => {
+            let extension = path
+                .extension()
+                .map(|ext| ext.to_string_lossy().to_ascii_lowercase())
+                .unwrap_or_default();
+            let mode = match extension.as_str() {
+                "bat" | "cmd" => "bat",
+                "sh" => "sh",
+                "ps1" => "ps1",
+                _ => return None,
+            };
+            (mode, path.clone(), "Script")
+        }
+        // 现有模型无法表达这两类目标。
+        LaunchTarget::MainClass { .. } | LaunchTarget::ArgumentFiles { .. } => return None,
+    };
+
+    let file_name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.display().to_string());
+
+    Some(TrustLaunchCandidate {
+        id: profile.id.clone(),
+        mode: mode.to_string(),
+        label: format!("{kind_label}: {file_name}"),
+        detail: format!("Platform: {:?}", profile.platform).to_lowercase(),
+        path,
+        recommended: 100 - (index as i32) * 10,
+    })
+}
+
+/// 逐项比对「配置」与「目录实际内容」，产出预检问题清单。
+fn collect_trust_issues(
+    instance: &Instance,
+    draft: &TrustDraft,
+    artifact: &Option<ArtifactInspection>,
+) -> Vec<TrustIssue> {
+    let mut issues = Vec::new();
+
+    if draft.port == 0 {
+        issues.push(TrustIssue::new(TrustIssueCode::InvalidPort).on_field("port"));
+    }
+    if draft.max_memory_mib != 0
+        && draft.min_memory_mib != 0
+        && draft.min_memory_mib > draft.max_memory_mib
+    {
+        issues.push(
+            TrustIssue::new(TrustIssueCode::InvalidMemoryRange)
+                .on_field("min_memory_mib")
+                .with_detail(TrustIssueDetail::MemoryRange {
+                    min_memory_mib: draft.min_memory_mib,
+                    max_memory_mib: draft.max_memory_mib,
+                }),
+        );
+    }
+
+    // 启动配置：目标必须存在、且必须落在实例目录内。
+    match instance.launch.startup_mode {
+        StartupMode::Custom => {
+            let has_command = instance
+                .launch
+                .custom_command
+                .as_deref()
+                .is_some_and(|command| !command.trim().is_empty());
+            if !has_command && instance.launch.custom_executable.is_none() {
+                issues.push(
+                    TrustIssue::new(TrustIssueCode::CustomCommandMissing)
+                        .on_field("custom_command"),
+                );
+            }
+        }
+        _ => {
+            if let Some(target) = &instance.launch.startup_target {
+                if !target.starts_with(&instance.directory) {
+                    issues.push(
+                        TrustIssue::new(TrustIssueCode::StartupTargetOutsideDirectory)
+                            .on_field("startup_target")
+                            .with_detail(TrustIssueDetail::Path { path: target.clone() }),
+                    );
+                } else if !target.exists() {
+                    issues.push(
+                        TrustIssue::new(TrustIssueCode::StartupTargetMissing)
+                            .on_field("startup_target")
+                            .with_detail(TrustIssueDetail::Path { path: target.clone() }),
+                    );
+                }
+            }
+        }
+    }
+
+    // Java：指定了路径就要求存在；目录里有构件就比对主版本。
+    if let Some(java) = &instance.launch.java_executable
+        && !java.exists()
+    {
+        issues.push(
+            TrustIssue::new(TrustIssueCode::JavaExecutableMissing)
+                .on_field("java_executable")
+                .with_detail(TrustIssueDetail::Path { path: java.clone() }),
+        );
+    }
+
+    if let Some(artifact) = artifact {
+        if let Some(required) = artifact.required_java_major {
+            let required = u32::from(required);
+            if let Some(java) = &instance.launch.java_executable
+                && let Some(actual) = detect_java_major(java)
+                && actual < required
+            {
+                issues.push(
+                    TrustIssue::new(TrustIssueCode::JavaVersionTooLow)
+                        .on_field("java_executable")
+                        .with_detail(TrustIssueDetail::JavaVersion { required, actual }),
+                );
+            }
+        }
+
+        // 只有在检查成功、且确实什么都没识别出来时才提示「目录不是服务器」。
+        if artifact.error.is_none() && !artifact.recognized {
+            issues.push(TrustIssue::new(TrustIssueCode::ArtifactUnrecognized));
+        }
+
+        // 配置与目录内容不一致：可能是从别的机器拷来的 sl.json。
+        if let (Some(detected), configured) = (&artifact.detected_core_type, draft.core_type.trim())
+            && !configured.is_empty()
+            && !detected.is_empty()
+            && !detected.eq_ignore_ascii_case(configured)
+        {
+            issues.push(
+                TrustIssue::new(TrustIssueCode::CoreTypeMismatch)
+                    .on_field("core_type")
+                    .with_detail(TrustIssueDetail::CoreType {
+                        configured: configured.to_string(),
+                        detected: detected.clone(),
+                    }),
+            );
+        }
+    }
+
+    issues
+}
+
+/// 从 Java 安装目录的 `release` 元数据中取主版本号，不执行未信任目录配置的程序。
+fn detect_java_major(java: &Path) -> Option<u32> {
+    let java_home = java.parent()?.parent()?;
+    let release = std::fs::read_to_string(java_home.join("release")).ok()?;
+    let version = release
+        .lines()
+        .find_map(|line| line.strip_prefix("JAVA_VERSION=\""))?
+        .strip_suffix('"')?;
+
+    let mut parts = version.split(['.', '_', '-', '+']);
+    let first = parts.next()?.parse::<u32>().ok()?;
+    if first == 1 {
+        // `1.8.0` 语义上是 Java 8。
+        parts.next()?.parse::<u32>().ok()
+    } else {
+        Some(first)
     }
 }
 
@@ -1155,7 +1675,7 @@ mod tests {
     use sealantern_core::instance::{LocalLaunch, StartupMode};
     use sealantern_core::provisioning::ImportExistingServerRequest;
     use sealantern_feature::config::SettingsManager;
-    use sealantern_feature::config::instance::trust_instance;
+    use sealantern_feature::config::instance::apply_trust;
 
     use sealantern_contract::InstanceServiceError;
 
@@ -1200,6 +1720,49 @@ mod tests {
                 jvm_arguments: Vec::new(),
             },
         }
+    }
+
+    #[test]
+    fn java_release_metadata_is_read_without_running_the_executable() {
+        let root = tempfile::tempdir().expect("temp dir");
+        let home = root.path().join("jdk");
+        let java = home
+            .join("bin")
+            .join(if cfg!(windows) { "java.exe" } else { "java" });
+        fs::create_dir_all(java.parent().unwrap()).expect("create bin directory");
+        fs::write(&java, b"not an executable").expect("create inert java placeholder");
+        fs::write(home.join("release"), "JAVA_VERSION=\"21.0.2\"\n").expect("write release file");
+
+        assert_eq!(detect_java_major(&java), Some(21));
+    }
+
+    #[test]
+    fn trust_draft_clears_fields_that_do_not_match_the_selected_startup_mode() {
+        let root = tempfile::tempdir().expect("temp dir");
+        let existing = sample_spec(root.path(), "mode-switch");
+        let directory = existing.directory.clone();
+        let document = InstanceDocument::try_from_instance(
+            &Instance::new(existing).expect("valid source instance"),
+        )
+        .expect("document");
+
+        let mut jar_draft = trust_draft_from_document(&document);
+        jar_draft.startup_mode = "jar".into();
+        jar_draft.startup_target = Some("server.jar".into());
+        jar_draft.custom_command = Some("stale command".into());
+        jar_draft.custom_arguments = vec!["--stale".into()];
+        let jar_spec = apply_trust_draft(&jar_draft, &document, directory.clone())
+            .expect("JAR draft should discard stale custom fields");
+        assert!(jar_spec.launch.custom_command.is_none());
+        assert!(jar_spec.launch.custom_arguments.is_empty());
+
+        let mut custom_draft = trust_draft_from_document(&document);
+        custom_draft.startup_mode = "custom".into();
+        custom_draft.startup_target = Some("stale.jar".into());
+        custom_draft.custom_command = Some("echo trusted".into());
+        let custom_spec = apply_trust_draft(&custom_draft, &document, directory)
+            .expect("custom draft should discard stale startup target");
+        assert!(custom_spec.launch.startup_target.is_none());
     }
 
     #[tokio::test]
@@ -1282,6 +1845,53 @@ mod tests {
         assert_eq!(discovery.trusted.len(), 1);
         assert!(discovery.pending.is_empty());
         assert!(discovery.orphan_trusted_ids.is_empty());
+    }
+
+    #[tokio::test]
+    async fn create_rejects_an_unmarked_directory_instead_of_overwriting_it() {
+        // 外来实例文档（合法 sl.json、从未登记信任）：创建不得接管。
+        // 接管会把名称/内存/端口/启动配置全部换成新规格，用户无从撤销。
+        let root = tempfile::tempdir().expect("temp dir");
+        let service = test_service(root.path()).await;
+        let dir = root.path().join("instances").join("foreign");
+
+        let mut spec = sample_spec(root.path(), "foreign");
+        spec.directory = dir.clone();
+        spec.launch.startup_target = Some(dir.join("server.jar"));
+        let created = service.create(spec).await.expect("create");
+
+        // 撤销信任：文档保留、目录不在忽略名单 → Unmarked。
+        service.untrust(&created.id).await.expect("untrust");
+        let mut store = DocumentStore::load(DocumentStore::path_for(&dir))
+            .await
+            .expect("load document");
+        store
+            .update(|document| {
+                document.name = "keep-this-name".into();
+                Ok(true)
+            })
+            .await
+            .expect("rename document");
+        let before = store.get().clone();
+
+        // 同目录、新规格再创建一次：应拒绝，而不是覆盖文档。
+        let mut spec = sample_spec(root.path(), "fresh-id");
+        spec.directory = dir.clone();
+        spec.launch.startup_target = Some(dir.join("server.jar"));
+        spec.name = "overwritten".into();
+        spec.max_memory_mib = 4096;
+
+        assert_eq!(service.create(spec).await, Err(InstanceServiceError::AlreadyExists));
+
+        let after = DocumentStore::load(DocumentStore::path_for(&dir))
+            .await
+            .expect("reload document");
+        assert_eq!(after.get(), &before, "Unmarked 目录不能被创建静默覆盖");
+        assert_eq!(after.get().name, "keep-this-name");
+        assert!(service.list().await.expect("list").is_empty());
+        let discovery = service.discovery().await.expect("discovery");
+        assert!(discovery.trusted.is_empty());
+        assert_eq!(discovery.pending.len(), 1);
     }
 
     #[tokio::test]
@@ -1523,6 +2133,16 @@ mod tests {
             .expect("write sl.json");
     }
 
+    /// 读回 `settings.json` 的注册表分区。
+    async fn settings_registry(root: &Path) -> InstanceRegistrySection {
+        let text = tokio::fs::read_to_string(root.join("settings.json"))
+            .await
+            .expect("read settings.json");
+        let settings: sealantern_contract::settings::AppSettings =
+            serde_json::from_str(&text).expect("parse settings.json");
+        settings.registry
+    }
+
     /// 把测试目录转成命令参数用的字符串。
     ///
     /// 断言为 UTF-8 而非 `to_string_lossy`：后者会把非 UTF-8 分量静默替换成
@@ -1557,7 +2177,10 @@ mod tests {
         assert_eq!(discovery.pending[0].instance_id, "alpha");
 
         // 信任 → 转入已管理。
-        service.trust(&id).await.expect("trust");
+        service
+            .trust(TrustRequest::without_changes(id.as_str()))
+            .await
+            .expect("trust");
         let discovery = service.discovery().await.expect("discovery");
         assert_eq!(discovery.trusted.len(), 1);
         assert!(discovery.pending.is_empty());
@@ -1567,6 +2190,257 @@ mod tests {
         let discovery = service.discovery().await.expect("discovery");
         assert!(discovery.trusted.is_empty());
         assert_eq!(discovery.pending.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn inspect_trust_reports_a_missing_startup_target() {
+        // 配置里写了 server.jar，但目录里没有该文件：预检要能指出来。
+        let root = tempfile::tempdir().expect("temp dir");
+        let dir = root.path().join("instances").join("delta");
+        write_sl_json(&dir, "delta").await;
+        let service = test_service(root.path()).await;
+        let id = InstanceId::new("delta").expect("valid id");
+
+        let inspection = service.inspect_trust(&id).await.expect("inspect");
+        assert_eq!(inspection.id, "delta");
+        assert_eq!(inspection.directory, dir);
+        assert_eq!(inspection.draft.name, "server-delta");
+        assert!(
+            inspection
+                .issues
+                .iter()
+                .any(|issue| issue.code == TrustIssueCode::StartupTargetMissing),
+            "missing server.jar must be reported: {:?}",
+            inspection.issues
+        );
+        // 目标缺失属于警告：用户知情后仍可信任。
+        assert!(!inspection.has_blocking_issue());
+    }
+
+    #[tokio::test]
+    async fn inspect_trust_does_not_write_any_state() {
+        // 预检必须完全只读：文档与名单都不能变。
+        let root = tempfile::tempdir().expect("temp dir");
+        let dir = root.path().join("instances").join("epsilon");
+        write_sl_json(&dir, "epsilon").await;
+        let service = test_service(root.path()).await;
+        let id = InstanceId::new("epsilon").expect("valid id");
+
+        let before = tokio::fs::read(DocumentStore::path_for(&dir))
+            .await
+            .expect("read sl.json");
+        service.inspect_trust(&id).await.expect("inspect");
+        let after = tokio::fs::read(DocumentStore::path_for(&dir))
+            .await
+            .expect("read sl.json");
+        assert_eq!(before, after, "inspection must not touch sl.json");
+
+        let discovery = service.discovery().await.expect("discovery");
+        assert!(discovery.trusted.is_empty());
+        assert_eq!(discovery.pending.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn inspect_trust_reports_unknown_instance() {
+        let root = tempfile::tempdir().expect("temp dir");
+        let service = test_service(root.path()).await;
+        let ghost = InstanceId::new("ghost").expect("valid id");
+
+        assert_eq!(
+            service.inspect_trust(&ghost).await,
+            Err(InstanceServiceError::InstanceNotFound)
+        );
+    }
+
+    #[tokio::test]
+    async fn trust_with_a_draft_persists_the_corrected_config() {
+        // 用户在确认表单里改了名称、内存与端口：信任后这些要落盘，
+        // 而身份字段（id / 目录 / 创建时间）与运行期字段必须保留。
+        let root = tempfile::tempdir().expect("temp dir");
+        let dir = root.path().join("instances").join("zeta");
+        write_sl_json(&dir, "zeta").await;
+
+        // 造一个运行期写入的时间戳，确认信任不会把它冲掉。
+        let mut store = DocumentStore::load(DocumentStore::path_for(&dir))
+            .await
+            .expect("load document");
+        store
+            .update(|document| {
+                document.created_at_unix_secs = Some(1_700_000_000);
+                Ok(true)
+            })
+            .await
+            .expect("seed runtime fields");
+
+        let service = test_service(root.path()).await;
+        let id = InstanceId::new("zeta").expect("valid id");
+        let mut draft = service.inspect_trust(&id).await.expect("inspect").draft;
+        draft.name = "renamed-by-trust".into();
+        draft.max_memory_mib = 8192;
+        draft.min_memory_mib = 2048;
+        draft.port = 25566;
+
+        service
+            .trust(TrustRequest { id: "zeta".into(), apply: Some(draft) })
+            .await
+            .expect("trust with draft");
+
+        let stored = DocumentStore::load(DocumentStore::path_for(&dir))
+            .await
+            .expect("reload document");
+        let document = stored.get();
+        assert_eq!(document.name, "renamed-by-trust");
+        assert_eq!(document.startup.memory_mib.max, 8192);
+        assert_eq!(document.startup.memory_mib.min, 2048);
+        assert_eq!(document.startup.port, 25566);
+        // 身份与运行期字段保持原样。
+        assert_eq!(document.id.as_str(), "zeta");
+        assert_eq!(document.created_at_unix_secs, Some(1_700_000_000));
+
+        let discovery = service.discovery().await.expect("discovery");
+        assert_eq!(discovery.trusted.len(), 1);
+        assert_eq!(discovery.trusted[0].name, "renamed-by-trust");
+    }
+
+    #[tokio::test]
+    async fn trust_without_a_draft_keeps_the_document_unchanged() {
+        let root = tempfile::tempdir().expect("temp dir");
+        let dir = root.path().join("instances").join("eta");
+        write_sl_json(&dir, "eta").await;
+        let service = test_service(root.path()).await;
+
+        let before = tokio::fs::read(DocumentStore::path_for(&dir))
+            .await
+            .expect("read sl.json");
+        service
+            .trust(TrustRequest::without_changes("eta"))
+            .await
+            .expect("trust");
+        let after = tokio::fs::read(DocumentStore::path_for(&dir))
+            .await
+            .expect("read sl.json");
+        assert_eq!(before, after, "trust without apply must not rewrite sl.json");
+    }
+
+    #[tokio::test]
+    async fn trust_rejects_a_draft_with_an_invalid_memory_range() {
+        // 后端必须独立拒绝非法配置：前端表单只是便利。
+        let root = tempfile::tempdir().expect("temp dir");
+        let dir = root.path().join("instances").join("theta");
+        write_sl_json(&dir, "theta").await;
+        let service = test_service(root.path()).await;
+        let id = InstanceId::new("theta").expect("valid id");
+
+        let mut draft = service.inspect_trust(&id).await.expect("inspect").draft;
+        draft.min_memory_mib = 4096;
+        draft.max_memory_mib = 1024;
+
+        assert_eq!(
+            service
+                .trust(TrustRequest { id: "theta".into(), apply: Some(draft) })
+                .await,
+            Err(InstanceServiceError::InvalidInput)
+        );
+
+        // 文档与名单都不能留下半成品。
+        let discovery = service.discovery().await.expect("discovery");
+        assert!(discovery.trusted.is_empty());
+        assert_eq!(discovery.pending.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn trust_with_warnings_records_unverified_trust() {
+        // 目录里没有 server.jar：信任仍然允许（警告级），但要在注册表里
+        // 留下「没通过预检」的记录，界面才知道该实例需要关注。
+        let root = tempfile::tempdir().expect("temp dir");
+        let dir = root.path().join("instances").join("iota");
+        write_sl_json(&dir, "iota").await;
+        let service = test_service(root.path()).await;
+
+        service
+            .trust(TrustRequest::without_changes("iota"))
+            .await
+            .expect("trust with warning");
+
+        let registry = settings_registry(root.path()).await;
+        let record = registry
+            .unverified_trust
+            .iter()
+            .find(|entry| entry.id == "iota")
+            .expect("warning must be recorded");
+        assert!(
+            record
+                .issues
+                .contains(&TrustIssueCode::StartupTargetMissing)
+        );
+        assert!(record.trusted_at_unix_secs > 0);
+    }
+
+    #[tokio::test]
+    async fn trust_without_warnings_clears_the_unverified_record() {
+        // 第一次带警告信任；补上真实 jar 后再信任，记录应被清除。
+        let root = tempfile::tempdir().expect("temp dir");
+        let dir = root.path().join("instances").join("kappa");
+        write_sl_json(&dir, "kappa").await;
+        let service = test_service(root.path()).await;
+        let id = InstanceId::new("kappa").expect("valid id");
+
+        service
+            .trust(TrustRequest::without_changes("kappa"))
+            .await
+            .expect("trust with warning");
+        assert!(
+            !settings_registry(root.path())
+                .await
+                .unverified_trust
+                .is_empty(),
+            "first trust should leave a record"
+        );
+
+        write_test_jar(
+            &dir.join("server.jar"),
+            "Manifest-Version: 1.0\r\nMain-Class: com.example.DemoServer\r\n\r\n",
+        );
+        let draft = service.inspect_trust(&id).await.expect("inspect").draft;
+        service
+            .trust(TrustRequest { id: "kappa".into(), apply: Some(draft) })
+            .await
+            .expect("trust after fixing the target");
+
+        let registry = settings_registry(root.path()).await;
+        assert!(
+            registry.unverified_trust.is_empty(),
+            "a clean trust must clear the unverified record"
+        );
+    }
+
+    #[tokio::test]
+    async fn untrust_clears_the_unverified_record() {
+        let root = tempfile::tempdir().expect("temp dir");
+        let dir = root.path().join("instances").join("lambda");
+        write_sl_json(&dir, "lambda").await;
+        let service = test_service(root.path()).await;
+        let id = InstanceId::new("lambda").expect("valid id");
+
+        service
+            .trust(TrustRequest::without_changes("lambda"))
+            .await
+            .expect("trust with warning");
+        assert!(
+            !settings_registry(root.path())
+                .await
+                .unverified_trust
+                .is_empty()
+        );
+
+        service.untrust(&id).await.expect("untrust");
+        assert!(
+            settings_registry(root.path())
+                .await
+                .unverified_trust
+                .is_empty(),
+            "untrust must clear the unverified record"
+        );
     }
 
     #[tokio::test]
@@ -1595,7 +2469,12 @@ mod tests {
         let service = test_service(root.path()).await;
         let ghost = InstanceId::new("ghost").expect("valid id");
 
-        assert_eq!(service.trust(&ghost).await, Err(InstanceServiceError::InstanceNotFound));
+        assert_eq!(
+            service
+                .trust(TrustRequest::without_changes(ghost.as_str()))
+                .await,
+            Err(InstanceServiceError::InstanceNotFound)
+        );
     }
 
     #[tokio::test]
@@ -1622,7 +2501,7 @@ mod tests {
 
         // 显式信任即用户处置：解除忽略 + 登记信任。
         service
-            .trust(&id)
+            .trust(TrustRequest::without_changes(id.as_str()))
             .await
             .expect("trust promotes ignored dir");
         let discovery = service.discovery().await.expect("discovery");
@@ -1645,7 +2524,12 @@ mod tests {
 
         // 前置：重复组不可达——按 id 信任失败。
         let dup_id = InstanceId::new("same-id").expect("valid id");
-        assert_eq!(service.trust(&dup_id).await, Err(InstanceServiceError::InstanceNotFound));
+        assert_eq!(
+            service
+                .trust(TrustRequest::without_changes(dup_id.as_str()))
+                .await,
+            Err(InstanceServiceError::InstanceNotFound)
+        );
 
         // 按目录改 id（自动生成）→ 重复消失。
         service
@@ -1699,7 +2583,7 @@ mod tests {
         let other_dir = root.path().join("instances").join("beta");
         write_sl_json(&other_dir, "beta").await;
         service
-            .trust(&InstanceId::new("beta").expect("valid id"))
+            .trust(TrustRequest::without_changes("beta"))
             .await
             .expect("trust beta");
 
@@ -1722,12 +2606,11 @@ mod tests {
         let service = test_service(root.path()).await;
 
         // 直接向注册表写入一个孤儿 id（等价于实例目录被外部删除后残留）。
-        {
-            let mut manager = service.settings.lock_manager().await.expect("lock manager");
-            trust_instance(&mut manager, "orphan-id")
-                .await
-                .expect("trust orphan");
-        }
+        service
+            .registry_access
+            .update(|_, registry| Ok(apply_trust(registry, "orphan-id")))
+            .await
+            .expect("trust orphan");
 
         assert_eq!(
             service
@@ -1820,23 +2703,21 @@ mod tests {
         let service = test_service(root.path()).await;
 
         // 直接登记一个不存在的实例 id（等价于实例目录被外部删除后残留）。
-        {
-            let mut manager = service.settings.lock_manager().await.expect("lock manager");
-            trust_instance(&mut manager, "gone-instance")
-                .await
-                .expect("trust should succeed");
-        }
+        service
+            .registry_access
+            .update(|_, registry| Ok(apply_trust(registry, "gone-instance")))
+            .await
+            .expect("trust should succeed");
 
         let discovery = service.discovery().await.expect("discovery");
         assert_eq!(discovery.orphan_trusted_ids, vec!["gone-instance".to_string()]);
 
         // 处置：撤销信任后孤儿报告清空。
-        {
-            let mut manager = service.settings.lock_manager().await.expect("lock manager");
-            untrust_instance(&mut manager, "gone-instance")
-                .await
-                .expect("untrust should succeed");
-        }
+        service
+            .registry_access
+            .update(|_, registry| Ok(apply_untrust(registry, "gone-instance")))
+            .await
+            .expect("untrust should succeed");
 
         let discovery = service.discovery().await.expect("discovery");
         assert!(discovery.orphan_trusted_ids.is_empty());

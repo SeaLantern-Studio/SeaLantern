@@ -202,6 +202,150 @@ interface InstanceRaw {
   launch: LocalLaunchRaw;
 }
 
+export interface PendingInstance {
+  dir: string;
+  instance_id: string;
+  name: string;
+}
+
+export type DiscoveryProblemKind =
+  | "unreadable_dir"
+  | "missing_document"
+  | "invalid_document"
+  | "unsupported_schema_version"
+  | "duplicate_id"
+  | "duplicate_dir_alias";
+
+export interface ClassifiedProblemEntry {
+  problem: {
+    kind: DiscoveryProblemKind;
+    dir: string | null;
+    dirs: string[];
+    id: string | null;
+    schema_version: number | null;
+    alias_of: string | null;
+    message: string | null;
+  };
+  ignored: boolean;
+}
+
+export interface InstanceDiscoveryView {
+  trusted: ServerInstance[];
+  pending: PendingInstance[];
+  problems: ClassifiedProblemEntry[];
+  orphan_trusted_ids: string[];
+  extra_server_dirs: string[];
+  ignored_dirs: string[];
+  /** 信任时未通过预检的实例记录；只含当前仍受信任的条目。 */
+  unverified_trust: UnverifiedTrustEntry[];
+}
+
+/** 信任预检的检查项代码，与后端 `TrustIssueCode` 的 snake_case 序列化一致。 */
+export type TrustIssueCode =
+  | "startup_target_missing"
+  | "startup_target_outside_directory"
+  | "java_executable_missing"
+  | "java_version_too_low"
+  | "artifact_unrecognized"
+  | "core_type_mismatch"
+  | "invalid_memory_range"
+  | "invalid_port"
+  | "custom_command_missing"
+  | "invalid_configuration";
+
+/** 检查项的补充数据，与后端 `TrustIssueDetail` 一致。 */
+export type TrustIssueDetail =
+  | { kind: "path"; path: string }
+  | { kind: "memory_range"; min_memory_mib: number; max_memory_mib: number }
+  | { kind: "java_version"; required: number; actual: number }
+  | { kind: "core_type"; configured: string; detected: string }
+  | { kind: "invalid_configuration"; message: string };
+
+/** 一项预检结果。 */
+export interface TrustIssue {
+  code: TrustIssueCode;
+  field: string | null;
+  detail: TrustIssueDetail | null;
+}
+
+/** 可编辑的配置草案，与后端 `TrustDraft` 一致。 */
+export interface TrustDraft {
+  name: string;
+  port: number;
+  max_memory_mib: number;
+  min_memory_mib: number;
+  java_executable: string | null;
+  jvm_arguments: string[];
+  startup_mode: string;
+  startup_target: string | null;
+  custom_command: string | null;
+  custom_executable: string | null;
+  custom_arguments: string[];
+  core_type: string;
+  core_version: string;
+  game_version: string;
+}
+
+/** 识别到的启动候选。 */
+export interface TrustLaunchCandidate {
+  id: string;
+  mode: string;
+  label: string;
+  detail: string;
+  path: string;
+  recommended: number;
+}
+
+/** 目录实际内容检查结果；宿主无法做文件检查时为 null。 */
+export interface ArtifactInspection {
+  recognized: boolean;
+  detected_core_type: string | null;
+  detected_mc_version: string | null;
+  required_java_major: number | null;
+  launch_candidates: TrustLaunchCandidate[];
+  error: string | null;
+}
+
+/** 信任预检结果，只读。 */
+export interface TrustInspection {
+  id: string;
+  directory: string;
+  draft: TrustDraft;
+  artifact: ArtifactInspection | null;
+  issues: TrustIssue[];
+}
+
+/** 带问题信任的记录。 */
+export interface UnverifiedTrustEntry {
+  id: string;
+  issues: TrustIssueCode[];
+  trusted_at_unix_secs: number;
+}
+
+/** 阻断性检查项：与后端 `TrustIssueCode::is_blocking` 保持一致。 */
+const BLOCKING_TRUST_ISSUES: ReadonlySet<TrustIssueCode> = new Set<TrustIssueCode>([
+  "startup_target_outside_directory",
+  "invalid_memory_range",
+  "invalid_port",
+  "custom_command_missing",
+  "invalid_configuration",
+]);
+
+export function isBlockingTrustIssue(code: TrustIssueCode): boolean {
+  return BLOCKING_TRUST_ISSUES.has(code);
+}
+
+export interface ImportExistingServerRequest {
+  source_directory: string;
+  name?: string;
+  port?: number;
+  max_memory_mib?: number;
+  min_memory_mib?: number;
+  java_executable?: string;
+  jvm_arguments?: string[];
+  selected_launch_profile_id?: string;
+}
+
 /** 后端启动配置，前端把部分字段平铺到 ServerInstance */
 interface LocalLaunchRaw {
   startup_mode: string;
@@ -518,6 +662,56 @@ export const serverApi = {
   async getList(): Promise<ServerInstance[]> {
     const raw = await invoke<InstanceRaw[]>("list_instances");
     return raw.map(toServerInstance);
+  },
+
+  async discoverInstances(): Promise<InstanceDiscoveryView> {
+    const raw = await invoke<Omit<InstanceDiscoveryView, "trusted"> & { trusted: InstanceRaw[] }>(
+      "discover_instances",
+    );
+    return { ...raw, trusted: raw.trusted.map(toServerInstance) };
+  },
+
+  /** 信任前的只读预检：返回配置草案、目录内容与检查项，不写任何状态。 */
+  async inspectTrust(id: string): Promise<TrustInspection> {
+    return invoke("inspect_trust", { id });
+  },
+
+  /**
+   * 登记信任。
+   *
+   * `apply` 缺省表示保留原配置，只登记信任；携带时先按该草案重写 `sl.json`。
+   */
+  async trustInstance(id: string, apply?: TrustDraft): Promise<void> {
+    await invoke("trust_instance", { id, apply: apply ?? null });
+  },
+
+  async untrustInstance(id: string): Promise<void> {
+    await invoke("untrust_instance", { id });
+  },
+
+  async ignoreInstanceDir(path: string): Promise<void> {
+    await invoke("ignore_instance_dir", { path });
+  },
+
+  async unignoreInstanceDir(path: string): Promise<void> {
+    await invoke("unignore_instance_dir", { path });
+  },
+
+  async addExtraInstanceDir(path: string): Promise<void> {
+    await invoke("add_extra_instance_dir", { path });
+  },
+
+  async removeExtraInstanceDir(path: string): Promise<void> {
+    await invoke("remove_extra_instance_dir", { path });
+  },
+
+  async reassignInstanceId(dir: string, newId?: string): Promise<void> {
+    await invoke("reassign_instance_id", { dir, new_id: newId ?? null });
+  },
+
+  async importExistingServer(request: ImportExistingServerRequest): Promise<ServerInstance> {
+    const raw = await invoke<InstanceRaw>("import_existing_server", { request });
+    return toServerInstance(raw);
   },
 
   async getStatus(id: string): Promise<ServerStatusInfo> {
