@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: nightly-release-${{ github.ref }}
+  group: nightly-release-${{ github.repository }}
   cancel-in-progress: false
 
 permissions:
@@ -29,15 +29,18 @@ jobs:
       release_body: ${{ steps.meta.outputs.release_body }}
       source_sha: ${{ steps.meta.outputs.source_sha }}
     steps:
-      - name: 校验仅允许从 main 分支发布
-        if: github.ref != format('refs/heads/{0}', env.RELEASE_BRANCH)
+      # 定时任务由 GitHub 固定在仓库默认分支上运行；发布内容则始终以 RELEASE_BRANCH 为准，
+      # 因此 fork 把默认分支设为 dev 等非 main 分支时也不会误报来源错误。
+      - name: 校验手动触发的来源分支
+        if: github.event_name == 'workflow_dispatch' && github.ref != format('refs/heads/{0}', env.RELEASE_BRANCH)
         run: |
-          echo "❌ Nightly 发布仅允许从 ${RELEASE_BRANCH} 分支触发，当前来源：${GITHUB_REF}"
+          echo "❌ 手动触发 Nightly 发布时仅允许选择 ${RELEASE_BRANCH} 分支，当前来源：${GITHUB_REF}"
           exit 1
 
-      - name: 检出代码
+      - name: 检出发布分支
         uses: actions/checkout@v4
         with:
+          ref: ${{ env.RELEASE_BRANCH }}
           fetch-depth: 0
 
       - name: 生成共享平台矩阵
@@ -87,7 +90,7 @@ jobs:
             echo "release_body<<EOF"
             echo "## 下载说明"
             echo ""
-            echo "每日 0 点自动构建的预览版本，基于最新 main 分支，不保证可用性。"
+            echo "每日 0 点自动构建的预览版本，基于最新 ${RELEASE_BRANCH} 分支，不保证可用性。"
             echo ""
             echo "- \`x64-setup.exe\`：Windows 64 位安装包。"
             echo "- \`x64_en-US.msi\`：Windows 64 位安装包，适合需要 MSI 的场景。"
