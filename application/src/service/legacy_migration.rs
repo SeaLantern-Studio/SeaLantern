@@ -469,12 +469,23 @@ impl LegacyMigrationService for CoreLegacyMigrationService {
             if has_document(&directory) {
                 // 文档已在但未登记信任：可能是上次迁移中断，补登记即可恢复。
                 // 先确保相同 ID 没有被其他目录占用，避免制造重复 ID。
-                let store = DocumentStore::load(DocumentStore::path_for(&directory))
-                    .await
-                    .map_err(|source| LegacyMigrationError::DocumentWrite {
-                        directory: directory.clone(),
-                        source,
-                    })?;
+                let store = match DocumentStore::load(DocumentStore::path_for(&directory)).await {
+                    Ok(store) => store,
+                    Err(error) => {
+                        tracing::warn!(
+                            target: "sealantern.application.legacy_migration",
+                            dir = %directory.display(),
+                            error = %error,
+                            "failed to read an existing instance document during migration"
+                        );
+                        skipped.push(SkippedLegacyInstance {
+                            name,
+                            directory,
+                            reason: LegacyMigrationSkipReason::Invalid,
+                        });
+                        continue;
+                    }
+                };
                 let document_id = store.get().id.as_str().to_string();
                 let discovery = self
                     .instance
@@ -947,6 +958,55 @@ mod tests {
             legacy_servers_path(root.path()).is_file(),
             "legacy file must stay on disk so the bad row can be fixed"
         );
+    }
+
+    #[tokio::test]
+    async fn corrupt_document_is_skipped_and_later_entries_still_migrate() {
+        let root = TempDir::new().unwrap();
+        let first = root.path().join("srv").join("first");
+        let broken = root.path().join("srv").join("broken");
+        let third = root.path().join("srv").join("third");
+        for dir in [&first, &broken, &third] {
+            tokio::fs::create_dir_all(dir).await.unwrap();
+        }
+        tokio::fs::write(broken.join("sl.json"), "{not valid json")
+            .await
+            .unwrap();
+        write_legacy(
+            root.path(),
+            &format!(
+                "[{},{},{}]",
+                legacy_entry("first", "First", &first),
+                legacy_entry("broken", "Broken", &broken),
+                legacy_entry("third", "Third", &third)
+            ),
+        )
+        .await;
+        let service = test_service(root.path()).await;
+
+        let status = service.status().await.expect("status");
+        assert_eq!(status.entries[1].state, LegacyMigrationEntryState::Invalid);
+
+        let report = service
+            .migrate()
+            .await
+            .expect("corrupt sl.json must not abort the whole migration");
+        assert_eq!(
+            report
+                .migrated
+                .iter()
+                .map(|item| item.instance_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["first", "third"]
+        );
+        assert_eq!(report.skipped.len(), 1);
+        assert_eq!(report.skipped[0].directory, broken);
+        assert_eq!(report.skipped[0].reason, LegacyMigrationSkipReason::Invalid);
+        assert!(!report.legacy_file_archived);
+        assert!(legacy_servers_path(root.path()).is_file());
+        assert!(has_document(&first));
+        assert!(has_document(&third));
+        assert_eq!(service.instance.discovery().await.unwrap().trusted.len(), 2);
     }
 
     #[tokio::test]
