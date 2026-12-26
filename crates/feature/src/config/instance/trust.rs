@@ -12,7 +12,8 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use sealantern_contract::settings::InstanceRegistrySection;
+use sealantern_contract::instance::TrustIssueCode;
+use sealantern_contract::settings::{InstanceRegistrySection, UnverifiedTrustEntry};
 
 use super::discovery::{
     DiscoveredInstance, DiscoveryProblem, DiscoveryReport, dir_key, normalize_dir,
@@ -146,175 +147,206 @@ pub fn orphan_trusted_ids(
         .collect()
 }
 
-/// 把实例登记为受信任。幂等：已登记时不写回。
-///
-/// 由 `create_instance` / `import_modpack` 成功后调用（登记动作本身即导入），
-/// 也供用户对未标记实例做显式信任。
+/// 纯内存操作：把实例登记为受信任。幂等。
+pub fn apply_trust(registry: &mut InstanceRegistrySection, id: &str) -> bool {
+    let id = id.trim();
+    if registry
+        .trusted_instances
+        .iter()
+        .any(|existing| existing == id)
+    {
+        return false;
+    }
+    registry.trusted_instances.push(id.to_string());
+    true
+}
+
+/// 纯内存操作：撤销实例的信任登记。幂等。
+pub fn apply_untrust(registry: &mut InstanceRegistrySection, id: &str) -> bool {
+    let id = id.trim();
+    let len = registry.trusted_instances.len();
+    registry.trusted_instances.retain(|existing| existing != id);
+    let changed = registry.trusted_instances.len() != len;
+    // 撤销信任时同步清掉「未通过预检」的记录：它只对已信任实例有意义。
+    changed | apply_verified_trust(registry, id)
+}
+
+/// 纯内存操作：记录一次带问题的信任。幂等，同 id 覆盖旧记录。
+pub fn apply_unverified_trust(
+    registry: &mut InstanceRegistrySection,
+    id: &str,
+    issues: &[TrustIssueCode],
+    trusted_at_unix_secs: u64,
+) -> bool {
+    let id = id.trim();
+    if id.is_empty() {
+        return false;
+    }
+    let entry = UnverifiedTrustEntry::new(id, issues.to_vec(), trusted_at_unix_secs);
+    match registry
+        .unverified_trust
+        .iter_mut()
+        .find(|existing| existing.id == id)
+    {
+        Some(existing) => {
+            if existing.issues == entry.issues {
+                return false;
+            }
+            *existing = entry;
+            true
+        }
+        None => {
+            registry.unverified_trust.push(entry);
+            true
+        }
+    }
+}
+
+/// 纯内存操作：清除实例的「未通过预检」记录。幂等。
+pub fn apply_verified_trust(registry: &mut InstanceRegistrySection, id: &str) -> bool {
+    let id = id.trim();
+    let len = registry.unverified_trust.len();
+    registry.unverified_trust.retain(|entry| entry.id != id);
+    registry.unverified_trust.len() != len
+}
+
+/// 纯内存操作：单次改动内同时解除忽略并登记信任。
+pub fn apply_trust_and_unignore(
+    registry: &mut InstanceRegistrySection,
+    id: &str,
+    dir: &Path,
+) -> bool {
+    let id = id.trim();
+    let normalized = normalize_dir(dir);
+    let key = dir_key(&normalized);
+    let ignored_len = registry.ignored_dirs.len();
+    registry
+        .ignored_dirs
+        .retain(|existing| dir_key(existing) != key);
+    let mut changed = ignored_len != registry.ignored_dirs.len();
+    if !registry
+        .trusted_instances
+        .iter()
+        .any(|existing| existing == id)
+    {
+        registry.trusted_instances.push(id.to_string());
+        changed = true;
+    }
+    changed
+}
+
+/// 纯内存操作：把目录加入忽略名单。幂等并先做路径规范化。
+pub fn apply_ignore_dir(registry: &mut InstanceRegistrySection, dir: &Path) -> bool {
+    let normalized = normalize_dir(dir);
+    let key = dir_key(&normalized);
+    if registry
+        .ignored_dirs
+        .iter()
+        .any(|existing| dir_key(existing) == key)
+    {
+        return false;
+    }
+    registry.ignored_dirs.push(normalized);
+    true
+}
+
+/// 纯内存操作：把目录移出忽略名单。幂等。
+pub fn apply_unignore_dir(registry: &mut InstanceRegistrySection, dir: &Path) -> bool {
+    let key = dir_key(&normalize_dir(dir));
+    let len = registry.ignored_dirs.len();
+    registry
+        .ignored_dirs
+        .retain(|existing| dir_key(existing) != key);
+    registry.ignored_dirs.len() != len
+}
+
+/// 纯内存操作：登记附加扫描目录。幂等。
+pub fn apply_register_extra_dir(registry: &mut InstanceRegistrySection, dir: &Path) -> bool {
+    let normalized = normalize_dir(dir);
+    let key = dir_key(&normalized);
+    if registry
+        .extra_server_dirs
+        .iter()
+        .any(|existing| dir_key(existing) == key)
+    {
+        return false;
+    }
+    registry.extra_server_dirs.push(normalized);
+    true
+}
+
+/// 纯内存操作：移除附加扫描目录登记。幂等。
+pub fn apply_unregister_extra_dir(registry: &mut InstanceRegistrySection, dir: &Path) -> bool {
+    let key = dir_key(&normalize_dir(dir));
+    let len = registry.extra_server_dirs.len();
+    registry
+        .extra_server_dirs
+        .retain(|existing| dir_key(existing) != key);
+    registry.extra_server_dirs.len() != len
+}
+
+/// 以下异步包装保留给现有 feature 层调用与测试；实际文件事务由 SettingsManager 提供。
 pub async fn trust_instance(
     settings: &mut SettingsManager,
     id: &str,
 ) -> Result<InstanceRegistrySection, SettingsError> {
-    // 与 `InstanceId::new` 同款去空白：否则 `" a "` 存下的条目永远匹配不上
-    // 规范化后的实例 id `"a"`，且无法被 `untrust_instance` 清除。
-    let id = id.trim();
     settings
-        .update_registry(|registry| {
-            if registry
-                .trusted_instances
-                .iter()
-                .any(|existing| existing == id)
-            {
-                return false;
-            }
-            registry.trusted_instances.push(id.to_string());
-            true
-        })
+        .update_registry(|registry| apply_trust(registry, id))
         .await
 }
 
-/// 撤销实例的信任登记。幂等。
-///
-/// 删除实例与「移除但保留目录」的调用方都应经此清理名单——名单中的孤儿
-/// 条目会让后来拷贝来的同 id 目录静默继承信任（见决策文档 D15）。
 pub async fn untrust_instance(
     settings: &mut SettingsManager,
     id: &str,
 ) -> Result<InstanceRegistrySection, SettingsError> {
-    let id = id.trim();
     settings
-        .update_registry(|registry| {
-            let len = registry.trusted_instances.len();
-            registry.trusted_instances.retain(|existing| existing != id);
-            registry.trusted_instances.len() != len
-        })
+        .update_registry(|registry| apply_untrust(registry, id))
         .await
 }
 
-/// 单次写入内同时「解除忽略 + 登记信任」（原子）。
-///
-/// 供显式信任已忽略目录的场景使用：分两次调用（先 `unignore_dir` 再
-/// `trust_instance`）时，若第二次失败或进程在中途停止，会留下「已解除忽略
-/// 但仍未信任」的中间态——目录从忽略名单消失却仍不受管理。合并为一次
-/// `update_registry` 可消除该窗口。
 pub async fn trust_and_unignore(
     settings: &mut SettingsManager,
     id: &str,
     dir: &Path,
 ) -> Result<InstanceRegistrySection, SettingsError> {
-    let id = id.trim();
-    let normalized = normalize_dir(dir);
-    let key = dir_key(&normalized);
     settings
-        .update_registry(|registry| {
-            let mut changed = false;
-            let before = registry.ignored_dirs.len();
-            registry
-                .ignored_dirs
-                .retain(|existing| dir_key(existing) != key);
-            if registry.ignored_dirs.len() != before {
-                changed = true;
-            }
-            if !registry
-                .trusted_instances
-                .iter()
-                .any(|existing| existing == id)
-            {
-                registry.trusted_instances.push(id.to_string());
-                changed = true;
-            }
-            changed
-        })
+        .update_registry(|registry| apply_trust_and_unignore(registry, id, dir))
         .await
 }
 
-/// 把目录加入忽略名单（词法规范化后存储）。幂等。
-///
-/// 匹配用 [`dir_key`]（大小写折叠/分隔符统一）与 `extra_server_dirs`
-/// 保持一致——否则 Windows 上忽略 `C:\Srv\A` 后用 `c:\srv\a` 重复忽略
-/// 会造出语义重复条目，`validate` 的重复检查也拦不住。
 pub async fn ignore_dir(
     settings: &mut SettingsManager,
     dir: &Path,
 ) -> Result<InstanceRegistrySection, SettingsError> {
-    let normalized = normalize_dir(dir);
-    let key = dir_key(&normalized);
     settings
-        .update_registry(|registry| {
-            if registry
-                .ignored_dirs
-                .iter()
-                .any(|existing| dir_key(existing) == key)
-            {
-                return false;
-            }
-            registry.ignored_dirs.push(normalized.clone());
-            true
-        })
+        .update_registry(|registry| apply_ignore_dir(registry, dir))
         .await
 }
 
-/// 把目录移出忽略名单（按 [`dir_key`] 匹配）。幂等。
 pub async fn unignore_dir(
     settings: &mut SettingsManager,
     dir: &Path,
 ) -> Result<InstanceRegistrySection, SettingsError> {
-    let normalized = normalize_dir(dir);
-    let key = dir_key(&normalized);
     settings
-        .update_registry(|registry| {
-            let len = registry.ignored_dirs.len();
-            registry
-                .ignored_dirs
-                .retain(|existing| dir_key(existing) != key);
-            registry.ignored_dirs.len() != len
-        })
+        .update_registry(|registry| apply_unignore_dir(registry, dir))
         .await
 }
 
-/// 把目录登记为附加服务器目录（词法规范化后存储）。幂等。
-///
-/// 当实例位于主资源目录 `instances/` 之外时，由 `create`/`import` 的
-/// 调用方在信任登记前调用，使该目录在后续发现中被扫描。已在名单内
-/// （含不同写法）时不写回；不做文件系统 IO，纯名单维护。
 pub async fn register_extra_dir(
     settings: &mut SettingsManager,
     dir: &Path,
 ) -> Result<InstanceRegistrySection, SettingsError> {
-    let normalized = normalize_dir(dir);
-    let key = dir_key(&normalized);
     settings
-        .update_registry(|registry| {
-            if registry
-                .extra_server_dirs
-                .iter()
-                .any(|existing| dir_key(existing) == key)
-            {
-                return false;
-            }
-            registry.extra_server_dirs.push(normalized.clone());
-            true
-        })
+        .update_registry(|registry| apply_register_extra_dir(registry, dir))
         .await
 }
 
-/// 把目录移出附加服务器名单（按规范化路径匹配）。幂等。
-///
-/// 供 `update_path` 在实例目录迁移后收回旧位置的登记；主资源目录
-/// `instances/` 下的实例从不登记，调用方无须为它们调用本原语。
 pub async fn unregister_extra_dir(
     settings: &mut SettingsManager,
     dir: &Path,
 ) -> Result<InstanceRegistrySection, SettingsError> {
-    let normalized = normalize_dir(dir);
-    let key = dir_key(&normalized);
     settings
-        .update_registry(|registry| {
-            let len = registry.extra_server_dirs.len();
-            registry
-                .extra_server_dirs
-                .retain(|existing| dir_key(existing) != key);
-            registry.extra_server_dirs.len() != len
-        })
+        .update_registry(|registry| apply_unregister_extra_dir(registry, dir))
         .await
 }
 
@@ -363,6 +395,7 @@ mod tests {
             extra_server_dirs: Vec::new(),
             trusted_instances: trusted.iter().map(|s| s.to_string()).collect(),
             ignored_dirs: ignored.iter().map(PathBuf::from).collect(),
+            unverified_trust: Vec::new(),
         }
     }
 
@@ -494,7 +527,6 @@ mod tests {
         let mut settings = SettingsManager::load(root.path().join("settings.json"))
             .await
             .expect("settings should load");
-
         #[cfg(windows)]
         {
             ignore_dir(&mut settings, Path::new("C:\\Srv\\A"))
@@ -524,5 +556,68 @@ mod tests {
                 .expect("distinct-case dir should be a separate entry");
             assert_eq!(settings.get().registry.ignored_dirs.len(), 2);
         }
+    }
+
+    #[test]
+    fn unverified_trust_records_are_deduplicated_and_cleared() {
+        let mut registry = InstanceRegistrySection::default();
+
+        // 首次记录：写入并去重检查项。
+        assert!(apply_unverified_trust(
+            &mut registry,
+            "a",
+            &[
+                TrustIssueCode::JavaExecutableMissing,
+                TrustIssueCode::JavaExecutableMissing,
+                TrustIssueCode::StartupTargetMissing,
+            ],
+            100,
+        ));
+        assert_eq!(registry.unverified_trust.len(), 1);
+        assert_eq!(
+            registry.unverified_trust[0].issues,
+            vec![TrustIssueCode::JavaExecutableMissing, TrustIssueCode::StartupTargetMissing]
+        );
+        assert_eq!(registry.unverified_trust[0].trusted_at_unix_secs, 100);
+
+        // 同 id、同一组 issue：不重复写。
+        assert!(!apply_unverified_trust(
+            &mut registry,
+            "a",
+            &[TrustIssueCode::JavaExecutableMissing, TrustIssueCode::StartupTargetMissing],
+            200,
+        ));
+        assert_eq!(registry.unverified_trust[0].trusted_at_unix_secs, 100);
+
+        // 同 id、不同 issue：覆盖。
+        assert!(apply_unverified_trust(
+            &mut registry,
+            "a",
+            &[TrustIssueCode::ArtifactUnrecognized],
+            300,
+        ));
+        assert_eq!(registry.unverified_trust[0].issues, vec![TrustIssueCode::ArtifactUnrecognized]);
+
+        // 清除：幂等。
+        assert!(apply_verified_trust(&mut registry, "a"));
+        assert!(registry.unverified_trust.is_empty());
+        assert!(!apply_verified_trust(&mut registry, "a"));
+    }
+
+    #[test]
+    fn untrust_clears_the_unverified_record() {
+        let mut registry = registry(&["a"], &[]);
+        apply_unverified_trust(&mut registry, "a", &[TrustIssueCode::JavaExecutableMissing], 100);
+
+        assert!(apply_untrust(&mut registry, "a"));
+        assert!(registry.trusted_instances.is_empty());
+        assert!(registry.unverified_trust.is_empty(), "untrust must clear the record");
+    }
+
+    #[test]
+    fn unverified_trust_rejects_empty_ids() {
+        let mut registry = InstanceRegistrySection::default();
+        assert!(!apply_unverified_trust(&mut registry, "  ", &[], 1));
+        assert!(registry.unverified_trust.is_empty());
     }
 }

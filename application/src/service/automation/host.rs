@@ -157,7 +157,7 @@ impl AutomationHost for ServerHost {
     async fn skip_keep(&self) -> u32 {
         // 保存时已经校验过范围；手改配置文件写出范围的仍按上下限算
         self.settings
-            .get()
+            .preferences()
             .await
             .unwrap_or_default()
             .automation_skip_keep
@@ -166,9 +166,9 @@ impl AutomationHost for ServerHost {
 
     async fn language(&self) -> String {
         self.settings
-            .get()
+            .preferences()
             .await
-            .map(|settings| settings.language)
+            .map(|preferences| preferences.language)
             .unwrap_or_default()
     }
 }

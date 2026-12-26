@@ -1,7 +1,7 @@
 {
   "languageName": "Deutsch",
   "header": {
-    "chinese": "簡體中文",
+    "chinese": "简体中文",
     "english": "English",
     "chinese_tw": "繁體中文",
     "deutsch": "Deutsch",
@@ -11,6 +11,95 @@
     "vietnamese": "Tiếng Việt",
     "korean": "한국어",
     "french": "Français"
+  },
+  "instance_management_page": {
+    "action": {
+      "add": "Hinzufügen",
+      "add_extra_dir": "Zusätzlichen Pfad hinzufügen",
+      "cancel": "Abbrechen",
+      "choose_directory": "Ordner auswählen",
+      "clear_record": "Eintrag entfernen",
+      "ignore_directory": "Ordner ignorieren",
+      "import_server": "Server importieren",
+      "reassign_id": "ID neu zuweisen",
+      "remove_path": "Pfad entfernen",
+      "rescan": "Erneut scannen",
+      "retry_load": "Erneut laden",
+      "trust": "Vertrauen",
+      "unignore": "Nicht mehr ignorieren",
+      "untrust": "Vertrauen entziehen",
+      "reinspect": "Konfiguration prüfen"
+    },
+    "add_extra_dir_title": "Zusätzlichen Pfad hinzufügen",
+    "empty": {
+      "extra_dirs": "Es wurden noch keine zusätzlichen Pfade hinzugefügt.",
+      "extra_dirs_search": "Keine passenden zusätzlichen Pfade.",
+      "ignored": "Keine ignorierten Ordner.",
+      "ignored_search": "Keine passenden ignorierten Ordner.",
+      "issues": "Es gibt keine Probleme zu beheben.",
+      "issues_search": "Keine passenden Probleme.",
+      "pending": "Keine Server warten auf Bestätigung.",
+      "pending_search": "Keine passenden Server warten auf Bestätigung.",
+      "trusted": "Keine vertrauenswürdigen Server.",
+      "trusted_search": "Keine passenden vertrauenswürdigen Server.",
+      "unrecognized": "Keine nicht erkannten Ordner.",
+      "unrecognized_search": "Keine passenden nicht erkannten Ordner."
+    },
+    "error": {
+      "absolute_path_required": "Geben Sie einen absoluten Pfad ein.",
+      "add_extra_dir": "Pfad konnte nicht hinzugefügt werden: {reason}",
+      "discovery_incompatible": "Die Instanzverwaltungsschnittstelle ist nicht kompatibel. Bitte aktualisieren Sie die App.",
+      "load_discovery": "Instanzerkennung konnte nicht geladen werden: {reason}",
+      "load_extra_dirs": "Zusätzliche Pfade konnten nicht geladen werden: {reason}",
+      "operation_failed": "Aktion fehlgeschlagen: {reason}",
+      "pick_directory": "Ordner konnte nicht ausgewählt werden: {reason}",
+      "refresh_list": "Die Änderungen wurden gespeichert, aber die Serverliste konnte nicht aktualisiert werden: {reason}",
+      "refresh_servers": "Der Pfad wurde aktualisiert, aber die Serverliste konnte nicht aktualisiert werden: {reason}",
+      "remove_extra_dir": "Pfad konnte nicht entfernt werden: {reason}"
+    },
+    "error_context": {
+      "add_extra_dir": "Zusätzlichen Pfad hinzufügen",
+      "load_discovery": "Instanzerkennung laden",
+      "load_extra_dirs": "Zusätzliche Pfade laden",
+      "operation": "Instanzverwaltung",
+      "pick_directory": "Zusätzlichen Pfad auswählen",
+      "refresh_servers": "Serverliste aktualisieren",
+      "remove_extra_dir": "Zusätzlichen Pfad entfernen"
+    },
+    "ignored_description": "Dieser Ordner wird ignoriert; Konfiguration und Serverdateien bleiben erhalten.",
+    "instance_core_id": "{core} · ID {id}",
+    "loading_discovery": "Instanzordner werden durchsucht…",
+    "loading_extra_dirs": "Zusätzliche Pfade werden geladen…",
+    "path_placeholder": "Pfad eingeben",
+    "pending_description": "Eine Instanzkonfiguration wurde gefunden und wartet auf Bestätigung, bevor sie zur Serverliste hinzugefügt wird.",
+    "problem": {
+      "duplicate_dir_alias_message": "Dieser Pfad ist ein Alias und verweist auf denselben physischen Ordner wie ein anderer Pfad.",
+      "duplicate_dir_alias_title": "Doppelter Ordnerpfad",
+      "duplicate_id_message": "Die sl.json-Dateien in mehreren Ordnern verwenden dieselbe Instanz-ID.",
+      "duplicate_id_title": "Instanz-ID-Konflikt: {id}",
+      "invalid_document_message": "Das sl.json-Format ist ungültig oder hat die Strukturprüfung nicht bestanden.",
+      "invalid_document_title": "Instanzkonfiguration konnte nicht gelesen werden",
+      "orphan_message": "Für diese ID wurde kein Instanzordner gefunden.",
+      "orphan_title": "Verwaister Vertrauenseintrag",
+      "unreadable_message": "Prüfen Sie, ob der Ordner existiert und der aktuelle Benutzer darauf zugreifen darf.",
+      "unreadable_title": "Ordner konnte nicht gelesen werden",
+      "unsupported_schema_message": "Das sl.json in diesem Ordner verwendet ein von dieser Version nicht unterstütztes Format.",
+      "unsupported_schema_title": "Instanzkonfiguration stammt aus einer neueren Version"
+    },
+    "search_aria": "Serverinstanzen suchen und verwalten",
+    "search_label": "Serverinstanzen suchen",
+    "search_placeholder": "Nach Name, Ordner oder Instanz-ID suchen",
+    "section": {
+      "extra_dirs": "Hinzugefügte zusätzliche Pfade",
+      "ignored": "Ignorierte Ordner",
+      "issues": "Zu lösende Probleme",
+      "pending": "Server warten auf Bestätigung",
+      "trusted": "Vertrauenswürdige Server",
+      "unrecognized": "Nicht erkannte Ordner"
+    },
+    "server_directory": "Serverordner",
+    "unrecognized_missing_document": "Dieser Ordner enthält kein sl.json und wurde nicht als verwaltete Instanz erkannt.",
+    "unverified_trust": "Mit Warnungen vertraut: {issues}"
   },
   "common": {
     "app_name": "Sea Lantern",
@@ -26,6 +115,7 @@
     "personalize": "Personalisieren",
     "about": "Über",
     "download": "Download",
+    "instance_management": "Serverinstanzen verwalten",
     "download-file": "Datei herunterladen",
     "download-server": "Serverdatei herunterladen",
     "loading": "Laden...",
@@ -1209,7 +1299,6 @@
     "mode_join": "Beitreten",
     "share_link": "Freigabelink",
     "copy_link": "Link kopieren",
-
     "copied": "Kopiert",
     "stop": "Tunnel stoppen",
     "host_title": "Host",
@@ -2136,6 +2225,152 @@
       "features": "Features",
       "faq": "FAQ",
       "contributor": "Contributors"
+    }
+  },
+  "trust_dialog": {
+    "summary_label": "Server wartet auf Bestätigung",
+    "summary_status_ready": "Prüfung bestanden",
+    "summary_status_warning": "Warnungen beachten",
+    "summary_status_blocking": "Blockierende Probleme gefunden",
+    "step_inspection": "Konfigurationsprüfung",
+    "step_config": "Konfiguration bestätigen",
+    "step_trust": "Vertrauen bestätigen",
+    "section_basic": "Grundlegende Informationen",
+    "section_runtime": "Laufzeitumgebung",
+    "section_startup": "Startkonfiguration",
+    "title": "Server vertrauen",
+    "loading": "Serververzeichnis wird geprüft…",
+    "loading_hint": "Konfiguration lesen, Verzeichnis scannen, Artefakte prüfen",
+    "section_directory": "Verzeichnis",
+    "section_blocking": "{count} blockierende(s) Problem(e)",
+    "section_issues": "{count} Warnung(en)",
+    "section_ok": "Prüfung bestanden",
+    "ok_hint": "Die Konfiguration stimmt mit dem Verzeichnisinhalt überein und kann vertraut werden.",
+    "section_config": "Konfiguration",
+    "section_candidates": "Erkannte Startkandidaten",
+    "field_name": "Name",
+    "field_core_type": "Kern-Typ",
+    "field_game_version": "Spielversion",
+    "field_port": "Port",
+    "field_max_memory": "Maximaler Speicher (MiB)",
+    "field_min_memory": "Minimaler Speicher (MiB)",
+    "field_java": "Java-Pfad",
+    "field_jvm_args": "JVM-Argumente",
+    "field_jvm_args_hint": "eines pro Zeile",
+    "field_startup_mode": "Startmodus",
+    "field_startup_target": "Startziel",
+    "field_custom_command": "Benutzerdefinierter Befehl",
+    "detected_value": "Erkannt: {value}",
+    "apply_candidate": "Übernehmen",
+    "severity_warning": "Warnung",
+    "severity_blocking": "Blockierend",
+    "action_cancel": "Abbrechen",
+    "action_trust": "Vertrauen",
+    "action_trust_anyway": "Trotzdem vertrauen",
+    "mode_custom": "Benutzerdefiniert",
+    "action_retry": "Erneut versuchen",
+    "success": "Server vertraut",
+    "list_separator": ", ",
+    "error_load": "Inspektionsdaten konnten nicht geladen werden: {reason}",
+    "error_trust": "Vertrauen fehlgeschlagen: {reason}",
+    "error_context": {
+      "load": "Inspektionsdaten laden",
+      "trust": "Server vertrauen"
+    }
+  },
+  "legacy_migration": {
+    "banner_title": "Alte Serverkonfiguration gefunden",
+    "banner_summary": "{count} migrierbare oder wiederherzustellende Instanz(en) · alte Liste sea_lantern_servers.json",
+    "card_title": "Migration alter Serverkonfiguration",
+    "card_subtitle": "Server aus der alten Konfiguration in die Instanzverwaltung übernehmen",
+    "card_summary": "Die alte Liste {file} enthält {total} Eintrag/Einträge, davon {migratable} migrierbar oder wiederherzustellen.",
+    "card_dismissed_hint": "Der Hinweis in der Instanzverwaltung wurde geschlossen, hier kannst du weiterhin prüfen oder migrieren.",
+    "dialog_title": "Alte Serverkonfiguration migrieren",
+    "loading": "Alte Serverkonfiguration wird gelesen…",
+    "intro": "Die alte Liste {file} wurde gefunden. Die folgenden Server können in die Instanzverwaltung übernommen werden; nicht migrierbare Einträge werden mit Begründung übersprungen.",
+    "summary_migratable": "{count} migrierbar",
+    "summary_already_migrated": "{count} bereits migriert",
+    "summary_missing_directory": "{count} Verzeichnis fehlt",
+    "summary_invalid": "{count} ungültig",
+    "summary_registration_incomplete": "{count} Registrierung(en) wiederherzustellen",
+    "summary_id_conflict": "{count} ID-Konflikt(e)",
+    "summary_ignored": "{count} ignoriert",
+    "unknown_directory": "Unbekanntes Verzeichnis",
+    "state_migratable": "Migrierbar",
+    "state_already_migrated": "Migriert",
+    "state_registration_incomplete": "Registrierung unvollständig",
+    "state_id_conflict": "Instanz-ID-Konflikt",
+    "state_ignored": "Ignoriert",
+    "state_missing_directory": "Verzeichnis fehlt",
+    "state_invalid": "Ungültiger Eintrag",
+    "skip_create_failed": "Instanz konnte nicht erstellt werden",
+    "skip_id_conflict": "Instanz-ID wird in einem anderen Verzeichnis verwendet",
+    "empty": "Es gibt keine alten Servereinträge zum Migrieren.",
+    "no_migratable": "Derzeit gibt es keine migrierbaren Einträge. Du kannst den Dialog schließen.",
+    "hint": "Die Migration löscht keine alten Verzeichnisse. Bereits migrierte oder manuell zu prüfende Einträge werden übersprungen; bleiben Einträge übrig, wird die alte Liste für die spätere Bearbeitung behalten.",
+    "migrating": "Migration läuft, bitte warten…",
+    "action_retry": "Erneut versuchen",
+    "action_cancel": "Abbrechen",
+    "action_close": "Schließen",
+    "action_dismiss": "Nicht mehr anzeigen",
+    "action_review": "Prüfen und migrieren",
+    "action_migrate_count": "{count} Instanz(en) migrieren",
+    "action_done": "Fertig",
+    "result_title": "{count} Instanz(en) migriert",
+    "result_skipped": "{count} Eintrag/Einträge übersprungen",
+    "result_migrated_section": "Migriert ({count})",
+    "result_skipped_section": "Übersprungen ({count})",
+    "result_id": "Instanz-ID: {id}",
+    "result_archived": "Die alte Liste wurde als sea_lantern_servers.json.migrated archiviert und wird nicht erneut angezeigt.",
+    "result_kept": "Die alte Liste wurde behalten; nach dem Beheben der übersprungenen Einträge kannst du die Migration erneut versuchen.",
+    "error_load": "Migrationsstatus konnte nicht geladen werden: {reason}",
+    "error_operation": "Vorgang fehlgeschlagen: {reason}",
+    "error_context": {
+      "load": "Migrationsstatus laden",
+      "migrate": "Alte Serverkonfiguration migrieren",
+      "dismiss": "Migrationshinweis schließen"
+    }
+  },
+  "trust_issue": {
+    "startup_target_missing": {
+      "title": "Startziel nicht gefunden",
+      "message": "{path} wurde im Verzeichnis nicht gefunden; der Start schlägt fehl."
+    },
+    "startup_target_outside_directory": {
+      "title": "Startziel außerhalb des Instanzverzeichnisses",
+      "message": "{path} zeigt außerhalb des Instanzverzeichnisses und wird abgelehnt."
+    },
+    "java_executable_missing": {
+      "title": "Java-Pfad nicht gefunden",
+      "message": "{path} existiert nicht; der Start schlägt fehl."
+    },
+    "java_version_too_low": {
+      "title": "Java-Version zu niedrig",
+      "message": "Erfordert Java {required} oder neuer, gefunden {actual}."
+    },
+    "artifact_unrecognized": {
+      "title": "Kein Server-Artefakt erkannt",
+      "message": "Keine erkennbaren Serverdateien gefunden; bitte prüfen, ob dies das richtige Verzeichnis ist."
+    },
+    "core_type_mismatch": {
+      "title": "Kern-Typ passt nicht zum Verzeichnis",
+      "message": "Konfiguriert als {configured}, erkannt wurde {detected}."
+    },
+    "invalid_memory_range": {
+      "title": "Ungültiger Speicherbereich",
+      "message": "Minimaler Speicher {min} MiB ist größer als maximaler Speicher {max} MiB."
+    },
+    "invalid_port": {
+      "title": "Ungültiger Port",
+      "message": "Port muss größer als 0 sein."
+    },
+    "custom_command_missing": {
+      "title": "Benutzerdefinierter Befehl fehlt",
+      "message": "Der benutzerdefinierte Startmodus erfordert einen Befehl oder eine ausführbare Datei."
+    },
+    "invalid_configuration": {
+      "title": "Konfiguration unbrauchbar",
+      "message": "{message}"
     }
   }
 }

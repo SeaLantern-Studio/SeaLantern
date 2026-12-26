@@ -1,7 +1,7 @@
 {
   "languageName": "日本語",
   "header": {
-    "chinese": "簡體中文",
+    "chinese": "简体中文",
     "english": "English",
     "chinese_tw": "繁體中文",
     "deutsch": "Deutsch",
@@ -11,6 +11,95 @@
     "vietnamese": "Tiếng Việt",
     "korean": "한국어",
     "french": "Français"
+  },
+  "instance_management_page": {
+    "action": {
+      "add": "追加",
+      "add_extra_dir": "追加パスを追加",
+      "cancel": "キャンセル",
+      "choose_directory": "フォルダーを選択",
+      "clear_record": "記録を削除",
+      "ignore_directory": "フォルダーを無視",
+      "import_server": "サーバーをインポート",
+      "reassign_id": "IDを再割り当て",
+      "remove_path": "パスを削除",
+      "rescan": "再スキャン",
+      "retry_load": "再読み込み",
+      "trust": "信頼",
+      "unignore": "無視を解除",
+      "untrust": "信頼を取り消す",
+      "reinspect": "設定を確認"
+    },
+    "add_extra_dir_title": "追加パスを追加",
+    "empty": {
+      "extra_dirs": "追加パスはまだありません。",
+      "extra_dirs_search": "一致する追加パスはありません。",
+      "ignored": "無視されたフォルダーはありません。",
+      "ignored_search": "一致する無視フォルダーはありません。",
+      "issues": "対応が必要な問題はありません。",
+      "issues_search": "一致する問題はありません。",
+      "pending": "確認待ちのサーバーはありません。",
+      "pending_search": "一致する確認待ちサーバーはありません。",
+      "trusted": "信頼済みサーバーはありません。",
+      "trusted_search": "一致する信頼済みサーバーはありません。",
+      "unrecognized": "未認識のフォルダーはありません。",
+      "unrecognized_search": "一致する未認識フォルダーはありません。"
+    },
+    "error": {
+      "absolute_path_required": "絶対パスを入力してください。",
+      "add_extra_dir": "パスを追加できませんでした: {reason}",
+      "discovery_incompatible": "インスタンス管理インターフェースのバージョンが互換性がありません。アプリを更新してください。",
+      "load_discovery": "インスタンスの検出情報を読み込めませんでした: {reason}",
+      "load_extra_dirs": "追加パスを読み込めませんでした: {reason}",
+      "operation_failed": "操作に失敗しました: {reason}",
+      "pick_directory": "フォルダーを選択できませんでした: {reason}",
+      "refresh_list": "変更は保存されましたが、サーバー一覧を更新できませんでした: {reason}",
+      "refresh_servers": "パスは更新されましたが、サーバー一覧を更新できませんでした: {reason}",
+      "remove_extra_dir": "パスを削除できませんでした: {reason}"
+    },
+    "error_context": {
+      "add_extra_dir": "追加パスの追加",
+      "load_discovery": "インスタンス検出情報の読み込み",
+      "load_extra_dirs": "追加パスの読み込み",
+      "operation": "インスタンス管理操作",
+      "pick_directory": "追加パスの選択",
+      "refresh_servers": "サーバー一覧の更新",
+      "remove_extra_dir": "追加パスの削除"
+    },
+    "ignored_description": "このフォルダーは無視されています。設定とサーバーファイルは保持されます。",
+    "instance_core_id": "{core} · ID {id}",
+    "loading_discovery": "インスタンスフォルダーをスキャンしています…",
+    "loading_extra_dirs": "追加パスを読み込んでいます…",
+    "path_placeholder": "パスを入力",
+    "pending_description": "インスタンス設定が見つかりました。サーバー一覧に追加する前に確認してください。",
+    "problem": {
+      "duplicate_dir_alias_message": "このパスは別名（エイリアス）で、別のパスと同じ物理フォルダーを指しています。",
+      "duplicate_dir_alias_title": "重複するフォルダーパス",
+      "duplicate_id_message": "複数のフォルダーの sl.json で同じインスタンス ID が使われています。",
+      "duplicate_id_title": "インスタンス ID の競合: {id}",
+      "invalid_document_message": "sl.json の形式が無効か、構造検証に失敗しました。",
+      "invalid_document_title": "インスタンス設定を読み込めません",
+      "orphan_message": "この ID に対応するインスタンスフォルダーが見つかりません。",
+      "orphan_title": "孤立した信頼記録",
+      "unreadable_message": "フォルダーの存在と、現在のユーザーにアクセス権があることを確認してください。",
+      "unreadable_title": "フォルダーを読み込めません",
+      "unsupported_schema_message": "このフォルダーの sl.json は、現在のバージョンでサポートされていない形式です。",
+      "unsupported_schema_title": "インスタンス設定が新しいバージョンで作成されています"
+    },
+    "search_aria": "サーバーインスタンスを検索・管理",
+    "search_label": "サーバーインスタンスを検索",
+    "search_placeholder": "名前、フォルダー、インスタンス ID で検索",
+    "section": {
+      "extra_dirs": "追加済みパス",
+      "ignored": "無視されたフォルダー",
+      "issues": "対応が必要な問題",
+      "pending": "確認待ちのサーバー",
+      "trusted": "信頼済みサーバー",
+      "unrecognized": "未認識のフォルダー"
+    },
+    "server_directory": "サーバーフォルダー",
+    "unrecognized_missing_document": "このフォルダーには sl.json がないため、管理対象インスタンスとして認識されていません。",
+    "unverified_trust": "警告付きで信頼済み：{issues}"
   },
   "common": {
     "app_name": "シーランタン",
@@ -26,6 +115,7 @@
     "personalize": "パーソナライズ",
     "about": "このソフトについて",
     "download": "ダウンロード",
+    "instance_management": "サーバーインスタンス管理",
     "download-file": "ファイルをダウンロード",
     "download-server": "サーバーをダウンロード",
     "loading": "読み込み中...",
@@ -1209,7 +1299,6 @@
     "mode_join": "参加",
     "share_link": "共有リンク",
     "copy_link": "リンクをコピー",
-
     "copied": "コピーしました",
     "stop": "トンネルを停止",
     "host_title": "ホスト",
@@ -2136,6 +2225,152 @@
       "features": "Features",
       "faq": "FAQ",
       "contributor": "Contributors"
+    }
+  },
+  "trust_dialog": {
+    "summary_label": "確認待ちのサーバー",
+    "summary_status_ready": "検査に合格しました",
+    "summary_status_warning": "警告を確認してください",
+    "summary_status_blocking": "ブロックする問題があります",
+    "step_inspection": "設定の検査",
+    "step_config": "設定の確認",
+    "step_trust": "信頼の確認",
+    "section_basic": "基本情報",
+    "section_runtime": "実行環境",
+    "section_startup": "起動設定",
+    "title": "サーバーを信頼",
+    "loading": "サーバーディレクトリを検査中…",
+    "loading_hint": "設定を読み込み、ディレクトリを走査し、成果物を照合しています",
+    "section_directory": "ディレクトリ",
+    "section_blocking": "{count} 件のブロック問題",
+    "section_issues": "{count} 件の警告",
+    "section_ok": "検査に合格しました",
+    "ok_hint": "設定とディレクトリの内容が一致しているため、信頼できます。",
+    "section_config": "設定",
+    "section_candidates": "検出された起動候補",
+    "field_name": "名前",
+    "field_core_type": "コア種類",
+    "field_game_version": "ゲームバージョン",
+    "field_port": "ポート",
+    "field_max_memory": "最大メモリ (MiB)",
+    "field_min_memory": "最小メモリ (MiB)",
+    "field_java": "Java パス",
+    "field_jvm_args": "JVM 引数",
+    "field_jvm_args_hint": "1 行に 1 つ",
+    "field_startup_mode": "起動方式",
+    "field_startup_target": "起動ターゲット",
+    "field_custom_command": "カスタムコマンド",
+    "detected_value": "検出値：{value}",
+    "apply_candidate": "採用",
+    "severity_warning": "警告",
+    "severity_blocking": "ブロック",
+    "action_cancel": "キャンセル",
+    "action_trust": "信頼",
+    "action_trust_anyway": "このまま信頼",
+    "mode_custom": "カスタム",
+    "action_retry": "再試行",
+    "success": "サーバーを信頼しました",
+    "list_separator": "、",
+    "error_load": "検査情報の読み込みに失敗しました：{reason}",
+    "error_trust": "信頼に失敗しました：{reason}",
+    "error_context": {
+      "load": "検査情報の読み込み",
+      "trust": "サーバーを信頼"
+    }
+  },
+  "legacy_migration": {
+    "banner_title": "旧バージョンのサーバー設定が見つかりました",
+    "banner_summary": "移行または登録復元が必要なインスタンス {count} 件 · 旧リスト sea_lantern_servers.json",
+    "card_title": "旧バージョンのサーバー設定の移行",
+    "card_subtitle": "旧バージョンのサーバー設定を現在のインスタンス管理へ移行します",
+    "card_summary": "旧リスト {file} の {total} 件中、{migratable} 件を移行または登録復元できます。",
+    "card_dismissed_hint": "インスタンス管理の上部通知は閉じられていますが、ここから確認・移行できます。",
+    "dialog_title": "旧バージョンのサーバー設定を移行",
+    "loading": "旧バージョンのサーバー設定を読み込んでいます…",
+    "intro": "旧リスト {file} を検出しました。次のサーバーを現在のインスタンス管理へ移行できます。移行できない項目は理由とともにスキップされます。",
+    "summary_migratable": "{count} 件が移行可能",
+    "summary_already_migrated": "{count} 件が移行済み",
+    "summary_missing_directory": "{count} 件がディレクトリなし",
+    "summary_invalid": "{count} 件が無効",
+    "summary_registration_incomplete": "登録の復元が必要な項目 {count} 件",
+    "summary_id_conflict": "ID の競合 {count} 件",
+    "summary_ignored": "無視済み {count} 件",
+    "unknown_directory": "不明なディレクトリ",
+    "state_migratable": "移行可能",
+    "state_already_migrated": "移行済み",
+    "state_registration_incomplete": "登録未完了",
+    "state_id_conflict": "インスタンス ID の競合",
+    "state_ignored": "無視済み",
+    "state_missing_directory": "ディレクトリなし",
+    "state_invalid": "無効な項目",
+    "skip_create_failed": "インスタンスの作成に失敗",
+    "skip_id_conflict": "インスタンス ID が別のディレクトリと競合しています",
+    "empty": "移行が必要な旧バージョンのサーバー項目はありません。",
+    "no_migratable": "現在移行できる項目はありません。ダイアログを閉じても大丈夫です。",
+    "hint": "移行しても古いディレクトリは削除されません。移行済み、または手動対応が必要な項目はスキップされます。スキップされた項目が残る場合、旧リストは後で対応できるよう保持されます。",
+    "migrating": "移行しています。しばらくお待ちください…",
+    "action_retry": "再試行",
+    "action_cancel": "キャンセル",
+    "action_close": "閉じる",
+    "action_dismiss": "今後表示しない",
+    "action_review": "確認して移行",
+    "action_migrate_count": "{count} 件のインスタンスを移行",
+    "action_done": "完了",
+    "result_title": "{count} 件のインスタンスを移行しました",
+    "result_skipped": "{count} 件の項目をスキップしました",
+    "result_migrated_section": "移行済み（{count}）",
+    "result_skipped_section": "スキップ（{count}）",
+    "result_id": "インスタンス ID：{id}",
+    "result_archived": "旧リストは sea_lantern_servers.json.migrated としてアーカイブされ、今後は通知されません。",
+    "result_kept": "旧リストは保持されました。スキップされた項目を解決すると、再度移行を実行できます。",
+    "error_load": "移行状態の読み込みに失敗しました：{reason}",
+    "error_operation": "操作に失敗しました：{reason}",
+    "error_context": {
+      "load": "移行状態の読み込み",
+      "migrate": "旧バージョンのサーバー設定の移行",
+      "dismiss": "移行の通知を閉じる"
+    }
+  },
+  "trust_issue": {
+    "startup_target_missing": {
+      "title": "起動ターゲットが見つかりません",
+      "message": "{path} がディレクトリ内に見つかりません。起動時に失敗します。"
+    },
+    "startup_target_outside_directory": {
+      "title": "起動ターゲットがインスタンスディレクトリ外です",
+      "message": "{path} はインスタンスディレクトリ外を指しているため拒否されます。"
+    },
+    "java_executable_missing": {
+      "title": "Java パスが見つかりません",
+      "message": "{path} が存在しません。起動時に失敗します。"
+    },
+    "java_version_too_low": {
+      "title": "Java バージョンが低すぎます",
+      "message": "Java {required} 以上が必要ですが、{actual} が見つかりました。"
+    },
+    "artifact_unrecognized": {
+      "title": "サーバー成果物を認識できません",
+      "message": "認識できるサーバーファイルが見つかりません。正しいサーバーディレクトリか確認してください。"
+    },
+    "core_type_mismatch": {
+      "title": "コア種類がディレクトリ内容と一致しません",
+      "message": "設定は {configured} ですが、ディレクトリでは {detected} が検出されました。"
+    },
+    "invalid_memory_range": {
+      "title": "メモリ範囲が不正です",
+      "message": "最小メモリ {min} MiB が最大メモリ {max} MiB を超えています。"
+    },
+    "invalid_port": {
+      "title": "ポートが不正です",
+      "message": "ポートは 0 より大きい必要があります。"
+    },
+    "custom_command_missing": {
+      "title": "カスタムコマンドがありません",
+      "message": "カスタム起動方式にはコマンドまたは実行ファイルが必要です。"
+    },
+    "invalid_configuration": {
+      "title": "設定を使用できません",
+      "message": "{message}"
     }
   }
 }

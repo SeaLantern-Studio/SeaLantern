@@ -1,7 +1,7 @@
 {
   "languageName": "Tiếng Việt",
   "header": {
-    "chinese": "簡體中文",
+    "chinese": "简体中文",
     "english": "English",
     "chinese_tw": "繁體中文",
     "deutsch": "Deutsch",
@@ -11,6 +11,95 @@
     "vietnamese": "Tiếng Việt",
     "korean": "한국어",
     "french": "Français"
+  },
+  "instance_management_page": {
+    "action": {
+      "add": "Thêm",
+      "add_extra_dir": "Thêm đường dẫn bổ sung",
+      "cancel": "Hủy",
+      "choose_directory": "Chọn thư mục",
+      "clear_record": "Xóa bản ghi",
+      "ignore_directory": "Bỏ qua thư mục",
+      "import_server": "Nhập máy chủ",
+      "reassign_id": "Gán lại ID",
+      "remove_path": "Xóa đường dẫn",
+      "rescan": "Quét lại",
+      "retry_load": "Thử tải lại",
+      "trust": "Tin cậy",
+      "unignore": "Bỏ bỏ qua",
+      "untrust": "Thu hồi tin cậy",
+      "reinspect": "Kiểm tra cấu hình"
+    },
+    "add_extra_dir_title": "Thêm đường dẫn bổ sung",
+    "empty": {
+      "extra_dirs": "Chưa thêm đường dẫn bổ sung nào.",
+      "extra_dirs_search": "Không có đường dẫn bổ sung phù hợp.",
+      "ignored": "Không có thư mục bị bỏ qua.",
+      "ignored_search": "Không có thư mục bị bỏ qua phù hợp.",
+      "issues": "Không có vấn đề nào cần xử lý.",
+      "issues_search": "Không có vấn đề phù hợp.",
+      "pending": "Không có máy chủ nào đang chờ xác nhận.",
+      "pending_search": "Không có máy chủ chờ xác nhận phù hợp.",
+      "trusted": "Không có máy chủ đáng tin cậy.",
+      "trusted_search": "Không có máy chủ đáng tin cậy phù hợp.",
+      "unrecognized": "Không có thư mục chưa nhận dạng.",
+      "unrecognized_search": "Không có thư mục chưa nhận dạng phù hợp."
+    },
+    "error": {
+      "absolute_path_required": "Vui lòng nhập đường dẫn tuyệt đối.",
+      "add_extra_dir": "Không thể thêm đường dẫn: {reason}",
+      "discovery_incompatible": "Giao diện quản lý phiên bản không tương thích. Vui lòng cập nhật ứng dụng.",
+      "load_discovery": "Không thể tải dữ liệu khám phá phiên bản: {reason}",
+      "load_extra_dirs": "Không thể tải các đường dẫn bổ sung: {reason}",
+      "operation_failed": "Thao tác thất bại: {reason}",
+      "pick_directory": "Không thể chọn thư mục: {reason}",
+      "refresh_list": "Đã lưu các thay đổi, nhưng không thể làm mới danh sách máy chủ: {reason}",
+      "refresh_servers": "Đường dẫn đã cập nhật nhưng không thể làm mới danh sách máy chủ: {reason}",
+      "remove_extra_dir": "Không thể xóa đường dẫn: {reason}"
+    },
+    "error_context": {
+      "add_extra_dir": "Thêm đường dẫn bổ sung",
+      "load_discovery": "Tải dữ liệu khám phá phiên bản",
+      "load_extra_dirs": "Tải đường dẫn bổ sung",
+      "operation": "Quản lý phiên bản",
+      "pick_directory": "Chọn đường dẫn bổ sung",
+      "refresh_servers": "Làm mới danh sách máy chủ",
+      "remove_extra_dir": "Xóa đường dẫn bổ sung"
+    },
+    "ignored_description": "Thư mục này bị bỏ qua; cấu hình và tệp máy chủ vẫn được giữ lại.",
+    "instance_core_id": "{core} · ID {id}",
+    "loading_discovery": "Đang quét thư mục phiên bản…",
+    "loading_extra_dirs": "Đang tải các đường dẫn bổ sung…",
+    "path_placeholder": "Nhập đường dẫn",
+    "pending_description": "Đã tìm thấy cấu hình phiên bản; hãy xác nhận trước khi thêm vào danh sách máy chủ.",
+    "problem": {
+      "duplicate_dir_alias_message": "Đường dẫn này là bí danh và trỏ đến cùng một thư mục vật lý với một đường dẫn khác.",
+      "duplicate_dir_alias_title": "Đường dẫn thư mục trùng lặp",
+      "duplicate_id_message": "Các tệp sl.json trong nhiều thư mục sử dụng cùng một ID phiên bản.",
+      "duplicate_id_title": "Xung đột ID phiên bản: {id}",
+      "invalid_document_message": "Định dạng sl.json không hợp lệ hoặc không đạt kiểm tra cấu trúc.",
+      "invalid_document_title": "Không thể đọc cấu hình phiên bản",
+      "orphan_message": "Không tìm thấy thư mục phiên bản tương ứng với ID này.",
+      "orphan_title": "Bản ghi tin cậy mồ côi",
+      "unreadable_message": "Hãy kiểm tra thư mục có tồn tại và người dùng hiện tại có quyền truy cập hay không.",
+      "unreadable_title": "Không thể đọc thư mục",
+      "unsupported_schema_message": "sl.json trong thư mục này dùng định dạng cấu hình chưa được phiên bản hiện tại hỗ trợ.",
+      "unsupported_schema_title": "Cấu hình phiên bản được tạo bởi bản mới hơn"
+    },
+    "search_aria": "Tìm kiếm và quản lý phiên bản máy chủ",
+    "search_label": "Tìm kiếm phiên bản máy chủ",
+    "search_placeholder": "Tìm theo tên, thư mục hoặc ID phiên bản",
+    "section": {
+      "extra_dirs": "Đường dẫn bổ sung đã thêm",
+      "ignored": "Thư mục bị bỏ qua",
+      "issues": "Vấn đề cần xử lý",
+      "pending": "Máy chủ đang chờ xác nhận",
+      "trusted": "Máy chủ đáng tin cậy",
+      "unrecognized": "Thư mục chưa nhận dạng"
+    },
+    "server_directory": "Thư mục máy chủ",
+    "unrecognized_missing_document": "Thư mục này không có sl.json nên chưa được nhận dạng là phiên bản được quản lý.",
+    "unverified_trust": "Đã tin cậy kèm cảnh báo: {issues}"
   },
   "common": {
     "app_name": "Sea Lantern",
@@ -26,6 +115,7 @@
     "personalize": "Cá nhân hóa",
     "about": "Giới thiệu",
     "download": "Tải xuống",
+    "instance_management": "Quản lý phiên bản máy chủ",
     "download-file": "Tải tập tin",
     "download-server": "Tải máy chủ",
     "loading": "Đang tải...",
@@ -1209,7 +1299,6 @@
     "mode_join": "Tham gia",
     "share_link": "Liên kết chia sẻ",
     "copy_link": "Sao chép liên kết",
-
     "copied": "Đã sao chép",
     "stop": "Dừng Tunnel",
     "host_title": "Chủ nhà",
@@ -2136,6 +2225,152 @@
       "features": "Features",
       "faq": "FAQ",
       "contributor": "Contributors"
+    }
+  },
+  "trust_dialog": {
+    "summary_label": "Máy chủ đang chờ xác nhận",
+    "summary_status_ready": "Đã vượt qua kiểm tra",
+    "summary_status_warning": "Có cảnh báo cần xem lại",
+    "summary_status_blocking": "Phát hiện vấn đề chặn",
+    "step_inspection": "Kiểm tra cấu hình",
+    "step_config": "Xác nhận cấu hình",
+    "step_trust": "Xác nhận tin cậy",
+    "section_basic": "Thông tin cơ bản",
+    "section_runtime": "Môi trường chạy",
+    "section_startup": "Cấu hình khởi chạy",
+    "title": "Tin cậy máy chủ",
+    "loading": "Đang kiểm tra thư mục máy chủ…",
+    "loading_hint": "Đọc cấu hình, quét thư mục, đối chiếu tệp máy chủ",
+    "section_directory": "Thư mục",
+    "section_blocking": "{count} vấn đề chặn",
+    "section_issues": "{count} cảnh báo",
+    "section_ok": "Kiểm tra đạt",
+    "ok_hint": "Cấu hình khớp với nội dung thư mục và có thể tin cậy.",
+    "section_config": "Cấu hình",
+    "section_candidates": "Phương án khởi động phát hiện được",
+    "field_name": "Tên",
+    "field_core_type": "Loại core",
+    "field_game_version": "Phiên bản trò chơi",
+    "field_port": "Cổng",
+    "field_max_memory": "Bộ nhớ tối đa (MiB)",
+    "field_min_memory": "Bộ nhớ tối thiểu (MiB)",
+    "field_java": "Đường dẫn Java",
+    "field_jvm_args": "Tham số JVM",
+    "field_jvm_args_hint": "mỗi dòng một tham số",
+    "field_startup_mode": "Chế độ khởi động",
+    "field_startup_target": "Mục tiêu khởi động",
+    "field_custom_command": "Lệnh tùy chỉnh",
+    "detected_value": "Phát hiện: {value}",
+    "apply_candidate": "Áp dụng",
+    "severity_warning": "Cảnh báo",
+    "severity_blocking": "Chặn",
+    "action_cancel": "Hủy",
+    "action_trust": "Tin cậy",
+    "action_trust_anyway": "Vẫn tin cậy",
+    "mode_custom": "Tùy chỉnh",
+    "action_retry": "Thử lại",
+    "success": "Đã tin cậy máy chủ",
+    "list_separator": ", ",
+    "error_load": "Không tải được thông tin kiểm tra: {reason}",
+    "error_trust": "Không thể tin cậy: {reason}",
+    "error_context": {
+      "load": "Tải thông tin kiểm tra",
+      "trust": "Tin cậy máy chủ"
+    }
+  },
+  "legacy_migration": {
+    "banner_title": "Đã phát hiện cấu hình máy chủ phiên bản cũ",
+    "banner_summary": "{count} phiên bản có thể chuyển hoặc khôi phục đăng ký · danh sách cũ sea_lantern_servers.json",
+    "card_title": "Chuyển cấu hình máy chủ phiên bản cũ",
+    "card_subtitle": "Chuyển máy chủ từ cấu hình cũ sang phần quản lý phiên bản",
+    "card_summary": "Danh sách cũ {file} có {total} bản ghi, trong đó {migratable} mục có thể chuyển hoặc khôi phục.",
+    "card_dismissed_hint": "Đã đóng thông báo ở trang Quản lý phiên bản, nhưng bạn vẫn có thể xem hoặc chuyển tại đây.",
+    "dialog_title": "Chuyển cấu hình máy chủ phiên bản cũ",
+    "loading": "Đang đọc cấu hình máy chủ phiên bản cũ…",
+    "intro": "Đã phát hiện danh sách cũ {file}. Bạn có thể chuyển các máy chủ bên dưới sang phần quản lý phiên bản; những mục không thể chuyển sẽ bị bỏ qua kèm lý do.",
+    "summary_migratable": "{count} có thể chuyển",
+    "summary_already_migrated": "{count} đã chuyển",
+    "summary_missing_directory": "{count} thiếu thư mục",
+    "summary_invalid": "{count} không hợp lệ",
+    "summary_registration_incomplete": "{count} mục cần khôi phục đăng ký",
+    "summary_id_conflict": "{count} mục trùng ID",
+    "summary_ignored": "{count} mục bị bỏ qua",
+    "unknown_directory": "Thư mục không xác định",
+    "state_migratable": "Có thể chuyển",
+    "state_already_migrated": "Đã chuyển",
+    "state_registration_incomplete": "Đăng ký chưa hoàn tất",
+    "state_id_conflict": "ID phiên bản bị trùng",
+    "state_ignored": "Bị bỏ qua",
+    "state_missing_directory": "Thiếu thư mục",
+    "state_invalid": "Mục không hợp lệ",
+    "skip_create_failed": "Không thể tạo phiên bản",
+    "skip_id_conflict": "ID phiên bản bị trùng với thư mục khác",
+    "empty": "Không có mục máy chủ cũ nào cần chuyển.",
+    "no_migratable": "Hiện không có mục nào có thể chuyển. Bạn có thể đóng hộp thoại này.",
+    "hint": "Việc chuyển không xóa các thư mục cũ. Những mục đã chuyển hoặc cần xử lý thủ công sẽ bị bỏ qua; nếu còn mục bị bỏ qua, danh sách cũ sẽ được giữ lại để xử lý sau.",
+    "migrating": "Đang chuyển, vui lòng chờ…",
+    "action_retry": "Thử lại",
+    "action_cancel": "Hủy",
+    "action_close": "Đóng",
+    "action_dismiss": "Không hiển thị lại",
+    "action_review": "Xem và chuyển",
+    "action_migrate_count": "Chuyển {count} phiên bản",
+    "action_done": "Xong",
+    "result_title": "Đã chuyển {count} phiên bản",
+    "result_skipped": "Đã bỏ qua {count} mục",
+    "result_migrated_section": "Đã chuyển ({count})",
+    "result_skipped_section": "Đã bỏ qua ({count})",
+    "result_id": "ID phiên bản: {id}",
+    "result_archived": "Danh sách cũ đã được lưu trữ thành sea_lantern_servers.json.migrated và sẽ không nhắc lại.",
+    "result_kept": "Danh sách cũ được giữ lại; bạn có thể thử chuyển lại sau khi xử lý các mục bị bỏ qua.",
+    "error_load": "Không tải được trạng thái chuyển: {reason}",
+    "error_operation": "Thao tác thất bại: {reason}",
+    "error_context": {
+      "load": "Tải trạng thái chuyển",
+      "migrate": "Chuyển cấu hình máy chủ phiên bản cũ",
+      "dismiss": "Đóng thông báo chuyển"
+    }
+  },
+  "trust_issue": {
+    "startup_target_missing": {
+      "title": "Không tìm thấy mục tiêu khởi động",
+      "message": "Không tìm thấy {path} trong thư mục; khởi động sẽ thất bại."
+    },
+    "startup_target_outside_directory": {
+      "title": "Mục tiêu khởi động nằm ngoài thư mục phiên bản",
+      "message": "{path} trỏ ra ngoài thư mục phiên bản và sẽ bị từ chối."
+    },
+    "java_executable_missing": {
+      "title": "Không tìm thấy đường dẫn Java",
+      "message": "{path} không tồn tại; khởi động sẽ thất bại."
+    },
+    "java_version_too_low": {
+      "title": "Phiên bản Java quá thấp",
+      "message": "Cần Java {required} trở lên, phát hiện {actual}."
+    },
+    "artifact_unrecognized": {
+      "title": "Không nhận diện được tệp máy chủ",
+      "message": "Không tìm thấy tệp máy chủ có thể nhận diện; hãy kiểm tra lại thư mục."
+    },
+    "core_type_mismatch": {
+      "title": "Loại core không khớp nội dung thư mục",
+      "message": "Cấu hình là {configured}, nhưng phát hiện {detected}."
+    },
+    "invalid_memory_range": {
+      "title": "Khoảng bộ nhớ không hợp lệ",
+      "message": "Bộ nhớ tối thiểu {min} MiB lớn hơn bộ nhớ tối đa {max} MiB."
+    },
+    "invalid_port": {
+      "title": "Cổng không hợp lệ",
+      "message": "Cổng phải lớn hơn 0."
+    },
+    "custom_command_missing": {
+      "title": "Thiếu lệnh tùy chỉnh",
+      "message": "Chế độ khởi động tùy chỉnh cần lệnh hoặc tệp thực thi."
+    },
+    "invalid_configuration": {
+      "title": "Cấu hình không dùng được",
+      "message": "{message}"
     }
   }
 }

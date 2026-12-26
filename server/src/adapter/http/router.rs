@@ -60,7 +60,10 @@ pub fn build_router(services: AppServices, assets: FrontendAssets<'static>) -> R
         // 示例：.route("/instances/{id}/logs", get(handlers::instance_logs))
         .route("/instances/{id}/path", put(handlers::update_instance_path))
         // ── 信任 / 忽略名单维护（按 id 定位，与 `{id}` 子资源同层） ──
-        .route("/instances/{id}/trust", post(handlers::trust_instance))
+        .route(
+            "/instances/{id}/trust",
+            get(handlers::inspect_trust).post(handlers::trust_instance),
+        )
         .route("/instances/{id}/untrust", post(handlers::untrust_instance));
 
     // 实例注册表维护（按目录定位）。
@@ -71,6 +74,10 @@ pub fn build_router(services: AppServices, assets: FrontendAssets<'static>) -> R
     // 静态段优先会让 DELETE 静默执行「解除忽略」而非「删除实例」。
     // 独立前缀消除了该歧义的结构前提。
     let instance_registry_routes = Router::new()
+        .route(
+            "/instance-registry/extra-dirs",
+            post(handlers::add_extra_instance_dir).delete(handlers::remove_extra_instance_dir),
+        )
         .route("/instance-registry/ignored-dirs", post(handlers::ignore_instance_dir))
         .route("/instance-registry/ignored-dirs", delete(handlers::unignore_instance_dir))
         .route("/instance-registry/reassign-id", post(handlers::reassign_instance_id));
@@ -78,6 +85,11 @@ pub fn build_router(services: AppServices, assets: FrontendAssets<'static>) -> R
     let settings_routes = Router::new()
         .route("/settings", get(handlers::settings_overview))
         .route("/settings/all", get(handlers::get_settings));
+
+    let legacy_migration_routes = Router::new()
+        .route("/legacy-migration", get(handlers::legacy_migration_status))
+        .route("/legacy-migration", post(handlers::migrate_legacy_config))
+        .route("/legacy-migration/dismiss", post(handlers::dismiss_legacy_migration));
 
     let system_routes = Router::new()
         .route("/system", get(handlers::system_snapshot))
@@ -174,6 +186,7 @@ pub fn build_router(services: AppServices, assets: FrontendAssets<'static>) -> R
         .nest(API_PREFIX, instance_registry_routes)
         .nest(API_PREFIX, provisioning_routes)
         .nest(API_PREFIX, settings_routes)
+        .nest(API_PREFIX, legacy_migration_routes)
         .nest(API_PREFIX, system_routes)
         .nest(API_PREFIX, automation_routes)
         .nest(API_PREFIX, update_routes)
@@ -322,6 +335,73 @@ mod tests {
             StatusCode::METHOD_NOT_ALLOWED,
             "registry prefix must be a real static route, not fall back to {{id}}"
         );
+    }
+
+    #[tokio::test]
+    async fn extra_dir_routes_update_only_the_scan_registry() {
+        let (router, directory) = test_router().await;
+        let extra = directory.path().join("extra server");
+        std::fs::create_dir(&extra).expect("create extra directory");
+        let path = extra.to_str().expect("temporary directory must be UTF-8");
+        let uri = "/api/instance-registry/extra-dirs";
+
+        let update = |method, path: &str| {
+            let request = Request::builder()
+                .method(method)
+                .uri(uri)
+                .header("content-type", "application/json")
+                .body(Body::from(serde_json::json!({ "path": path }).to_string()))
+                .expect("build directory request");
+            router.clone().oneshot(request)
+        };
+        // 注册表不再由 `/settings/all` 暴露，改从实例发现视图读取（同一次扫描快照）。
+        let read_registry = || async {
+            let response = router
+                .clone()
+                .oneshot(
+                    Request::get("/api/instances/discovery")
+                        .body(Body::empty())
+                        .expect("build discovery request"),
+                )
+                .await
+                .expect("read discovery");
+            assert_eq!(response.status(), StatusCode::OK);
+            let bytes = axum::body::to_bytes(response.into_body(), 32 * 1024)
+                .await
+                .expect("read discovery body");
+            let view: serde_json::Value = serde_json::from_slice(&bytes).expect("parse discovery");
+            serde_json::json!({
+                "extra_server_dirs": view["extra_server_dirs"].clone(),
+                "ignored_dirs": view["ignored_dirs"].clone(),
+            })
+        };
+
+        let original = read_registry().await;
+        for _ in 0..2 {
+            let response = update(axum::http::Method::POST, path)
+                .await
+                .expect("add path");
+            assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        }
+        let mut registered = original.clone();
+        registered["extra_server_dirs"] = serde_json::json!([path]);
+        assert_eq!(read_registry().await, registered);
+        assert!(!extra.join("sl.json").exists());
+
+        for _ in 0..2 {
+            let response = update(axum::http::Method::DELETE, path)
+                .await
+                .expect("remove path");
+            assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        }
+        assert_eq!(read_registry().await, original);
+        assert!(extra.is_dir());
+
+        let missing = directory.path().join("missing");
+        let response = update(axum::http::Method::POST, missing.to_str().unwrap())
+            .await
+            .expect("reject missing path");
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     }
 
     #[tokio::test]

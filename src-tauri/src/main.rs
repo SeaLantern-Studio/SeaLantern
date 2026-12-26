@@ -33,11 +33,15 @@ use adapter::tauri::commands::download::{
     download_cancel, download_clear, download_create, download_list, download_query,
 };
 use adapter::tauri::commands::instance::{
-    create_instance, delete_instance, discover_instances, get_instance, ignore_instance_dir,
-    import_existing_server, import_modpack, list_instances, reassign_instance_id, rename_instance,
-    trust_instance, unignore_instance_dir, untrust_instance, update_instance_path,
+    add_extra_instance_dir, create_instance, delete_instance, discover_instances, get_instance,
+    ignore_instance_dir, import_existing_server, import_modpack, inspect_trust, list_instances,
+    reassign_instance_id, remove_extra_instance_dir, rename_instance, trust_instance,
+    unignore_instance_dir, untrust_instance, update_instance_path,
 };
 use adapter::tauri::commands::java::{java_detect, java_validate};
+use adapter::tauri::commands::legacy_migration::{
+    dismiss_legacy_migration, legacy_migration_status, migrate_legacy_config,
+};
 use adapter::tauri::commands::logging::share_logs;
 use adapter::tauri::commands::map::{
     get_map_player_positions, get_world_map_info, list_world_map_regions, render_world_map,
@@ -167,7 +171,7 @@ fn main() {
 
                 tauri::async_runtime::spawn(async move {
                     let close_action = match settings {
-                        Some(settings) => match settings.get().await {
+                        Some(settings) => match settings.preferences().await {
                             Ok(settings) => settings.close_action,
                             Err(error) => {
                                 tracing::error!(
@@ -321,6 +325,7 @@ fn main() {
             //日志分享能力（上传到 mclo.gs）
             share_logs,
             //实例与服务器进程服务
+            add_extra_instance_dir,
             create_instance,
             delete_instance,
             discover_instances,
@@ -330,11 +335,17 @@ fn main() {
             import_modpack,
             list_instances,
             reassign_instance_id,
+            remove_extra_instance_dir,
             rename_instance,
+            inspect_trust,
             trust_instance,
             unignore_instance_dir,
             untrust_instance,
             update_instance_path,
+            //旧版实例配置迁移（检测 / 执行 / 不再提示）
+            dismiss_legacy_migration,
+            legacy_migration_status,
+            migrate_legacy_config,
             //Java 运行时检测与校验
             java_detect,
             java_validate,
@@ -440,12 +451,12 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
                 "failed to initialize persisted network settings; continuing with direct network"
             );
         }
-        let language = match services.settings().get().await {
-            Ok(settings) => {
+        let language = match services.settings().preferences().await {
+            Ok(preferences) => {
                 app_handle
                     .state::<AutoLightweightState>()
-                    .configure(settings.auto_lightweight_minutes);
-                settings.language
+                    .configure(preferences.auto_lightweight_minutes);
+                preferences.language
             }
             Err(error) => {
                 tracing::error!(
@@ -542,17 +553,23 @@ mod tests {
         "get_default_run_path",
         "get_server_resource_usage",
         "get_system_snapshot",
+        "add_extra_instance_dir",
         "create_instance",
         "delete_instance",
         "get_instance",
         "ignore_instance_dir",
         "list_instances",
         "reassign_instance_id",
+        "remove_extra_instance_dir",
         "rename_instance",
+        "inspect_trust",
         "trust_instance",
         "unignore_instance_dir",
         "untrust_instance",
         "update_instance_path",
+        "legacy_migration_status",
+        "migrate_legacy_config",
+        "dismiss_legacy_migration",
         "import_existing_server",
         "import_modpack",
         "online_tunnel_host",

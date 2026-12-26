@@ -8,8 +8,7 @@ use axum::Json;
 use axum::extract::State;
 
 use sealantern_application::port::SettingsService;
-use sealantern_contract::settings::AppSettings;
-use sealantern_contract::settings::SettingsOverview;
+use sealantern_contract::settings::{AppPreferences, SettingsOverview};
 
 use super::super::error::HttpError;
 use super::super::state::AppState;
@@ -26,11 +25,13 @@ pub async fn settings_overview(
         .map_err(HttpError::from)
 }
 
-/// `GET /api/settings/all` — 获取当前完整设置。
-pub async fn get_settings(State(state): State<AppState>) -> Result<Json<AppSettings>, HttpError> {
+/// `GET /api/settings/all` — 获取基础偏好（不含本机实例注册表）。
+pub async fn get_settings(
+    State(state): State<AppState>,
+) -> Result<Json<AppPreferences>, HttpError> {
     state
         .settings()
-        .get()
+        .preferences()
         .await
         .map(Json)
         .map_err(HttpError::from)

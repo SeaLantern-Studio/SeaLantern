@@ -81,9 +81,9 @@ async fn notice_view(services: &AppServices, notice: AutomationNotice) -> Automa
     .unwrap_or_else(|| server_id.to_owned());
     let language = services
         .settings()
-        .get()
+        .preferences()
         .await
-        .map(|settings| settings.language)
+        .map(|preferences| preferences.language)
         .unwrap_or_default();
     let (title, body) = Texts::new(&language).notice(&notice, &server_name);
     let target = OpenTarget::for_notice(&notice);

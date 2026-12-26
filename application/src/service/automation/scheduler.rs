@@ -257,7 +257,7 @@ impl<H: AutomationHost> CoreAutomationService<H> {
                     continue;
                 }
                 // 停用了的不处理；因次数用完停用的还要处理已经占了名额的（`carried`）
-                if !slot.entry.enabled && !(slot.quota_stopped && !slot.carried.is_empty()) {
+                if !slot.entry.enabled && (!slot.quota_stopped || slot.carried.is_empty()) {
                     continue;
                 }
                 // 正在恢复备份：到期的先不处理，恢复完了按错过、补跑的规则接着算

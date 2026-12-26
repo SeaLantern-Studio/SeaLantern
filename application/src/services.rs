@@ -15,11 +15,11 @@ use crate::plugin::{ApplicationPluginReadHost, CorePluginService, PluginServiceE
 use crate::port::OnlineTunnelService;
 use crate::service::{
     CoreAutomationService, CoreBackupService, CoreConsoleService, CoreDownloadService,
-    CoreInstanceService, CoreJavaService, CoreOnlineTunnelService, CorePlayerPositionService,
-    CorePlayerService, CoreProvisioningService, CoreServerCatalogService, CoreServerConfigService,
-    CoreServerPluginService, CoreServerService, CoreServerStartupService, CoreSettingsService,
-    CoreSystemService, CoreUpdateCheckService, CoreUpdateInstallService, CoreWorldMapService,
-    ProxyMonitoringService, ServerHost,
+    CoreInstanceService, CoreJavaService, CoreLegacyMigrationService, CoreOnlineTunnelService,
+    CorePlayerPositionService, CorePlayerService, CoreProvisioningService,
+    CoreServerCatalogService, CoreServerConfigService, CoreServerPluginService, CoreServerService,
+    CoreServerStartupService, CoreSettingsService, CoreSystemService, CoreUpdateCheckService,
+    CoreUpdateInstallService, CoreWorldMapService, ProxyMonitoringService, ServerHost,
 };
 
 /// 应用服务聚合句柄；由宿主 composition root 创建并显式传递。
@@ -43,6 +43,8 @@ pub struct AppServicesInner {
     pub download: Arc<CoreDownloadService>,
     /// 服务器实例记录管理服务。
     pub instance: Arc<CoreInstanceService>,
+    /// 旧版实例配置迁移服务。
+    pub legacy_migration: Arc<CoreLegacyMigrationService>,
     /// Java 环境检测与校验服务。
     pub java: Arc<CoreJavaService>,
     /// 在线隧道服务。
@@ -89,7 +91,14 @@ impl AppServices {
     /// 实例服务依赖设置服务提供目录布局与名单，必须由同一份 `settings`
     /// 派生；服务器进程服务共享同一实例服务句柄。`capabilities` 是宿主有哪些能力。
     pub fn from_inner(settings: Arc<CoreSettingsService>, capabilities: HostCapabilities) -> Self {
-        let instance = Arc::new(CoreInstanceService::new(settings.clone()));
+        let registry = settings.instance_registry_access();
+        let instance = Arc::new(CoreInstanceService::with_registry_access(registry.clone()));
+        let legacy_migration = Arc::new(CoreLegacyMigrationService::new(
+            instance.clone(),
+            settings.clone(),
+            registry,
+            instance.mutation_lock(),
+        ));
         let server = Arc::new(CoreServerService::new(instance.clone(), settings.clone()));
         let backup =
             Arc::new(CoreBackupService::new(instance.clone(), server.clone(), settings.clone()));
@@ -123,6 +132,7 @@ impl AppServices {
                 server_plugin: Arc::new(CoreServerPluginService::new(instance.clone())),
                 server_startup: Arc::new(CoreServerStartupService::new(instance.clone())),
                 instance: instance.clone(),
+                legacy_migration,
                 java: Arc::new(CoreJavaService),
                 online_tunnel: Arc::new(CoreOnlineTunnelService::default()),
                 catalog: Arc::new(CoreServerCatalogService),
@@ -173,6 +183,11 @@ impl AppServices {
     /// 访问实例管理服务（`Arc` 共享句柄，clone 廉价）。
     pub fn instance(&self) -> &Arc<CoreInstanceService> {
         &self.inner.instance
+    }
+
+    /// 访问旧版实例配置迁移服务（`Arc` 共享句柄，clone 廉价）。
+    pub fn legacy_migration(&self) -> &Arc<CoreLegacyMigrationService> {
+        &self.inner.legacy_migration
     }
 
     /// 访问 Java 环境检测与校验服务（`Arc` 共享句柄，clone 廉价）。

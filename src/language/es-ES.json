@@ -1,7 +1,7 @@
 {
   "languageName": "Español",
   "header": {
-    "chinese": "簡體中文",
+    "chinese": "简体中文",
     "english": "English",
     "chinese_tw": "繁體中文",
     "deutsch": "Deutsch",
@@ -11,6 +11,95 @@
     "vietnamese": "Tiếng Việt",
     "korean": "한국어",
     "french": "Français"
+  },
+  "instance_management_page": {
+    "action": {
+      "add": "Añadir",
+      "add_extra_dir": "Añadir ruta adicional",
+      "cancel": "Cancelar",
+      "choose_directory": "Elegir carpeta",
+      "clear_record": "Eliminar registro",
+      "ignore_directory": "Ignorar carpeta",
+      "import_server": "Importar servidor",
+      "reassign_id": "Reasignar ID",
+      "remove_path": "Eliminar ruta",
+      "rescan": "Volver a escanear",
+      "retry_load": "Reintentar",
+      "trust": "Confiar",
+      "unignore": "Dejar de ignorar",
+      "untrust": "Revocar confianza",
+      "reinspect": "Comprobar configuración"
+    },
+    "add_extra_dir_title": "Añadir ruta adicional",
+    "empty": {
+      "extra_dirs": "Aún no se han añadido rutas adicionales.",
+      "extra_dirs_search": "No hay rutas adicionales coincidentes.",
+      "ignored": "No hay carpetas ignoradas.",
+      "ignored_search": "No hay carpetas ignoradas coincidentes.",
+      "issues": "No hay problemas que resolver.",
+      "issues_search": "No hay problemas coincidentes.",
+      "pending": "No hay servidores pendientes de confirmación.",
+      "pending_search": "No hay servidores pendientes coincidentes.",
+      "trusted": "No hay servidores de confianza.",
+      "trusted_search": "No hay servidores de confianza coincidentes.",
+      "unrecognized": "No hay carpetas sin reconocer.",
+      "unrecognized_search": "No hay carpetas sin reconocer coincidentes."
+    },
+    "error": {
+      "absolute_path_required": "Introduce una ruta absoluta.",
+      "add_extra_dir": "No se pudo añadir la ruta: {reason}",
+      "discovery_incompatible": "La interfaz de gestión de instancias no es compatible. Actualiza la aplicación.",
+      "load_discovery": "No se pudo cargar el descubrimiento de instancias: {reason}",
+      "load_extra_dirs": "No se pudieron cargar las rutas adicionales: {reason}",
+      "operation_failed": "La operación ha fallado: {reason}",
+      "pick_directory": "No se pudo elegir la carpeta: {reason}",
+      "refresh_list": "Se guardaron los cambios, pero no se pudo actualizar la lista de servidores: {reason}",
+      "refresh_servers": "La ruta se actualizó, pero no se pudo actualizar la lista de servidores: {reason}",
+      "remove_extra_dir": "No se pudo eliminar la ruta: {reason}"
+    },
+    "error_context": {
+      "add_extra_dir": "Añadir ruta adicional",
+      "load_discovery": "Cargar descubrimiento de instancias",
+      "load_extra_dirs": "Cargar rutas adicionales",
+      "operation": "Administración de instancias",
+      "pick_directory": "Elegir ruta adicional",
+      "refresh_servers": "Actualizar lista de servidores",
+      "remove_extra_dir": "Eliminar ruta adicional"
+    },
+    "ignored_description": "La carpeta está ignorada; se conservan su configuración y los archivos del servidor.",
+    "instance_core_id": "{core} · ID {id}",
+    "loading_discovery": "Buscando carpetas de instancias…",
+    "loading_extra_dirs": "Cargando rutas adicionales…",
+    "path_placeholder": "Introduce una ruta",
+    "pending_description": "Se encontró la configuración de una instancia y está pendiente de confirmación antes de añadirla a la lista de servidores.",
+    "problem": {
+      "duplicate_dir_alias_message": "Esta ruta es un alias y apunta a la misma carpeta física que otra ruta.",
+      "duplicate_dir_alias_title": "Ruta de carpeta duplicada",
+      "duplicate_id_message": "Los archivos sl.json de varias carpetas usan el mismo ID de instancia.",
+      "duplicate_id_title": "Conflicto de ID de instancia: {id}",
+      "invalid_document_message": "El formato de sl.json no es válido o no supera la validación estructural.",
+      "invalid_document_title": "No se pudo leer la configuración de la instancia",
+      "orphan_message": "No se encontró ninguna carpeta de instancia para este ID.",
+      "orphan_title": "Registro de confianza huérfano",
+      "unreadable_message": "Comprueba que la carpeta exista y que el usuario actual tenga permiso para acceder.",
+      "unreadable_title": "No se pudo leer la carpeta",
+      "unsupported_schema_message": "El sl.json de esta carpeta usa un formato de configuración no compatible con esta versión.",
+      "unsupported_schema_title": "La configuración de la instancia procede de una versión más reciente"
+    },
+    "search_aria": "Buscar y administrar instancias de servidor",
+    "search_label": "Buscar instancias de servidor",
+    "search_placeholder": "Buscar por nombre, carpeta o ID de instancia",
+    "section": {
+      "extra_dirs": "Rutas adicionales añadidas",
+      "ignored": "Carpetas ignoradas",
+      "issues": "Problemas pendientes",
+      "pending": "Servidores pendientes de confirmación",
+      "trusted": "Servidores de confianza",
+      "unrecognized": "Carpetas sin reconocer"
+    },
+    "server_directory": "Carpeta del servidor",
+    "unrecognized_missing_document": "Esta carpeta no contiene sl.json y no se ha reconocido como una instancia administrada.",
+    "unverified_trust": "Confianza con advertencias: {issues}"
   },
   "common": {
     "app_name": "Sea Lantern",
@@ -26,6 +115,7 @@
     "personalize": "Personalizar",
     "about": "Acerca de",
     "download": "Descargar",
+    "instance_management": "Gestión de instancias de servidor",
     "download-file": "Descargar archivo",
     "download-server": "Descargar servidor",
     "loading": "Cargando...",
@@ -1209,7 +1299,6 @@
     "mode_join": "Unirse",
     "share_link": "Enlace para compartir",
     "copy_link": "Copiar enlace",
-
     "copied": "Copiado",
     "stop": "Detener túnel",
     "host_title": "Anfitrión",
@@ -2136,6 +2225,152 @@
       "features": "Features",
       "faq": "FAQ",
       "contributor": "Contributors"
+    }
+  },
+  "trust_dialog": {
+    "summary_label": "Servidor pendiente de confirmación",
+    "summary_status_ready": "Inspección aprobada",
+    "summary_status_warning": "Hay advertencias que revisar",
+    "summary_status_blocking": "Se encontraron problemas bloqueantes",
+    "step_inspection": "Inspección de configuración",
+    "step_config": "Confirmar configuración",
+    "step_trust": "Confirmar confianza",
+    "section_basic": "Información básica",
+    "section_runtime": "Entorno de ejecución",
+    "section_startup": "Configuración de inicio",
+    "title": "Confiar en el servidor",
+    "loading": "Inspeccionando el directorio del servidor…",
+    "loading_hint": "Leyendo configuración, escaneando el directorio y comprobando artefactos",
+    "section_directory": "Directorio",
+    "section_blocking": "{count} problema(s) bloqueante(s)",
+    "section_issues": "{count} advertencia(s)",
+    "section_ok": "Inspección superada",
+    "ok_hint": "La configuración coincide con el contenido del directorio y se puede confiar en ella.",
+    "section_config": "Configuración",
+    "section_candidates": "Candidatos de inicio detectados",
+    "field_name": "Nombre",
+    "field_core_type": "Tipo de núcleo",
+    "field_game_version": "Versión del juego",
+    "field_port": "Puerto",
+    "field_max_memory": "Memoria máxima (MiB)",
+    "field_min_memory": "Memoria mínima (MiB)",
+    "field_java": "Ruta de Java",
+    "field_jvm_args": "Argumentos JVM",
+    "field_jvm_args_hint": "uno por línea",
+    "field_startup_mode": "Modo de inicio",
+    "field_startup_target": "Objetivo de inicio",
+    "field_custom_command": "Comando personalizado",
+    "detected_value": "Detectado: {value}",
+    "apply_candidate": "Usar",
+    "severity_warning": "Advertencia",
+    "severity_blocking": "Bloqueante",
+    "action_cancel": "Cancelar",
+    "action_trust": "Confiar",
+    "action_trust_anyway": "Confiar de todos modos",
+    "mode_custom": "Personalizado",
+    "action_retry": "Reintentar",
+    "success": "Servidor de confianza",
+    "list_separator": ", ",
+    "error_load": "No se pudo cargar la inspección: {reason}",
+    "error_trust": "No se pudo confirmar la confianza: {reason}",
+    "error_context": {
+      "load": "Cargar inspección",
+      "trust": "Confiar en el servidor"
+    }
+  },
+  "legacy_migration": {
+    "banner_title": "Configuración de servidores antigua detectada",
+    "banner_summary": "{count} instancia(s) migrable(s) o por recuperar · lista antigua sea_lantern_servers.json",
+    "card_title": "Migración de configuración de servidores antigua",
+    "card_subtitle": "Mueve los servidores de la configuración antigua a la gestión de instancias",
+    "card_summary": "La lista antigua {file} tiene {total} registro(s), de los cuales {migratable} se pueden migrar o recuperar.",
+    "card_dismissed_hint": "El aviso de Gestión de instancias está cerrado, pero puedes revisar o migrar desde aquí.",
+    "dialog_title": "Migrar configuración de servidores antigua",
+    "loading": "Leyendo la configuración de servidores antigua…",
+    "intro": "Se detectó la lista antigua {file}. Puedes migrar los servidores siguientes a la gestión de instancias; las entradas que no se puedan migrar se omitirán indicando el motivo.",
+    "summary_migratable": "{count} migrables",
+    "summary_already_migrated": "{count} ya migradas",
+    "summary_missing_directory": "{count} con carpeta faltante",
+    "summary_invalid": "{count} no válidas",
+    "summary_registration_incomplete": "{count} registros por recuperar",
+    "summary_id_conflict": "{count} conflictos de ID",
+    "summary_ignored": "{count} ignoradas",
+    "unknown_directory": "Carpeta desconocida",
+    "state_migratable": "Migrable",
+    "state_already_migrated": "Migrada",
+    "state_registration_incomplete": "Registro incompleto",
+    "state_id_conflict": "Conflicto de ID de instancia",
+    "state_ignored": "Ignorada",
+    "state_missing_directory": "Carpeta faltante",
+    "state_invalid": "Entrada no válida",
+    "skip_create_failed": "No se pudo crear la instancia",
+    "skip_id_conflict": "El ID de instancia entra en conflicto con otro directorio",
+    "empty": "No hay entradas de servidores antiguos para migrar.",
+    "no_migratable": "Ahora mismo no hay entradas migrables. Puedes cerrar este diálogo.",
+    "hint": "La migración no elimina las carpetas antiguas. Las entradas ya migradas o que requieren atención manual se omiten; si quedan entradas omitidas, se conserva la lista antigua para tratarlas más adelante.",
+    "migrating": "Migrando, espera un momento…",
+    "action_retry": "Reintentar",
+    "action_cancel": "Cancelar",
+    "action_close": "Cerrar",
+    "action_dismiss": "No volver a mostrar",
+    "action_review": "Revisar y migrar",
+    "action_migrate_count": "Migrar {count} instancia(s)",
+    "action_done": "Listo",
+    "result_title": "Se migraron {count} instancia(s)",
+    "result_skipped": "{count} entrada(s) omitida(s)",
+    "result_migrated_section": "Migradas ({count})",
+    "result_skipped_section": "Omitidas ({count})",
+    "result_id": "ID de instancia: {id}",
+    "result_archived": "La lista antigua se archivó como sea_lantern_servers.json.migrated y no volverá a avisar.",
+    "result_kept": "La lista antigua se conservó; puedes reintentar la migración tras resolver las entradas omitidas.",
+    "error_load": "No se pudo cargar el estado de migración: {reason}",
+    "error_operation": "La operación falló: {reason}",
+    "error_context": {
+      "load": "Cargar estado de migración",
+      "migrate": "Migrar configuración de servidores antigua",
+      "dismiss": "Ocultar el aviso de migración"
+    }
+  },
+  "trust_issue": {
+    "startup_target_missing": {
+      "title": "Objetivo de inicio no encontrado",
+      "message": "No se encontró {path} en el directorio; el inicio fallará."
+    },
+    "startup_target_outside_directory": {
+      "title": "Objetivo de inicio fuera del directorio de la instancia",
+      "message": "{path} apunta fuera del directorio de la instancia y se rechazará."
+    },
+    "java_executable_missing": {
+      "title": "Ruta de Java no encontrada",
+      "message": "{path} no existe; el inicio fallará."
+    },
+    "java_version_too_low": {
+      "title": "Versión de Java demasiado baja",
+      "message": "Requiere Java {required} o superior, se encontró {actual}."
+    },
+    "artifact_unrecognized": {
+      "title": "No se reconoció ningún artefacto del servidor",
+      "message": "No se encontraron archivos de servidor reconocibles; comprueba que este es el directorio correcto."
+    },
+    "core_type_mismatch": {
+      "title": "El tipo de núcleo no coincide con el directorio",
+      "message": "Configurado como {configured}, pero se detectó {detected}."
+    },
+    "invalid_memory_range": {
+      "title": "Rango de memoria no válido",
+      "message": "La memoria mínima {min} MiB es mayor que la memoria máxima {max} MiB."
+    },
+    "invalid_port": {
+      "title": "Puerto no válido",
+      "message": "El puerto debe ser mayor que 0."
+    },
+    "custom_command_missing": {
+      "title": "Falta el comando personalizado",
+      "message": "El modo de inicio personalizado requiere un comando o un ejecutable."
+    },
+    "invalid_configuration": {
+      "title": "Configuración inutilizable",
+      "message": "{message}"
     }
   }
 }

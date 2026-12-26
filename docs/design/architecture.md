@@ -75,6 +75,19 @@ contract ──────────────────────► n
 
 已知的边界缺口要写成明确状态，不通过文档假装已经完成：普通业务的 generic RPC 注册器和前端旧 RPC 文件仍待清理；前端双宿主映射也尚未覆盖所有旧 API。插件的详细授权与运行时边界见[插件设计](./plugin.md)。
 
+## 共享配置存储
+
+`settings.json` 是一个文件，但承载两类互不相同的业务数据：基础偏好（主题、语言、Java、控制台、窗口等）和实例注册表（主资源目录、附加扫描路径、信任与忽略名单）。两者共享同一个版本号和同一把文件锁，磁盘格式不按业务拆分。
+
+为避免普通保存拿旧快照覆盖刚写入的注册表，应用层用 `ConfigStore`（`application/src/service/config_store.rs`）在进程内持有唯一的 `SettingsManager`，再按业务拆出窄访问器：
+
+- `CoreSettingsService` 只读写基础偏好。它接收和返回的补丁类型是 `AppPreferences`，从类型上不含 `config_version` 和 `registry`，因此偏好写入不会覆盖版本号或注册表。
+- `InstanceRegistryAccess`（`application/src/service/config_access.rs`）只暴露布局快照和注册表事务，不暴露偏好，也不暴露 `SettingsManager`。
+
+两类写入都经过 `SettingsManager` 的同一套文件事务：锁内重读磁盘、校验 `config_version`、修改、校验结果、按需原子写回；失败不发布内存快照。注册表写入所需的布局在事务内由磁盘最新 `registry.main_resource_dir` 推导，不使用调用方手里的旧布局。读取路径（偏好、布局与注册表）先刷新；文件不可读时保留内存快照并只记录告警，版本或校验错误仍然上抛。
+
+因此设置接口和 `src/api` 只收发偏好，实例管理页的附加目录与忽略名单来自 `discover_instances` 的发现结果，不再经由设置接口读取整份 `AppSettings`。磁盘文件形状与 `config_version` 保持不变，旧版本升级仍走 `SettingsManager::load` 的迁移链。
+
 ## 宿主入口
 
 ### Desktop
@@ -123,6 +136,8 @@ flowchart LR
 - [workspace Cargo.toml](../../Cargo.toml)
 - [application ports](../../application/src/port)
 - [application service assembly](../../application/src/services.rs)
+- [shared config store](../../application/src/service/config_store.rs)
+- [instance registry access](../../application/src/service/config_access.rs)
 - [Desktop entry](../../src-tauri/src/main.rs)
 - [Web entry](../../server/src/main.rs)
 - [Web router](../../server/src/adapter/http/router.rs)
