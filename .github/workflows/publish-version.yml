@@ -173,10 +173,17 @@ jobs:
           fi
 
           git add -A
+          TAG_TARGET_SHA="$(git rev-parse HEAD)"
           if git diff --cached --quiet; then
             CURRENT_VERSION="$(grep -m 1 -oP '"version"\s*:\s*"\K[^"]+' package.json || true)"
             if [[ "${ALLOW_EXISTING_TAG}" == "true" && "${CURRENT_VERSION}" == "${VERSION}" ]]; then
               echo "版本号已是 ${VERSION}，跳过版本提交"
+              # main 可能已推进到版本提交之后，tag 必须保持指向既有的版本提交，
+              # 而不是强制移到当前检出的 HEAD，否则会发布 main 上无关的新代码。
+              if ! TAG_TARGET_SHA="$(git rev-parse --verify --quiet "refs/tags/${TAG}^{commit}")"; then
+                echo "::error ::tag ${TAG} 不存在，无法在跳过版本提交时定位版本提交；请检查 tag 是否已推送"
+                exit 1
+              fi
             else
               echo "::error ::版本号没有变化（当前可能已是 ${VERSION}），没有可提交的内容"
               exit 1
@@ -186,12 +193,12 @@ jobs:
           fi
 
           if [[ "${ALLOW_EXISTING_TAG}" == "true" ]]; then
-            git tag -f "${TAG}"
+            git tag -f "${TAG}" "${TAG_TARGET_SHA}"
           else
             git tag "${TAG}"
           fi
 
-          echo "SOURCE_SHA=$(git rev-parse HEAD)" >> "${GITHUB_ENV}"
+          echo "SOURCE_SHA=${TAG_TARGET_SHA}" >> "${GITHUB_ENV}"
           git --no-pager show --stat --oneline HEAD
 
       - name: 推送版本提交到 main
