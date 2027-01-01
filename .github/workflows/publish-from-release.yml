@@ -1,0 +1,93 @@
+name: "发行版发版"
+
+# 在 GitHub 上写好发行版（草稿 Release）及对应 tag 后，按仓库文档的流程完成发版：
+# 更新版本号 -> 生成 NOTICE -> 前后端全量检查与测试 -> 提交版本变更 -> 把 tag 移到版本提交并推送，
+# 再复用「发布」工作流构建各平台产物并汇总回这个 Release。
+# 建议先保存为草稿，等产物上传并确认后再发布；直接发布时 AUR 推送与 CNB 同步会早于产物上传。
+
+on:
+  release:
+    types: [created]
+
+concurrency:
+  group: publish-from-release-${{ github.event.release.tag_name }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  prepare:
+    name: 校验发行版信息
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      draft: ${{ steps.state.outputs.draft }}
+    steps:
+      - name: 解析发行版 tag
+        id: meta
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+
+          if ! printf '%s' "${RELEASE_TAG}" | grep -Eq '^(v|sea-lantern-v)[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$'; then
+            echo "::error ::发行版 tag 不符合版本格式（应类似 v1.4.0 或 v1.4.0-rc.1）：${RELEASE_TAG}"
+            exit 1
+          fi
+
+          VERSION="$(printf '%s' "${RELEASE_TAG}" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n 1)"
+          if [[ -z "${VERSION}" ]]; then
+            echo "::error ::无法从发行版 tag 提取版本号：${RELEASE_TAG}"
+            exit 1
+          fi
+
+          echo "tag=${RELEASE_TAG}" >> "${GITHUB_OUTPUT}"
+          echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
+          echo "✅ 发行版 tag：${RELEASE_TAG}（版本 ${VERSION}）"
+
+      # 读取实时状态而不是事件负载：发行版可能在失败重跑前已被发布。
+      - name: 读取发行版当前状态
+        id: state
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_ID: ${{ github.event.release.id }}
+        run: |
+          set -euo pipefail
+          DRAFT="$(gh api "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}" --jq '.draft')"
+          echo "draft=${DRAFT}" >> "${GITHUB_OUTPUT}"
+          if [[ "${DRAFT}" == "true" ]]; then
+            echo "✅ 发行版当前状态：草稿"
+          else
+            echo "✅ 发行版当前状态：已发布"
+          fi
+
+  publish:
+    name: 按文档流程发版
+    needs: prepare
+    uses: ./.github/workflows/publish-version.yml
+    with:
+      version: ${{ needs.prepare.outputs.version }}
+      tag: ${{ needs.prepare.outputs.tag }}
+      allow_existing_tag: true
+    secrets:
+      RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+
+  release:
+    name: 构建并汇总 Release
+    needs:
+      - prepare
+      - publish
+    permissions:
+      contents: write
+      actions: read
+    uses: ./.github/workflows/release.yml
+    with:
+      tag: ${{ needs.prepare.outputs.tag }}
+      ci_verified: true
+      draft: ${{ needs.prepare.outputs.draft == 'true' }}

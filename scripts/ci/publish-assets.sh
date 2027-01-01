@@ -102,15 +102,27 @@ printf '%s\n' "${RELEASE_BODY:-}" >"${notes_file}"
 printf 'publishing %s assets:\n' "${#assets[@]}"
 printf '  %s\n' "${assets[@]}"
 
-if release_json="$(gh release view "${tag}" --json isDraft 2>/dev/null)"; then
+if release_json="$(gh release view "${tag}" --json isDraft,name,body 2>/dev/null)"; then
     existing_draft="$(jq -r '.isDraft' <<<"${release_json}")"
     if [[ "${draft}" == "true" && "${existing_draft}" != "true" ]]; then
         echo "refusing to turn an existing published release back into a draft: ${tag}" >&2
         exit 1
     fi
 
+    # 已存在的发行版（例如在 GitHub 上写好说明的草稿）保留原有标题与说明，
+    # 只有为空时才回落到工作流生成的默认内容。
+    existing_title="$(jq -r '.name // ""' <<<"${release_json}")"
+    existing_body="$(jq -r '.body // ""' <<<"${release_json}")"
+    edit_title="${release_name}"
+    if [[ -n "${existing_title//[[:space:]]/}" ]]; then
+        edit_title="${existing_title}"
+    fi
+    if [[ -n "${existing_body//[[:space:]]/}" ]]; then
+        printf '%s\n' "${existing_body}" >"${notes_file}"
+    fi
+
     gh release edit "${tag}" \
-        --title "${release_name}" \
+        --title "${edit_title}" \
         --notes-file "${notes_file}" \
         --prerelease="${prerelease}"
     gh release upload "${tag}" "${assets[@]}" --clobber

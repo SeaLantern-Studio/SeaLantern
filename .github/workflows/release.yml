@@ -16,6 +16,11 @@ on:
         required: false
         default: false
         type: boolean
+      draft:
+        description: "是否以草稿形式汇总发布（false 时直接更新已有正式 Release）"
+        required: false
+        default: true
+        type: boolean
 
 concurrency:
   group: release-${{ github.ref }}
@@ -341,4 +346,4 @@ jobs:
           SOURCE_SHA: ${{ needs.validate-tag.outputs.sha }}
         run: |
           bash scripts/ci/publish-assets.sh \
-            release-assets "$TAG" "$RELEASE_NAME" "$SOURCE_SHA" true "$PRERELEASE" false
+            release-assets "$TAG" "$RELEASE_NAME" "$SOURCE_SHA" "${{ inputs.draft }}" "$PRERELEASE" false
