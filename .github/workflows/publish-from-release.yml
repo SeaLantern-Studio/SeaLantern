@@ -35,8 +35,10 @@ jobs:
         run: |
           set -euo pipefail
 
-          if ! printf '%s' "${RELEASE_TAG}" | grep -Eq '^(v|sea-lantern-v)[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$'; then
-            echo "::error ::发行版 tag 不符合版本格式（应类似 v1.4.0 或 v1.4.0-rc.1）：${RELEASE_TAG}"
+          # 只接受稳定版本 tag：带预发布/构建后缀的 tag（如 v1.4.0-rc.1）若继续，
+          # 会被截断成 1.4.0 提交成稳定版元数据，后续正式发布时将找不到版本变更。
+          if ! printf '%s' "${RELEASE_TAG}" | grep -Eq '^(v|sea-lantern-v)[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error ::发行版 tag 必须是不带后缀的稳定版本（应类似 v1.4.0，不支持 v1.4.0-rc.1、v1.4.0+build 等，预发布请走 push tag 触发的发布流程）：${RELEASE_TAG}"
             exit 1
           fi
 
