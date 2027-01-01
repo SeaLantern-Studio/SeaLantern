@@ -61,7 +61,21 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --all-targets --workspace
 ```
 
-后端 CI 会按 workspace crate 拆分测试；涉及单个 crate 时可以先运行对应的 `cargo test -p <package>`，但这不能替代受影响的完整检查。
+CI 按改动范围选择前端、后端和文档检查。后端改动会运行完整的后端测试，覆盖跨 crate 的影响。
+在仓库根目录运行 `bash scripts/ci/check.sh frontend` 或 `bash scripts/ci/check.sh backend` 可复现对应检查。
+
+## 发版
+
+![CI 与发布流程图](../design/ci.svg)
+
+流程图涵盖日常检查、版本发布和 Nightly 构建。
+
+1. 在 Actions 的「发版」选择 `main` 并填写新版本号，如 `1.4.0` 或 `1.4.0-rc.1`。工作流更新版本和 NOTICE，通过全量检查后用 `RELEASE_TOKEN` 一起推送提交和标签。
+2. 标签触发同一工作流的「构建草稿」。也可直接推送指向 `main` 历史提交的 `v*` 或 `sea-lantern-v*` 标签。项目版本必须与标签一致，且该提交的 main CI 必须通过。
+3. 在 Releases 核对安装包、编辑说明并公开草稿。仅稳定版会从 Linux x64 的 deb 生成 Arch 直装包，并在公开后分发到 AUR 和 CNB。
+
+构建失败可重跑对应标签的任务，无需重新升版。分发失败可在「分发稳定版」选择标签和渠道重试。
+Nightly 每天北京时间零点调度，若上次已发布相同提交则跳过。手动运行可强制重建。
 
 ## 代码落位
 
