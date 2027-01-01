@@ -1,0 +1,94 @@
+name: 构建安装包
+
+on:
+  workflow_call:
+    inputs:
+      sha:
+        required: true
+        type: string
+      version:
+        required: true
+        type: string
+      channel:
+        required: true
+        type: string
+      matrix:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.platform }}
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(inputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.sha }}
+          persist-credentials: false
+      - if: runner.os == 'Linux'
+        uses: ./.github/actions/install-tauri-dependencies
+        with:
+          install-xdg-utils: "true"
+      - uses: ./.github/actions/setup-pnpm
+      - uses: ./.github/actions/setup-rust
+        with:
+          targets: ${{ matrix.rust_target }}
+          cache: "true"
+      - run: pnpm install --frozen-lockfile
+
+      - name: Nightly 跨平台测试
+        if: inputs.channel == 'nightly'
+        shell: bash
+        env:
+          # 只在测试阶段跳过依赖本机环境的用例，安装包使用正常编译参数。
+          RUSTFLAGS: --cfg ci_skip_validation
+        run: |
+          pnpm test
+          cargo check --workspace --all-targets
+          bash scripts/ci/check.sh test
+
+      # WiX 只接受数字版本。应用和安装包文件名保留完整的 SemVer。
+      - name: 设置 MSI 内部版本
+        if: runner.os == 'Windows' && (contains(inputs.version, '-') || contains(inputs.version, '+'))
+        shell: pwsh
+        run: |
+          $path = 'src-tauri/tauri.conf.json'
+          $config = Get-Content -Raw $path | ConvertFrom-Json -AsHashtable
+          $config.bundle.windows.wix.version = ($config.version -split '[-+]')[0]
+          $config | ConvertTo-Json -Depth 100 | Set-Content $path -Encoding utf8NoBOM
+
+      - name: 构建 Tauri
+        uses: tauri-apps/tauri-action@v0
+        with:
+          args: ${{ matrix.args }} -c src-tauri/tauri.conf.json
+
+      - name: 收集安装包并制作便携版
+        shell: bash
+        env:
+          VERSION: ${{ inputs.version }}
+          PLATFORM: ${{ matrix.asset_os }}
+          ARCH: ${{ matrix.asset_arch }}
+        run: node scripts/ci/assets.mjs "$PLATFORM" "$VERSION" "$ARCH"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-assets-${{ matrix.asset_key }}
+          path: ${{ runner.temp }}/release-assets-${{ matrix.asset_key }}/*
+          if-no-files-found: error
+          retention-days: 3
+
+  arch:
+    needs: build
+    if: inputs.channel == 'stable'
+    uses: ./.github/workflows/arch-package.yml
+    with:
+      version: ${{ inputs.version }}
+      source_sha: ${{ inputs.sha }}

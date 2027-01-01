@@ -357,6 +357,31 @@ async function main() {
 
   const files = await discoverFiles();
 
+  if (command === "verify" || command === "next") {
+    const versions = await readVersions(files);
+    const expected = versions["package.json"]?.comparable;
+    if (
+      !expected ||
+      !isValidVersion(expected) ||
+      !versions["src-tauri/tauri.conf.json"] ||
+      Object.values(versions).some(({ comparable }) => comparable !== expected)
+    ) {
+      printVersions(versions);
+      throw new Error(`项目版本与预期不符：${expected}`);
+    }
+    if (command === "next") {
+      const { default: semver } = await import("semver");
+      const next = value?.replace(/^v/, "");
+      if (!isValidVersion(next) || !semver.valid(next) || !semver.gt(next, expected)) {
+        throw new Error(`请输入高于 ${expected} 的语义化版本：${value}`);
+      }
+      console.log(next);
+    } else {
+      console.log(expected);
+    }
+    return;
+  }
+
   if (!command || command === "show") {
     const versions = await readVersions(files);
     printVersions(versions);
