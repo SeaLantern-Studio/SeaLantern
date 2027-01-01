@@ -1,0 +1,135 @@
+name: Nightly
+
+on:
+  schedule:
+    - cron: "0 16 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: nightly-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: 检查 main 更新
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    outputs:
+      tag: ${{ steps.plan.outputs.tag }}
+      sha: ${{ steps.plan.outputs.sha }}
+      version: ${{ steps.plan.outputs.version }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - if: github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main'
+        run: |
+          echo "::error::只允许从 main 手动构建 Nightly"
+          exit 1
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/heads/main
+          fetch-depth: 0
+          persist-credentials: false
+      - name: 确定构建版本
+        id: plan
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha="$(git rev-parse HEAD)"
+          if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
+            latest="$(gh release list --exclude-drafts --limit 100 --json tagName,isPrerelease \
+              --jq '[.[] | select(.isPrerelease and (.tagName | startswith("nightly-")))][0].tagName // empty')"
+            if [[ -n "$latest" && "$(git rev-parse --verify --quiet "refs/tags/$latest^{commit}")" == "$sha" ]]; then
+              echo "现有 Nightly 已包含 $sha，跳过构建。" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+          fi
+
+          tag="nightly-$(TZ=Asia/Shanghai date +%Y%m%d)-${sha:0:7}"
+          # 同一天手动重建也要先保留可用的旧版。
+          if git show-ref --verify --quiet "refs/tags/$tag"; then
+            tag="$tag-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          fi
+          version="$(node scripts/version.mjs verify)"
+          node scripts/ci/release.mjs plan "$tag" "$version" >> "$GITHUB_OUTPUT"
+          printf 'tag=%s\nsha=%s\n' "$tag" "$sha" >> "$GITHUB_OUTPUT"
+
+      - if: steps.plan.outputs.tag
+        uses: ./.github/actions/setup-pnpm
+      - if: steps.plan.outputs.tag
+        uses: ./.github/actions/setup-rust
+        with:
+          components: rustfmt
+      - name: 通用静态检查
+        if: steps.plan.outputs.tag
+        run: |
+          cargo fmt --all -- --check
+          pnpm install --frozen-lockfile
+          bash scripts/ci/check.sh frontend-lint
+
+  build:
+    needs: prepare
+    if: needs.prepare.outputs.tag
+    uses: ./.github/workflows/_build.yml
+    with:
+      sha: ${{ needs.prepare.outputs.sha }}
+      version: ${{ needs.prepare.outputs.version }}
+      channel: nightly
+      matrix: ${{ needs.prepare.outputs.matrix }}
+
+  publish:
+    name: 发布 Nightly
+    needs: [prepare, build]
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+      actions: read
+    env:
+      TAG: ${{ needs.prepare.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+      - name: 发布 Nightly
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # 重跑失败任务会沿用上一次 prepare 的 SHA，不能让过期运行替换新版本。
+          if [[ "$GITHUB_RUN_ATTEMPT" != 1 && "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" != "$(git rev-parse HEAD)" ]]; then
+            echo "::error::main 已更新，请重新触发 Nightly"
+            exit 1
+          fi
+          node scripts/ci/release.mjs publish "$TAG"
+
+  cleanup:
+    name: 清理旧 Nightly
+    needs: [prepare, publish]
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - name: 清理旧 Nightly
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          # 只清理本次之前公开的 Nightly，单独重试清理时也保留新版本。
+          published="$(gh release view "$TAG" --json publishedAt --jq .publishedAt)"
+          gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --paginate |
+          jq -r --arg cutoff "$published" '.[] | select(.prerelease and (.draft | not) and
+            (.tag_name | startswith("nightly-")) and .published_at < $cutoff) | .tag_name' |
+          while IFS= read -r old; do
+            if [[ "$old" != "$TAG" ]]; then
+              gh release delete "$old" --cleanup-tag -y
+            fi
+          done

@@ -3,46 +3,34 @@ name: 同步到 CNB
 on:
   push:
     branches: [main]
-  release:
-    types: [published]
-  workflow_dispatch:
+  workflow_call:
     inputs:
       tag:
-        description: "要同步的发布标签（例如：v1.0.1）"
+        description: 已由分发工作流校验的稳定版标签
         required: true
         type: string
+    secrets:
+      SOURCE_GITHUB_TOKEN:
+        required: true
+      CNB_TOKEN:
+        required: true
 
 permissions:
   contents: read
 
 concurrency:
-  group: sync-to-cnb-${{ github.event.release.tag_name || inputs.tag || github.ref }}
+  group: sync-to-cnb-${{ inputs.tag || github.ref }}
   cancel-in-progress: false
 
 jobs:
   sync:
-    if: ${{ github.event_name != 'release' || !github.event.release.prerelease }}
     runs-on: ubuntu-22.04
     timeout-minutes: 20
     steps:
-      - name: 设置 Go 环境
-        if: github.event_name != 'push'
-        uses: actions/setup-go@v5
-        with:
-          go-version: "1.23.x"
-
-      - name: 克隆 release-sync
-        if: github.event_name != 'push'
-        run: git clone --depth 1 https://github.com/SeaLantern-Studio/release-sync.git
-
-      - name: 下载依赖
-        if: github.event_name != 'push'
-        working-directory: release-sync
-        run: go mod download
-
-      - name: 强制镜像分支并补齐缺失标签
+      - name: 镜像代码或补齐发布标签
         shell: bash
         env:
+          RELEASE_TAG: ${{ inputs.tag }}
           SOURCE_GITHUB_TOKEN: ${{ secrets.SOURCE_GITHUB_TOKEN }}
           CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
         run: |
@@ -58,12 +46,11 @@ jobs:
 
           git clone --mirror "$SOURCE_URL" "$MIRROR_DIR/repository.git"
 
-          # 覆盖同名分支，并删除 CNB 独有分支。
-          git -C "$MIRROR_DIR/repository.git" push \
-            --force \
-            --prune \
-            "$TARGET_URL" \
-            'refs/heads/*:refs/heads/*'
+          # 只在 main 推送时覆盖分支，避免补发旧版与代码镜像并发写入。
+          if [[ -z "$RELEASE_TAG" ]]; then
+            git -C "$MIRROR_DIR/repository.git" push --force --prune \
+              "$TARGET_URL" 'refs/heads/*:refs/heads/*'
+          fi
 
           # 不改写或删除 CNB 已有标签。
           while IFS= read -r tag; do
@@ -74,27 +61,24 @@ jobs:
                 "$TARGET_URL" \
                 "refs/tags/$tag:refs/tags/$tag"
             fi
-          done < <(git -C "$MIRROR_DIR/repository.git" tag --list)
+          done < <(git -C "$MIRROR_DIR/repository.git" tag --list "${RELEASE_TAG:-*}")
 
-      - name: 同步最新发布（release 事件）
-        if: github.event_name == 'release'
-        working-directory: release-sync
-        env:
-          PLUGIN_SOURCE_URL: https://github.com
-          PLUGIN_SOURCE_PLATFORM: github
-          PLUGIN_SOURCE_REPO: SeaLantern-Studio/SeaLantern
-          PLUGIN_CNB_ROOT_ORGANIZATION: SeaLantern-studio
-          PLUGIN_MIGRATE_ORGANIZATION_MAPPING_LEVEL: "2"
-          PLUGIN_MIGRATE_CODE: "false"
-          PLUGIN_MIGRATE_RELEASE: "true"
-          PLUGIN_CNB_URL: https://cnb.cool
-          PLUGIN_SOURCE_TOKEN: ${{ secrets.SOURCE_GITHUB_TOKEN }}
-          PLUGIN_CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
-        run: go run .
+      - name: 检出 release-sync
+        if: inputs.tag
+        uses: actions/checkout@v4
+        with:
+          repository: SeaLantern-Studio/release-sync
+          ref: 14a05f23e3c5c92f81a369b256ac1f8fd05b15ba
+          persist-credentials: false
 
-      - name: 同步指定标签（手动触发）
-        if: github.event_name == 'workflow_dispatch'
-        working-directory: release-sync
+      - name: 设置 Go 环境
+        if: inputs.tag
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.23.x"
+
+      - name: 同步指定版本
+        if: inputs.tag
         env:
           PLUGIN_SOURCE_URL: https://github.com
           PLUGIN_SOURCE_PLATFORM: github

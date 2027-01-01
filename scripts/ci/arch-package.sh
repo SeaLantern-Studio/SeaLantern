@@ -13,8 +13,9 @@
 
 set -euo pipefail
 
-readonly script_dir="$(cd -- "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-readonly repo_dir="$(cd -- "${script_dir}/../.." && pwd)"
+script_dir="$(cd -- "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+repo_dir="$(cd -- "${script_dir}/../.." && pwd)"
+readonly script_dir repo_dir
 readonly packaging_dir="${repo_dir}/packaging"
 readonly template_path="${packaging_dir}/PKGBUILD.in"
 readonly release_repo_url="https://github.com/SeaLantern-Studio/SeaLantern"
@@ -84,8 +85,9 @@ render_aur_package() {
 
     # AUR 直接从 Release 下载 x64 deb，再解包成 Arch 文件布局。
     local deb_source
-    deb_source="\"sealantern-\${pkgver}-\${_debarch}.deb::${release_repo_url}/releases/download/${tag}/Sea.Lantern_\${pkgver}_\${_debarch}.deb\""
-    render_pkgbuild "${version}" "${deb_source}" "SKIP" "${output_dir}"
+    deb_source="\"sealantern-\${pkgver}-\${_debarch}.deb::${release_repo_url}/releases/download/${tag}/Sea.Lantern_${version}_\${_debarch}.deb\""
+    # pkgver 不允许连字符，下载地址保留原始构建元数据。
+    render_pkgbuild "${version//-/.}" "${deb_source}" "SKIP" "${output_dir}"
 
     echo "rendered AUR packaging files for ${version} into ${output_dir}"
 }
@@ -118,7 +120,7 @@ verify_package() {
 }
 
 build_arch_package() {
-    local version="$1"
+    local version="${1//-/.}"
     local deb_path="$2"
     local output_dir="$3"
 
