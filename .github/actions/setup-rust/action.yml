@@ -30,6 +30,13 @@ inputs:
 runs:
   using: composite
   steps:
+    # Nightly 在同一个 runner 上测试和打包，调试符号会挤占打包空间。
+    - name: 精简测试构建
+      shell: bash
+      run: |
+        echo "CARGO_PROFILE_DEV_DEBUG=0" >> "$GITHUB_ENV"
+        echo "CARGO_PROFILE_TEST_DEBUG=0" >> "$GITHUB_ENV"
+
     - name: 安装 Rust 工具链
       id: rust-setup
       uses: dtolnay/rust-toolchain@stable
