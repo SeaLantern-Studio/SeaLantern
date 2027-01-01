@@ -6121,7 +6121,7 @@ dependencies = [
 
 [[package]]
 name = "sealantern"
-version = "1.3.1"
+version = "1.3.2"
 dependencies = [
  "async-trait",
  "chrono",
@@ -6150,7 +6150,7 @@ dependencies = [
 
 [[package]]
 name = "sealantern-application"
-version = "1.3.1"
+version = "1.3.2"
 dependencies = [
  "async-trait",
  "chrono",
@@ -6170,7 +6170,7 @@ dependencies = [
 
 [[package]]
 name = "sealantern-contract"
-version = "1.3.1"
+version = "1.3.2"
 dependencies = [
  "chrono",
  "serde",
@@ -6179,7 +6179,7 @@ dependencies = [
 
 [[package]]
 name = "sealantern-core"
-version = "1.3.1"
+version = "1.3.2"
 dependencies = [
  "async-trait",
  "encoding_rs",
@@ -6194,7 +6194,7 @@ dependencies = [
 
 [[package]]
 name = "sealantern-feature"
-version = "1.3.1"
+version = "1.3.2"
 dependencies = [
  "async-trait",
  "bytes",
@@ -6235,14 +6235,14 @@ dependencies = [
 
 [[package]]
 name = "sealantern-i18n"
-version = "1.3.1"
+version = "1.3.2"
 dependencies = [
  "rust-i18n",
 ]
 
 [[package]]
 name = "sealantern-infra"
-version = "1.3.1"
+version = "1.3.2"
 dependencies = [
  "arboard",
  "atomicwrites",
@@ -6278,7 +6278,7 @@ dependencies = [
 
 [[package]]
 name = "sealantern-server"
-version = "1.3.1"
+version = "1.3.2"
 dependencies = [
  "axctl-core",
  "axum",
