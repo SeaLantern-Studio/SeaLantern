@@ -341,9 +341,12 @@ jobs:
           MATRIX_JSON: ${{ needs.validate-tag.outputs.matrix }}
           TAG: ${{ needs.validate-tag.outputs.tag }}
           RELEASE_NAME: ${{ needs.validate-tag.outputs.release_name }}
+          # push.tags 触发时 inputs 上下文为空，draft 固定为 true；
+          # workflow_call 调用时沿用调用方传入的 inputs.draft。
+          DRAFT: ${{ github.event_name == 'push' && 'true' || inputs.draft }}
           RELEASE_BODY: ${{ needs.validate-tag.outputs.release_body }}
           PRERELEASE: ${{ needs.validate-tag.outputs.prerelease }}
           SOURCE_SHA: ${{ needs.validate-tag.outputs.sha }}
         run: |
           bash scripts/ci/publish-assets.sh \
-            release-assets "$TAG" "$RELEASE_NAME" "$SOURCE_SHA" "${{ inputs.draft }}" "$PRERELEASE" false
+            release-assets "$TAG" "$RELEASE_NAME" "$SOURCE_SHA" "$DRAFT" "$PRERELEASE" false
