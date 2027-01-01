@@ -1,13 +1,15 @@
 name: "发行版发版"
 
-# 在 GitHub 上写好发行版（草稿 Release）及对应 tag 后，按仓库文档的流程完成发版：
+# 在 GitHub 上写好发行版及对应 tag 后，按仓库文档的流程完成发版：
 # 更新版本号 -> 生成 NOTICE -> 前后端全量检查与测试 -> 提交版本变更 -> 把 tag 移到版本提交并推送，
 # 再复用「发布」工作流构建各平台产物并汇总回这个 Release。
-# 建议先保存为草稿，等产物上传并确认后再发布；直接发布时 AUR 推送与 CNB 同步会早于产物上传。
+# GitHub 不会为草稿 Release 触发任何 release 事件，因此草稿保存时不会构建；
+# 监听 published 即可同时覆盖「直接发布」与「草稿保存后发布」两条路径。
+# 直接发布时 AUR 推送与 CNB 同步会早于产物上传，发布后请确认产物齐全。
 
 on:
   release:
-    types: [created]
+    types: [published]
 
 concurrency:
   group: publish-from-release-${{ github.event.release.tag_name }}
