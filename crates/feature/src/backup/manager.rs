@@ -28,6 +28,16 @@ struct StoredBackupMetadata {
     backup: BackupItem,
 }
 
+/// 解好、检查过、等着换进服务器目录的备份（[`BackupManager::prepare_restore`]）。
+/// 丢掉时临时目录跟着删掉。
+pub struct PreparedRestore {
+    backup_id: String,
+    record: BackupRecord,
+    target_dir: PathBuf,
+    extract_dir: PathBuf,
+    _extract_base: tempfile::TempDir,
+}
+
 struct BackupRecord {
     metadata: StoredBackupMetadata,
     metadata_path: PathBuf,
@@ -423,7 +433,7 @@ impl BackupManager {
         Ok(())
     }
 
-    /// 恢复备份（冷恢复）。
+    /// 恢复备份（冷恢复）。等于 [`Self::prepare_restore`] 之后马上 [`Self::apply_restore`]。
     pub fn restore_backup(
         &self,
         backup_id: &str,
@@ -431,19 +441,22 @@ impl BackupManager {
         server_dir: &Path,
         check_server_stopped: impl Fn(&str) -> bool,
     ) -> BackupResult<()> {
+        let prepared = self.prepare_restore(backup_id, server_id, server_dir)?;
+        self.apply_restore(prepared, check_server_stopped)
+    }
+
+    /// 恢复的第一步，不碰服务器目录：确认备份在、属于这台服务器、目标目录对，压缩包在、
+    /// 解得开、里面有备份时选的内容，解到临时目录里。缺包、损坏都在这一步发现，调用方可以
+    /// 等这一步成功了再做停下别的东西之类的准备（见应用层的恢复）。
+    pub fn prepare_restore(
+        &self,
+        backup_id: &str,
+        server_id: &str,
+        server_dir: &Path,
+    ) -> BackupResult<PreparedRestore> {
         let record = self.find_backup_record(backup_id)?;
         let target_dir = self.validate_restore_target(&record, server_id, server_dir)?;
-
-        if !check_server_stopped(&record.metadata.backup.server_id) {
-            error!("服务器 {} 正在运行，无法执行恢复", record.metadata.backup.server_id);
-            return Err(BackupError::ServerRunning(record.metadata.backup.server_id.clone()));
-        }
         ensure_archive_file(&record.archive_path)?;
-
-        info!(
-            "开始恢复备份: ID={}, 服务器={}, 格式={}",
-            backup_id, record.metadata.backup.server_id, record.metadata.backup.format
-        );
 
         let extract_base = tempfile::tempdir()?;
         let extract_dir = extract_base.path().join("extracted");
@@ -452,6 +465,43 @@ impl BackupManager {
             &extract_dir,
             record.metadata.backup.format,
         )?;
+        for content_type in &record.metadata.backup.contents {
+            if !is_normal_directory(&extract_dir.join(content_type.directory_name()))? {
+                return Err(BackupError::CorruptedBackup(record.archive_path.clone()));
+            }
+        }
+        Ok(PreparedRestore {
+            backup_id: backup_id.to_owned(),
+            record,
+            target_dir,
+            extract_dir,
+            _extract_base: extract_base,
+        })
+    }
+
+    /// 恢复的第二步：再确认服务器停着，把解好的内容换进服务器目录（先在旁边拼好再整个换上，
+    /// 失败时原来的目录不变）。
+    pub fn apply_restore(
+        &self,
+        prepared: PreparedRestore,
+        check_server_stopped: impl Fn(&str) -> bool,
+    ) -> BackupResult<()> {
+        let PreparedRestore {
+            backup_id,
+            record,
+            target_dir,
+            extract_dir,
+            _extract_base,
+        } = prepared;
+        if !check_server_stopped(&record.metadata.backup.server_id) {
+            error!("服务器 {} 正在运行，无法执行恢复", record.metadata.backup.server_id);
+            return Err(BackupError::ServerRunning(record.metadata.backup.server_id.clone()));
+        }
+
+        info!(
+            "开始恢复备份: ID={}, 服务器={}, 格式={}",
+            backup_id, record.metadata.backup.server_id, record.metadata.backup.format
+        );
 
         let parent = target_dir.parent().ok_or_else(|| {
             BackupError::Validation(format!("目标路径无父目录: {:?}", target_dir))

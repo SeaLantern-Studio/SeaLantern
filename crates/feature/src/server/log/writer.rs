@@ -1,9 +1,8 @@
 //! 服务器日志批量写入器。
 //!
 //! 将提交的日志行按批次写入日志库，降低高频输出场景下的事务与 I/O
-//! 开销：固定成本（打开连接、配置）只承担一次，批次采用短事务提交，
-//! 兼顾吞吐与实时性。写入器持有独立的日志库连接，与读取侧（按需打开）
-//! 读写分离。
+//! 开销：批次采用短事务提交，兼顾吞吐与实时性。写入器在运行期间一直持有
+//! 实例数据库句柄，同一实例的其他读写共享这个连接。
 //!
 //! 每条日志行在落库后通过可选回调上报其行号（AUTOINCREMENT id），
 //! 供上层构造带游标的实时事件；回调在写入任务的同步上下文中执行，
@@ -14,6 +13,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use sealantern_infra::persistence::SqliteDatabase;
+
+use crate::server::database::InstanceDatabase;
 
 use super::LogSource;
 
@@ -50,8 +51,8 @@ pub struct LogWriter {
 }
 
 impl LogWriter {
-    /// 启动写入器：在异步任务中持有日志库连接并批量写库。
-    pub fn start(database: SqliteDatabase) -> Self {
+    /// 启动写入器：在异步任务中持有实例数据库句柄并批量写库。
+    pub fn start(database: InstanceDatabase) -> Self {
         let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
         let handle = tokio::spawn(async move {
             let mut batch = Vec::new();
@@ -133,12 +134,12 @@ async fn flush_batch(
     let lines = std::mem::take(batch);
     let _ = database
         .write("flush server log batch", move |transaction| {
+            // 连接会缓存解析好的语句，同一条插入不用每行、每批都重新解析。
+            let mut insert = transaction.prepare_cached(
+                "INSERT INTO log_lines (timestamp, source, line) VALUES (?1, ?2, ?3)",
+            )?;
             for (source, line, on_written) in lines {
-                transaction.execute(
-                    "INSERT INTO log_lines (timestamp, source, line) VALUES (?1, ?2, ?3)",
-                    rusqlite::params![timestamp, source.as_str(), line],
-                )?;
-                let id = transaction.last_insert_rowid();
+                let id = insert.insert(rusqlite::params![timestamp, source.as_str(), line])?;
                 if let Some(on_written) = on_written {
                     on_written(id);
                 }
@@ -151,12 +152,12 @@ async fn flush_batch(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::server::log::store::open_log_database;
+    use crate::server::database::open_instance_database;
 
     #[tokio::test]
     async fn writer_batches_lines_and_shutdown_flushes_remaining() {
         let directory = tempfile::tempdir().expect("临时目录应创建成功");
-        let database = open_log_database(directory.path())
+        let database = open_instance_database(directory.path())
             .await
             .expect("日志库应初始化成功");
         let writer = LogWriter::start(database.clone());
@@ -178,7 +179,7 @@ mod tests {
     #[tokio::test]
     async fn writer_reports_inserted_row_ids() {
         let directory = tempfile::tempdir().expect("临时目录应创建成功");
-        let database = open_log_database(directory.path())
+        let database = open_instance_database(directory.path())
             .await
             .expect("日志库应初始化成功");
         let writer = LogWriter::start(database.clone());
@@ -204,7 +205,7 @@ mod tests {
     #[tokio::test]
     async fn writer_flushes_full_batches_in_time() {
         let directory = tempfile::tempdir().expect("临时目录应创建成功");
-        let database = open_log_database(directory.path())
+        let database = open_instance_database(directory.path())
             .await
             .expect("日志库应初始化成功");
         let writer = LogWriter::start(database.clone());

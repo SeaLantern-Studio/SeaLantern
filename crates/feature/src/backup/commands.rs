@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use sealantern_infra::platform::AppLayout;
 
 use super::error::BackupResult;
-use super::manager::BackupManager;
+use super::manager::{BackupManager, PreparedRestore};
 use super::models::{BackupDirectory, BackupItem, BackupSettings, CreateBackupRequest};
 use super::settings::BackupSettingsManager;
 
@@ -67,6 +67,33 @@ pub async fn restore_backup(
     tokio::task::spawn_blocking(move || {
         let manager = BackupManager::new(&layout)?;
         manager.restore_backup(&backup_id, &server_id, &server_dir, check_server_stopped)
+    })
+    .await?
+}
+
+/// 恢复备份的第一步：检查、解到临时目录（见 [`BackupManager::prepare_restore`]）。
+pub async fn prepare_restore(
+    backup_id: String,
+    server_id: String,
+    server_dir: PathBuf,
+    layout: AppLayout,
+) -> BackupResult<PreparedRestore> {
+    tokio::task::spawn_blocking(move || {
+        let manager = BackupManager::new(&layout)?;
+        manager.prepare_restore(&backup_id, &server_id, &server_dir)
+    })
+    .await?
+}
+
+/// 恢复备份的第二步：确认服务器停着，换进服务器目录（见 [`BackupManager::apply_restore`]）。
+pub async fn apply_restore(
+    prepared: PreparedRestore,
+    layout: AppLayout,
+    check_server_stopped: impl Fn(&str) -> bool + Send + 'static,
+) -> BackupResult<()> {
+    tokio::task::spawn_blocking(move || {
+        let manager = BackupManager::new(&layout)?;
+        manager.apply_restore(prepared, check_server_stopped)
     })
     .await?
 }

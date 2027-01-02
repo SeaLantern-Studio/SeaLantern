@@ -51,6 +51,10 @@ manifest 和能力声明拒绝未知字段；未知的能力 ID、旧 API 版本
 - 两个宿主都进入同一个 `CorePluginService` 和 dispatcher；宿主不应复制一套授权逻辑。
 - 插件不获得完整的 Tauri/Axum Context。需要主应用数据时使用显式的只读 `PluginReadHost` 或已注册能力。
 
+## 自动任务
+
+插件目前还不接入自动任务。自动任务文件给带 `/` 的名字留了位置，一种扩展写法的建议见[自动任务文件格式](./automation-task-file.md#插件扩展语法建议)。
+
 ## 变更规则
 
 1. 新能力先在 `crates/core/src/app_plugin/catalog.rs` 定义描述、风险、scope 和限制，再实现 dispatcher。

@@ -20,16 +20,38 @@ interface AxumRoute {
   method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
   /** 从 args 构造路径，不含 /api 前缀 */
   path: (args: Record<string, unknown>) => string;
-  /** 从 args 提取请求体，GET/DELETE 不需要 */
+  /** 按接口契约从 args 提取请求体 */
   body?: (args: Record<string, unknown>) => unknown;
+}
+
+/** 把 args 里的几个字段拼成查询串，空值不带。 */
+function query(args: Record<string, unknown>, keys: string[]): string {
+  const params = new URLSearchParams();
+  for (const key of keys) {
+    const value = args[key];
+    if (value !== null && value !== undefined) params.set(key, String(value));
+  }
+  return params.toString();
+}
+
+/** 一个自动任务的路径：任务 ID 只在一台服务器里唯一，所以带上服务器。 */
+function automationTaskPath(args: Record<string, unknown>): string {
+  const server = encodeURIComponent(String(args.server_id));
+  return `/instances/${server}/automation-tasks/${encodeURIComponent(String(args.task_id))}`;
 }
 
 // Axum 路由映射：key 直接用 Tauri 命令名，Tauri 模式零映射透传
 // 仅含后端已实现的接口，缺失方法浏览器模式抛 NotImplemented
 const axumRouteMap: Record<string, AxumRoute> = {
   list_instances: { method: "GET", path: () => "/instances" },
+  discover_instances: { method: "GET", path: () => "/instances/discovery" },
   get_instance: { method: "GET", path: (a) => `/instances/${encodeURIComponent(String(a.id))}` },
   create_instance: { method: "POST", path: () => "/instances", body: (a) => a.spec },
+  import_existing_server: {
+    method: "POST",
+    path: () => "/instances/import-existing",
+    body: (a) => a.request,
+  },
   delete_instance: {
     method: "DELETE",
     path: (a) => `/instances/${encodeURIComponent(String(a.id))}`,
@@ -44,6 +66,48 @@ const axumRouteMap: Record<string, AxumRoute> = {
     path: (a) => `/instances/${encodeURIComponent(String(a.id))}/path`,
     body: (a) => ({ path: a.path }),
   },
+  trust_instance: {
+    method: "POST",
+    path: (a) => `/instances/${encodeURIComponent(String(a.id))}/trust`,
+    body: (a) => ({ apply: a.apply ?? null }),
+  },
+  inspect_trust: {
+    method: "GET",
+    path: (a) => `/instances/${encodeURIComponent(String(a.id))}/trust`,
+  },
+  untrust_instance: {
+    method: "POST",
+    path: (a) => `/instances/${encodeURIComponent(String(a.id))}/untrust`,
+  },
+  ignore_instance_dir: {
+    method: "POST",
+    path: () => "/instance-registry/ignored-dirs",
+    body: (a) => ({ path: a.path }),
+  },
+  unignore_instance_dir: {
+    method: "DELETE",
+    path: () => "/instance-registry/ignored-dirs",
+    body: (a) => ({ path: a.path }),
+  },
+  reassign_instance_id: {
+    method: "POST",
+    path: () => "/instance-registry/reassign-id",
+    body: (a) => ({ dir: a.dir, new_id: a.new_id }),
+  },
+  add_extra_instance_dir: {
+    method: "POST",
+    path: () => "/instance-registry/extra-dirs",
+    body: (a) => ({ path: a.path }),
+  },
+  remove_extra_instance_dir: {
+    method: "DELETE",
+    path: () => "/instance-registry/extra-dirs",
+    body: (a) => ({ path: a.path }),
+  },
+  // 旧版实例配置迁移
+  legacy_migration_status: { method: "GET", path: () => "/legacy-migration" },
+  migrate_legacy_config: { method: "POST", path: () => "/legacy-migration" },
+  dismiss_legacy_migration: { method: "POST", path: () => "/legacy-migration/dismiss" },
   server_status: {
     method: "GET",
     path: (a) => `/instances/${encodeURIComponent(String(a.id))}/status`,
@@ -78,27 +142,122 @@ const axumRouteMap: Record<string, AxumRoute> = {
     // 参数名与 Tauri 命令契约保持一致（instance_id）
     path: (a) => `/system/servers/${encodeURIComponent(String(a.instance_id))}/usage`,
   },
-  list_cron_tasks: { method: "GET", path: () => "/cron-tasks" },
-  create_cron_task: { method: "POST", path: () => "/cron-tasks", body: (a) => a.draft },
-  update_cron_task: {
+  // 自动任务
+  list_automation_tasks: {
+    method: "GET",
+    path: (a) => `/instances/${encodeURIComponent(String(a.server_id))}/automation-tasks`,
+  },
+  get_automation_task: {
+    method: "GET",
+    path: (a) => automationTaskPath(a),
+  },
+  create_automation_task: { method: "POST", path: () => "/automation-tasks", body: (a) => a.draft },
+  update_automation_task: {
     method: "PUT",
-    path: (a) => `/cron-tasks/${encodeURIComponent(String(a.id))}`,
+    path: (a) => `${automationTaskPath(a)}?${query(a, ["revision"])}`,
     body: (a) => a.draft,
   },
-  delete_cron_task: {
-    method: "DELETE",
-    path: (a) => `/cron-tasks/${encodeURIComponent(String(a.id))}`,
+  list_automation_file_problems: {
+    method: "GET",
+    path: (a) => `/instances/${encodeURIComponent(String(a.server_id))}/automation-file-problems`,
   },
-  set_cron_task_enabled: {
+  delete_automation_task: {
+    method: "DELETE",
+    path: (a) => `${automationTaskPath(a)}?${query(a, ["revision"])}`,
+  },
+  set_automation_task_enabled: {
     method: "PUT",
-    path: (a) => `/cron-tasks/${encodeURIComponent(String(a.id))}/enabled`,
+    path: (a) => `${automationTaskPath(a)}/enabled`,
     body: (a) => ({ enabled: a.enabled }),
   },
-  run_cron_task: {
+  run_automation_task: {
     method: "POST",
-    path: (a) => `/cron-tasks/${encodeURIComponent(String(a.id))}/run`,
+    path: (a) => `${automationTaskPath(a)}/run`,
+  },
+  cancel_automation_run: {
+    method: "POST",
+    path: (a) => `${automationTaskPath(a)}/runs/${encodeURIComponent(String(a.run_id))}/cancel`,
+  },
+  list_automation_active_runs: {
+    method: "GET",
+    path: (a) => `${automationTaskPath(a)}/active-runs`,
+  },
+  dequeue_automation_runs: {
+    method: "POST",
+    path: (a) => `${automationTaskPath(a)}/dequeue`,
+    body: (a) => ({ run_ids: a.run_ids ?? null }),
+  },
+  mark_automation_skipped_seen: {
+    method: "POST",
+    path: (a) => `${automationTaskPath(a)}/skipped-seen`,
+  },
+  list_automation_runs: {
+    method: "GET",
+    path: (a) =>
+      `/instances/${encodeURIComponent(String(a.server_id))}/automation-runs?${query(a, ["from", "to"])}`,
+  },
+  get_automation_run: {
+    method: "GET",
+    path: (a) =>
+      `/instances/${encodeURIComponent(String(a.server_id))}/automation-runs/${encodeURIComponent(String(a.run_id))}`,
+  },
+  list_automation_task_runs: {
+    method: "GET",
+    path: (a) =>
+      `/instances/${encodeURIComponent(String(a.server_id))}/automation-tasks/${encodeURIComponent(String(a.task_id))}/runs?${query(a, ["before", "before_id", "limit"])}`,
+  },
+  list_automation_skipped: {
+    method: "GET",
+    path: (a) =>
+      `/instances/${encodeURIComponent(String(a.server_id))}/automation-tasks/${encodeURIComponent(String(a.task_id))}/skipped?${query(a, ["before", "before_id", "limit"])}`,
+  },
+  list_automation_skipped_between: {
+    method: "GET",
+    path: (a) =>
+      `/instances/${encodeURIComponent(String(a.server_id))}/automation-skipped?${query(a, ["from", "to"])}`,
+  },
+  list_automation_planned_between: {
+    method: "GET",
+    path: (a) =>
+      `/instances/${encodeURIComponent(String(a.server_id))}/automation-planned?${query(a, ["from", "to"])}`,
+  },
+  get_automation_log_format: {
+    method: "GET",
+    path: (a) => `/instances/${encodeURIComponent(String(a.server_id))}/automation-log-format`,
+  },
+  set_automation_log_prefix: {
+    method: "PUT",
+    path: (a) => `/instances/${encodeURIComponent(String(a.server_id))}/automation-log-prefix`,
+    body: (a) => ({ prefix: a.prefix }),
+  },
+  test_automation_log_prefix: {
+    method: "POST",
+    path: () => "/automation-log-prefix-test",
+    body: (a) => ({ prefix: a.prefix, lines: a.lines }),
+  },
+  test_automation_pattern: {
+    method: "POST",
+    path: (a) => `/instances/${encodeURIComponent(String(a.server_id))}/automation-pattern-test`,
+    body: (a) => ({ part: a.part, pattern: a.pattern, lines: a.lines }),
+  },
+  inspect_automation_draft: {
+    method: "POST",
+    path: () => "/automation-draft-inspect",
+    body: (a) => a.draft,
+  },
+  get_automation_default_settings: { method: "GET", path: () => "/automation-default-settings" },
+  format_automation_condition: {
+    method: "POST",
+    path: () => "/automation-condition-format",
+    body: (a) => ({ condition: a.condition }),
+  },
+  parse_automation_condition: {
+    method: "POST",
+    path: () => "/automation-condition-parse",
+    body: (a) => ({ text: a.text }),
   },
   settings_overview: { method: "GET", path: () => "/settings" },
+  get_settings: { method: "GET", path: () => "/settings/all" },
   check_update: { method: "GET", path: () => "/update" },
   download_create: {
     method: "POST",

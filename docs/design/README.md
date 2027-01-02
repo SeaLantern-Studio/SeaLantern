@@ -8,6 +8,7 @@
 - [RESTful RPC 设计](./RESTful-RPC-Design.md)
 - [插件 v2 设计与安全边界](./plugin.md)
 - [前端设计契约](./frontend.md)
+- [自动任务文件格式](./automation-task-file.md)
 
 ## 维护要求
 

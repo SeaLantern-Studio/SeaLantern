@@ -10,6 +10,6 @@ mod tests;
 
 pub use commands::*;
 pub use error::BackupError;
-pub use manager::BackupManager;
+pub use manager::{BackupManager, PreparedRestore};
 pub use models::*;
 pub use settings::BackupSettingsManager;

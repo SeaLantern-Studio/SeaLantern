@@ -1,0 +1,6 @@
+/* 自动任务页面样式的入口：各部分按原来的层叠顺序引入，列表页和编辑页都引入这个文件 */
+
+@import "./shared.css";
+@import "./list.css";
+@import "./runs.css";
+@import "./editor.css";

@@ -10,6 +10,7 @@ import { Server } from "lucide-vue-next";
 import AnimatedIcon from "@components/common/AnimatedIcon.vue";
 import logoSvg from "@assets/logo.svg";
 import { isMacOSPlatform } from "@utils/platform";
+import { startClockIconTime } from "@utils/clockIconTime";
 
 /**
  * TODO:在实现插件功能后恢复插件相关导航
@@ -86,6 +87,14 @@ const staticNavItems: NavItem[] = [
     group: "main",
   },
   {
+    name: "instance-management",
+    path: "/instances",
+    icon: "server",
+    labelKey: "common.instance_management",
+    label: i18n.t("common.instance_management"),
+    group: "main",
+  },
+  {
     name: "console",
     path: "/console",
     icon: "terminal",
@@ -115,6 +124,14 @@ const staticNavItems: NavItem[] = [
     icon: "archive",
     labelKey: "common.backup",
     label: i18n.t("common.backup"),
+    group: "server",
+  },
+  {
+    name: "automation",
+    path: "/automation",
+    icon: "clock",
+    labelKey: "common.automation",
+    label: i18n.t("common.automation"),
     group: "server",
   },
   {
@@ -186,10 +203,10 @@ function sidebarItemToNavItem(item: import("@type/plugin").SidebarItem): NavItem
 }
 
 const navItems = computed<NavItem[]>(() => {
-  // 顺序：main(3项) → server组 → 插件注册项 → system组(插件管理、联机、设置、帮助)
+  // 顺序：main 组 → server 组 → 插件注册项 → system 组（插件管理、联机、设置、帮助）
   const result: NavItem[] = [];
 
-  // 1. main 组：首页、创建服务器、下载
+  // 1. main 组：首页、创建服务器、资源市场、下载、服务器实例管理
   for (const item of staticNavItems) {
     if (item.group === "main") result.push(item);
   }
@@ -422,8 +439,12 @@ watch(
   },
 );
 
+// 定时任务入口的时钟图标静止时指向当前时间
+let stopClockIconTime: (() => void) | null = null;
+
 // 监听窗口尺寸变化，更新选项位置
 onMounted(() => {
+  stopClockIconTime = startClockIconTime();
   window.addEventListener("resize", updateNavIndicator);
 
   // 监听侧边栏滚动，更新指示器位置;复用缓存避免重复 query
@@ -434,6 +455,8 @@ onMounted(() => {
 });
 
 onUnmounted(() => {
+  stopClockIconTime?.();
+  stopClockIconTime = null;
   // 取消未完成的 rAF,避免组件卸载后操作 DOM
   if (updateNavIndicatorRafId !== null) {
     cancelAnimationFrame(updateNavIndicatorRafId);

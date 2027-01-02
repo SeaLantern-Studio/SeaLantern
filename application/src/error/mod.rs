@@ -10,12 +10,12 @@ pub mod backup;
 pub mod config;
 /// 服务器控制台日志领域错误。
 pub mod console;
-/// 服务器定时任务领域错误。
-pub mod cron;
 /// 下载任务管理领域错误。
 pub mod download;
 /// 实例管理领域错误。
 pub mod instance;
+/// 旧版实例配置迁移领域错误。
+pub mod legacy_migration;
 /// 插件管理领域错误。
 pub mod plugin;
 /// 服务器管理领域错误。
@@ -36,9 +36,9 @@ pub mod update;
 pub use backup::BackupError;
 pub use config::ConfigError;
 pub use console::ConsoleError;
-pub use cron::CronTaskError;
 pub use download::DownloadError;
 pub use instance::InstanceError;
+pub use legacy_migration::LegacyMigrationError;
 pub use plugin::PluginError;
 pub use server::ServerError;
 pub use server_config::ServerConfigError;

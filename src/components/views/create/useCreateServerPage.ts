@@ -460,9 +460,7 @@ export function useCreateServerPage() {
         selectedJava.value = preferredJava ? preferredJava.path : javaList.value[0].path;
       }
 
-      const settings = await settingsApi.get();
-      settings.cached_java_list = javaList.value;
-      await settingsApi.save(settings);
+      await settingsApi.updatePartial({ cached_java_list: javaList.value });
     } catch (error) {
       toast.error(String(error));
     } finally {

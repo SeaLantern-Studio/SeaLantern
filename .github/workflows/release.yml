@@ -1,344 +1,154 @@
-name: "发布"
+name: 发版
+run-name: ${{ github.event_name == 'workflow_dispatch' && format('准备版本 {0}', inputs.version) || format('构建草稿 {0}', github.ref_name) }}
 
 on:
-  push:
-    tags:
-      - "v*"
-      - "sea-lantern-v*"
-  workflow_call:
+  workflow_dispatch:
     inputs:
-      tag:
-        description: "要发布的 tag，例如 v1.3.0"
+      version:
+        description: 新版本号，例如 1.4.0 或 v1.4.0-rc.1
         required: true
         type: string
-      ci_verified:
-        description: "调用方是否已在同一棵代码树上跑完全量 CI（true 时跳过质量检查门）"
-        required: false
-        default: false
-        type: boolean
+  push:
+    tags: ["v*", "sea-lantern-v*"]
+
+permissions:
+  contents: read
+  actions: read
 
 concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
 
-permissions:
-  contents: write
-  actions: read
-
 jobs:
-  validate-tag:
-    name: 校验 Tag 来源并提取版本
+  prepare:
+    name: 准备版本并推送标签
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 180
+    steps:
+      - name: 校验来源
+        env:
+          HAS_TOKEN: ${{ secrets.RELEASE_TOKEN != '' }}
+        run: |
+          [[ "$GITHUB_REF" == refs/heads/main ]] || { echo "::error::只允许从 main 发版"; exit 1; }
+          [[ "$HAS_TOKEN" == true ]] || { echo "::error::缺少 RELEASE_TOKEN"; exit 1; }
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/setup-pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: 校验版本和标签
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          version="$(node scripts/version.mjs next "$INPUT_VERSION")"
+          if git show-ref --verify --quiet "refs/tags/v$version"; then
+            echo "::error::标签 v$version 已存在，请重跑该标签的构建"
+            exit 1
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/install-tauri-dependencies
+      - uses: ./.github/actions/setup-rust
+        with:
+          components: rustfmt, clippy
+          cache: "true"
+      - name: 更新版本和 NOTICE
+        run: |
+          pnpm cv "$VERSION"
+          pnpm notice
+          test "$(node scripts/version.mjs verify)" = "$VERSION"
+      - name: 校验前端
+        run: bash scripts/ci/check.sh frontend
+      - name: 校验后端
+        run: bash scripts/ci/check.sh backend
+      - name: 创建版本提交和标签
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -u -- package.json src-tauri/tauri.conf.json Cargo.lock NOTICE Cargo.toml ':(glob)**/Cargo.toml'
+          git commit --no-verify -m "chore: 升级到 v$VERSION"
+          git tag "v$VERSION" HEAD
+      # 同一次推送触发 main 的 CI 和下方的标签构建。受保护分支需要 RELEASE_TOKEN。
+      - name: 原子推送版本提交和标签
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+        run: |
+          git -c credential.helper='!gh auth git-credential' push --atomic origin \
+            HEAD:refs/heads/main "refs/tags/v$VERSION"
+          echo "已推送 v$VERSION ($(git rev-parse HEAD))，请查看同名标签的构建。" >> "$GITHUB_STEP_SUMMARY"
+
+  tag:
+    name: 核对标签与 main 检查结果
+    if: github.event_name == 'push' && github.event.created && !github.event.deleted
+    permissions:
+      contents: read
+      actions: read
+      checks: read
     runs-on: ubuntu-22.04
     timeout-minutes: 90
     outputs:
-      matrix: ${{ steps.matrix.outputs.matrix }}
-      sha: ${{ steps.source.outputs.sha }}
-      tag: ${{ steps.meta.outputs.tag }}
-      version: ${{ steps.meta.outputs.version }}
-      prerelease: ${{ steps.meta.outputs.prerelease }}
-      release_name: ${{ steps.meta.outputs.release_name }}
-      release_body: ${{ steps.meta.outputs.release_body }}
+      sha: ${{ steps.plan.outputs.sha }}
+      version: ${{ steps.plan.outputs.version }}
+      channel: ${{ steps.plan.outputs.channel }}
+      matrix: ${{ steps.plan.outputs.matrix }}
     steps:
-      - name: 检出代码
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.tag || github.ref }}
+          ref: ${{ github.sha }}
           fetch-depth: 0
-
-      - name: 生成共享平台矩阵
-        id: matrix
+          persist-credentials: false
+      - id: plan
         run: |
-          set -euo pipefail
-          jq -e '
-            .include as $rows |
-            ($rows | type == "array" and length > 0) and
-            ([$rows[].asset_key] | length == (unique | length)) and
-            (all($rows[];
-              (.platform | type == "string" and length > 0) and
-              (.name | type == "string" and length > 0) and
-              (.args | type == "string") and
-              (.rust_target | type == "string") and
-              (.asset_os == "linux" or .asset_os == "macos" or .asset_os == "windows") and
-              (.asset_arch == "x64" or .asset_arch == "arm64") and
-              (.asset_key | test("^[a-z0-9-]+$"))
-            ))
-          ' .github/release-matrix.json >/dev/null
-          MATRIX="$(jq -c . .github/release-matrix.json)"
-          echo "matrix=$MATRIX" >> "$GITHUB_OUTPUT"
-
-      - name: 校验 Tag 指向 main 分支提交
-        id: source
+          sha="$(git rev-parse HEAD)"
+          git merge-base --is-ancestor "$sha" origin/main || { echo "::error::标签不在 main 上"; exit 1; }
+          test "$(git rev-parse "refs/tags/$GITHUB_REF_NAME^{commit}")" = "$sha"
+          version="$(node scripts/version.mjs verify)"
+          node scripts/ci/release.mjs plan "$GITHUB_REF_NAME" "$version" >> "$GITHUB_OUTPUT"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      - name: 等待同一提交的 main CI
         env:
-          INPUT_TAG: ${{ inputs.tag }}
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ steps.plan.outputs.sha }}
         run: |
-          set -euo pipefail
-          TAG_NAME="${INPUT_TAG:-${GITHUB_REF_NAME}}"
-          SHA="$(git rev-parse HEAD)"
-          git fetch origin main --no-tags
-          if ! git merge-base --is-ancestor "$SHA" origin/main; then
-            echo "❌ 当前 tag (${TAG_NAME}) 对应提交不在 main 分支上"
-            exit 1
-          fi
-          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
-          echo "✅ Tag 来源校验通过"
+          # 原子推送时两次运行的创建顺序不固定。
+          for _ in {1..12}; do
+            run_id="$(gh run list --workflow ci.yml --branch main --event push --commit "$SHA" \
+              --limit 1 --json databaseId --jq '.[0].databaseId // empty')"
+            if [[ -n "$run_id" ]]; then
+              gh run watch "$run_id" --exit-status --interval 30 --compact
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "::error::未找到 $SHA 的 main CI，请检查后重跑"
+          exit 1
 
-      - name: 校验主检查已通过（等待检查完成）
-        if: ${{ inputs.ci_verified != true }}
-        uses: actions/github-script@v7
-        with:
-          script: |
-            const { owner, repo } = context.repo;
-            const headSha = '${{ steps.source.outputs.sha }}';
-            const requiredWorkflowName = '代码质量检查';
-            const pollIntervalMs = 30 * 1000;
-            const timeoutMs = 60 * 60 * 1000;
-
-            const deadline = Date.now() + timeoutMs;
-            let lastState = '';
-
-            for (;;) {
-              const runs = await github.paginate(github.rest.actions.listWorkflowRunsForRepo, {
-                owner,
-                repo,
-                head_sha: headSha,
-                per_page: 100,
-              });
-
-              const relevant = runs.filter((run) =>
-                run.name === requiredWorkflowName &&
-                run.head_sha === headSha &&
-                run.event === 'push' &&
-                run.head_branch === 'main'
-              );
-
-              const passed = relevant.find(
-                (run) => run.status === 'completed' && run.conclusion === 'success'
-              );
-              if (passed) {
-                core.info(`✅ 提交 ${headSha} 已通过 main 分支上的 ${requiredWorkflowName}（run ${passed.id}）`);
-                return;
-              }
-
-              const failed = relevant.find(
-                (run) =>
-                  run.status === 'completed' &&
-                  (run.conclusion === 'failure' || run.conclusion === 'startup_failure')
-              );
-              if (failed) {
-                core.setFailed(
-                  `❌ 提交 ${headSha} 在 main 分支上的 ${requiredWorkflowName} 失败（run ${failed.id}）`
-                );
-                return;
-              }
-
-              const state =
-                relevant.map((run) => `${run.id}:${run.status}:${run.conclusion ?? '-'}`).join(', ') ||
-                '尚未创建';
-              if (state !== lastState) {
-                core.info(`⏳ 等待 ${requiredWorkflowName}（${headSha}）：${state}`);
-                lastState = state;
-              }
-
-              if (Date.now() + pollIntervalMs > deadline) {
-                core.setFailed(
-                  `❌ 等待 ${requiredWorkflowName} 超时（${timeoutMs / 60000} 分钟），提交 ${headSha} 仍未通过`
-                );
-                return;
-              }
-
-              await new Promise((resolve) => setTimeout(resolve, pollIntervalMs));
-            }
-
-      - name: 提取版本信息
-        id: meta
-        env:
-          INPUT_TAG: ${{ inputs.tag }}
-        run: |
-          set -euo pipefail
-          TAG="${INPUT_TAG:-${GITHUB_REF_NAME}}"
-          if ! echo "$TAG" | grep -Eq '^(v|sea-lantern-v)[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$'; then
-            echo "❌ 当前 tag 不符合支持的版本格式: $TAG"
-            exit 1
-          fi
-          VERSION="$(echo "$TAG" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n 1)"
-          if [ -z "$VERSION" ]; then
-            echo "❌ 无法从 tag 提取版本号: $TAG"
-            exit 1
-          fi
-
-          PRERELEASE=false
-          if echo "$TAG" | grep -Eq '^(v|sea-lantern-v)[0-9]+\.[0-9]+\.[0-9]+-'; then
-            PRERELEASE=true
-          fi
-
-          RELEASE_NAME="Sea Lantern v${VERSION}"
-
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "prerelease=$PRERELEASE" >> "$GITHUB_OUTPUT"
-          echo "release_name=$RELEASE_NAME" >> "$GITHUB_OUTPUT"
-          echo "release_body<<EOF" >> "$GITHUB_OUTPUT"
-          echo "## 下载说明" >> "$GITHUB_OUTPUT"
-          echo "" >> "$GITHUB_OUTPUT"
-          echo "如果你只想下载后直接运行：Windows 选 portable.zip，Mac 选 portable.tar.gz，Linux 选 AppImage。" >> "$GITHUB_OUTPUT"
-          echo "" >> "$GITHUB_OUTPUT"
-          echo "- \`x64-setup.exe\`：Windows 64 位安装包，双击后按提示安装即可。" >> "$GITHUB_OUTPUT"
-          echo "- \`x64_en-US.msi\`：Windows 64 位安装包，适合手动部署或需要 MSI 的场景。" >> "$GITHUB_OUTPUT"
-          echo "- \`Sea.Lantern_${VERSION}_windows_x64_portable.zip\` / \`Sea.Lantern_${VERSION}_windows_arm64_portable.zip\`：Windows 免安装版，解压后直接运行。" >> "$GITHUB_OUTPUT"
-          echo "- \`x64.dmg\`：适用于 Intel Mac。" >> "$GITHUB_OUTPUT"
-          echo "- \`aarch64.dmg\`：适用于 Apple 芯片 Mac。" >> "$GITHUB_OUTPUT"
-          echo "- \`Sea.Lantern_${VERSION}_macos_x64_portable.tar.gz\` / \`Sea.Lantern_${VERSION}_macos_arm64_portable.tar.gz\`：Mac 免安装版，解压后把 \`.app\` 放到任意位置即可打开。" >> "$GITHUB_OUTPUT"
-          echo "- \`*.AppImage\`：Linux 免安装版，给文件执行权限后即可直接运行。" >> "$GITHUB_OUTPUT"
-          echo "- \`*.deb\` / \`*.rpm\`：Linux 安装包。" >> "$GITHUB_OUTPUT"
-          if [[ "$PRERELEASE" == "false" ]]; then
-            echo "- \`*.pkg.tar.zst\`：Arch Linux 安装包（x86_64），用 \`sudo pacman -U\` 安装。" >> "$GITHUB_OUTPUT"
-          fi
-          echo "EOF" >> "$GITHUB_OUTPUT"
-          echo "✅ 发布版本: $VERSION"
-
-  build-tauri:
-    name: 构建 ${{ matrix.name }}
-    needs: validate-tag
-    permissions:
-      contents: read
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJSON(needs.validate-tag.outputs.matrix) }}
-
-    runs-on: ${{ matrix.platform }}
-    steps:
-      - name: 检出代码
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ needs.validate-tag.outputs.sha }}
-
-      - name: 安装系统依赖 (Ubuntu 专用)
-        if: runner.os == 'Linux'
-        uses: ./.github/actions/install-tauri-dependencies
-        with:
-          install-xdg-utils: "true"
-
-      - name: 设置 pnpm 环境
-        uses: ./.github/actions/setup-pnpm
-
-      - name: 设置 Rust 环境
-        uses: ./.github/actions/setup-rust
-        with:
-          targets: ${{ matrix.rust_target }}
-          cache: "true"
-
-      - name: 安装前端依赖
-        run: pnpm install --frozen-lockfile
-
-      - name: 构建 Tauri 产物
-        uses: tauri-apps/tauri-action@v0
-        with:
-          args: ${{ matrix.args }} -c src-tauri/tauri.conf.json
-
-      - name: 收集 Unix 发布产物
-        if: runner.os != 'Windows'
-        shell: bash
-        env:
-          ASSET_OS: ${{ matrix.asset_os }}
-          VERSION: ${{ needs.validate-tag.outputs.version }}
-          ASSET_ARCH: ${{ matrix.asset_arch }}
-          ASSET_KEY: ${{ matrix.asset_key }}
-        run: |
-          bash scripts/ci/collect-assets.sh \
-            "$ASSET_OS" "$VERSION" "$ASSET_ARCH" "$ASSET_KEY"
-
-      - name: 收集 Windows 发布产物
-        if: runner.os == 'Windows'
-        shell: pwsh
-        env:
-          VERSION: ${{ needs.validate-tag.outputs.version }}
-          ASSET_ARCH: ${{ matrix.asset_arch }}
-          ASSET_KEY: ${{ matrix.asset_key }}
-        run: |
-          $params = @{
-            Version = $env:VERSION
-            AssetArch = $env:ASSET_ARCH
-            AssetKey = $env:ASSET_KEY
-          }
-          & ./scripts/ci/collect-assets.ps1 @params
-
-      - name: 上传本平台构建产物到工作流
-        uses: actions/upload-artifact@v4
-        with:
-          name: release-assets-${{ matrix.asset_key }}
-          path: ${{ runner.temp }}/release-assets-${{ matrix.asset_key }}/*
-          if-no-files-found: error
-          retention-days: 3
-
-  build-arch-package:
-    name: 构建 Arch 安装包
-    needs:
-      - validate-tag
-      - build-tauri
-    # 预发布 tag（如 v1.4.0-rc.1）只提取到数字版本，产出 Arch 包会被 pacman
-    # 误认为稳定版，因此跳过；Nightly 走独立版本号，不受影响。
-    if: ${{ needs.validate-tag.outputs.prerelease != 'true' }}
-    permissions:
-      contents: read
-      actions: read
-    uses: ./.github/workflows/arch-package.yml
+  build:
+    needs: tag
+    uses: ./.github/workflows/_build.yml
     with:
-      version: ${{ needs.validate-tag.outputs.version }}
-      source_sha: ${{ needs.validate-tag.outputs.sha }}
+      sha: ${{ needs.tag.outputs.sha }}
+      version: ${{ needs.tag.outputs.version }}
+      channel: ${{ needs.tag.outputs.channel }}
+      matrix: ${{ needs.tag.outputs.matrix }}
 
-  publish-release:
-    name: 汇总正式发布草稿
-    needs:
-      - validate-tag
-      - build-tauri
-      - build-arch-package
-    if: ${{ needs.validate-tag.result == 'success' && needs.build-tauri.result == 'success' && (needs.build-arch-package.result == 'success' || needs.build-arch-package.result == 'skipped') }}
+  draft:
+    name: 汇总安装包并创建草稿
+    needs: [tag, build]
     runs-on: ubuntu-22.04
     permissions:
-      actions: read
       contents: write
+      actions: read
     steps:
-      - name: 检出发布脚本
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
-          ref: ${{ needs.validate-tag.outputs.sha }}
-
-      - name: 下载全部平台构建产物
-        uses: actions/download-artifact@v4
+          ref: ${{ needs.tag.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
         with:
-          pattern: release-assets-*
           path: release-assets
-
-      - name: 下载 Arch 安装包
-        if: ${{ needs.build-arch-package.result == 'success' }}
-        uses: actions/download-artifact@v4
-        with:
-          name: arch-package-linux-x64
-          path: arch-package
-
-      - name: 合并 Arch 安装包到 Linux x64 产物
-        if: ${{ needs.build-arch-package.result == 'success' }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          mapfile -t ARCH_PACKAGES < <(find arch-package -maxdepth 1 -type f -name '*.pkg.tar.zst' | sort)
-          if [[ "${#ARCH_PACKAGES[@]}" -ne 1 ]]; then
-            echo "❌ 期望恰好一个 Arch 安装包，实际 ${#ARCH_PACKAGES[@]} 个"
-            exit 1
-          fi
-          cp -v "${ARCH_PACKAGES[0]}" release-assets/release-assets-linux-x64/
-
-      - name: 校验并创建正式发布草稿
-        shell: bash
+      - name: 校验并上传
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          MATRIX_JSON: ${{ needs.validate-tag.outputs.matrix }}
-          TAG: ${{ needs.validate-tag.outputs.tag }}
-          RELEASE_NAME: ${{ needs.validate-tag.outputs.release_name }}
-          RELEASE_BODY: ${{ needs.validate-tag.outputs.release_body }}
-          PRERELEASE: ${{ needs.validate-tag.outputs.prerelease }}
-          SOURCE_SHA: ${{ needs.validate-tag.outputs.sha }}
-        run: |
-          bash scripts/ci/publish-assets.sh \
-            release-assets "$TAG" "$RELEASE_NAME" "$SOURCE_SHA" true "$PRERELEASE" false
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/ci/release.mjs publish "$GITHUB_REF_NAME"

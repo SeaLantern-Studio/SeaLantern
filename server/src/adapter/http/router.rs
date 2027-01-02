@@ -48,14 +48,8 @@ pub fn build_router(services: AppServices, assets: FrontendAssets<'static>) -> R
         .route("/instances/{id}/start", post(handlers::start_server))
         .route("/instances/{id}/restart", post(handlers::restart_server))
         .route("/instances/{id}/stop", post(handlers::stop_server))
-        .route(
-            "/instances/{id}/force-stop",
-            post(handlers::force_stop_server),
-        )
-        .route(
-            "/instances/{id}/command",
-            post(handlers::send_server_command),
-        )
+        .route("/instances/{id}/force-stop", post(handlers::force_stop_server))
+        .route("/instances/{id}/command", post(handlers::send_server_command))
         .route("/instances/{id}/logs", get(handlers::console_logs))
         // ── 嵌套子资源（世界地图） ──
         .route("/instances/{id}/map", get(handlers::world_map_image))
@@ -66,7 +60,10 @@ pub fn build_router(services: AppServices, assets: FrontendAssets<'static>) -> R
         // 示例：.route("/instances/{id}/logs", get(handlers::instance_logs))
         .route("/instances/{id}/path", put(handlers::update_instance_path))
         // ── 信任 / 忽略名单维护（按 id 定位，与 `{id}` 子资源同层） ──
-        .route("/instances/{id}/trust", post(handlers::trust_instance))
+        .route(
+            "/instances/{id}/trust",
+            get(handlers::inspect_trust).post(handlers::trust_instance),
+        )
         .route("/instances/{id}/untrust", post(handlers::untrust_instance));
 
     // 实例注册表维护（按目录定位）。
@@ -77,6 +74,10 @@ pub fn build_router(services: AppServices, assets: FrontendAssets<'static>) -> R
     // 静态段优先会让 DELETE 静默执行「解除忽略」而非「删除实例」。
     // 独立前缀消除了该歧义的结构前提。
     let instance_registry_routes = Router::new()
+        .route(
+            "/instance-registry/extra-dirs",
+            post(handlers::add_extra_instance_dir).delete(handlers::remove_extra_instance_dir),
+        )
         .route("/instance-registry/ignored-dirs", post(handlers::ignore_instance_dir))
         .route("/instance-registry/ignored-dirs", delete(handlers::unignore_instance_dir))
         .route("/instance-registry/reassign-id", post(handlers::reassign_instance_id));
@@ -85,19 +86,89 @@ pub fn build_router(services: AppServices, assets: FrontendAssets<'static>) -> R
         .route("/settings", get(handlers::settings_overview))
         .route("/settings/all", get(handlers::get_settings));
 
+    let legacy_migration_routes = Router::new()
+        .route("/legacy-migration", get(handlers::legacy_migration_status))
+        .route("/legacy-migration", post(handlers::migrate_legacy_config))
+        .route("/legacy-migration/dismiss", post(handlers::dismiss_legacy_migration));
+
     let system_routes = Router::new()
         .route("/system", get(handlers::system_snapshot))
         .route("/system/default-run-path", get(handlers::default_run_path))
         .route("/system/temp-download-dir", get(handlers::temp_download_dir))
         .route("/system/servers/{instance_id}/usage", get(handlers::server_resource_usage));
 
-    let cron_routes = Router::new()
-        .route("/cron-tasks", get(handlers::list_cron_tasks))
-        .route("/cron-tasks", post(handlers::create_cron_task))
-        .route("/cron-tasks/{id}", put(handlers::update_cron_task))
-        .route("/cron-tasks/{id}", delete(handlers::delete_cron_task))
-        .route("/cron-tasks/{id}/enabled", put(handlers::set_cron_task_enabled))
-        .route("/cron-tasks/{id}/run", post(handlers::run_cron_task));
+    let automation_routes = Router::new()
+        .route("/instances/{server_id}/automation-tasks", get(handlers::automation_tasks))
+        .route(
+            "/instances/{server_id}/automation-file-problems",
+            get(handlers::automation_file_problems),
+        )
+        .route("/automation-tasks", post(handlers::create_automation_task))
+        .route(
+            "/instances/{server_id}/automation-tasks/{task_id}",
+            get(handlers::automation_task)
+                .put(handlers::update_automation_task)
+                .delete(handlers::delete_automation_task),
+        )
+        .route(
+            "/instances/{server_id}/automation-tasks/{task_id}/enabled",
+            put(handlers::set_automation_task_enabled),
+        )
+        .route(
+            "/instances/{server_id}/automation-tasks/{task_id}/run",
+            post(handlers::run_automation_task),
+        )
+        .route(
+            "/instances/{server_id}/automation-tasks/{task_id}/runs/{run_id}/cancel",
+            post(handlers::cancel_automation_run),
+        )
+        .route(
+            "/instances/{server_id}/automation-tasks/{task_id}/active-runs",
+            get(handlers::automation_active_runs),
+        )
+        .route(
+            "/instances/{server_id}/automation-tasks/{task_id}/dequeue",
+            post(handlers::dequeue_automation_runs),
+        )
+        .route(
+            "/instances/{server_id}/automation-tasks/{task_id}/skipped-seen",
+            post(handlers::mark_automation_skipped_seen),
+        )
+        .route("/instances/{server_id}/automation-runs", get(handlers::automation_runs))
+        .route("/instances/{server_id}/automation-runs/{run_id}", get(handlers::automation_run))
+        .route(
+            "/instances/{server_id}/automation-tasks/{task_id}/runs",
+            get(handlers::automation_task_runs),
+        )
+        .route(
+            "/instances/{server_id}/automation-tasks/{task_id}/skipped",
+            get(handlers::automation_skipped),
+        )
+        .route(
+            "/instances/{server_id}/automation-skipped",
+            get(handlers::automation_skipped_between),
+        )
+        .route(
+            "/instances/{server_id}/automation-planned",
+            get(handlers::automation_planned_between),
+        )
+        .route(
+            "/instances/{server_id}/automation-log-format",
+            get(handlers::automation_log_format),
+        )
+        .route(
+            "/instances/{server_id}/automation-log-prefix",
+            put(handlers::set_automation_log_prefix),
+        )
+        .route("/automation-log-prefix-test", post(handlers::test_automation_log_prefix))
+        .route(
+            "/instances/{server_id}/automation-pattern-test",
+            post(handlers::test_automation_pattern),
+        )
+        .route("/automation-draft-inspect", post(handlers::inspect_automation_draft))
+        .route("/automation-default-settings", get(handlers::get_automation_default_settings))
+        .route("/automation-condition-format", post(handlers::format_automation_condition))
+        .route("/automation-condition-parse", post(handlers::parse_automation_condition));
 
     let update_routes = Router::new().route("/update", get(handlers::check_update));
 
@@ -115,8 +186,9 @@ pub fn build_router(services: AppServices, assets: FrontendAssets<'static>) -> R
         .nest(API_PREFIX, instance_registry_routes)
         .nest(API_PREFIX, provisioning_routes)
         .nest(API_PREFIX, settings_routes)
+        .nest(API_PREFIX, legacy_migration_routes)
         .nest(API_PREFIX, system_routes)
-        .nest(API_PREFIX, cron_routes)
+        .nest(API_PREFIX, automation_routes)
         .nest(API_PREFIX, update_routes)
         .nest(API_PREFIX, download_routes)
         .merge(plugin_rpc_routes)
@@ -128,6 +200,7 @@ pub fn build_router(services: AppServices, assets: FrontendAssets<'static>) -> R
 mod tests {
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
+    use sealantern_application::host::HostCapabilities;
     use tempfile::{TempDir, tempdir};
     use tower::ServiceExt;
 
@@ -143,7 +216,10 @@ mod tests {
             .expect("create settings service"),
         );
         (
-            build_router(AppServices::from_inner(settings), FrontendAssets::empty()),
+            build_router(
+                AppServices::from_inner(settings, HostCapabilities::default()),
+                FrontendAssets::empty(),
+            ),
             directory,
         )
     }
@@ -262,6 +338,73 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn extra_dir_routes_update_only_the_scan_registry() {
+        let (router, directory) = test_router().await;
+        let extra = directory.path().join("extra server");
+        std::fs::create_dir(&extra).expect("create extra directory");
+        let path = extra.to_str().expect("temporary directory must be UTF-8");
+        let uri = "/api/instance-registry/extra-dirs";
+
+        let update = |method, path: &str| {
+            let request = Request::builder()
+                .method(method)
+                .uri(uri)
+                .header("content-type", "application/json")
+                .body(Body::from(serde_json::json!({ "path": path }).to_string()))
+                .expect("build directory request");
+            router.clone().oneshot(request)
+        };
+        // 注册表不再由 `/settings/all` 暴露，改从实例发现视图读取（同一次扫描快照）。
+        let read_registry = || async {
+            let response = router
+                .clone()
+                .oneshot(
+                    Request::get("/api/instances/discovery")
+                        .body(Body::empty())
+                        .expect("build discovery request"),
+                )
+                .await
+                .expect("read discovery");
+            assert_eq!(response.status(), StatusCode::OK);
+            let bytes = axum::body::to_bytes(response.into_body(), 32 * 1024)
+                .await
+                .expect("read discovery body");
+            let view: serde_json::Value = serde_json::from_slice(&bytes).expect("parse discovery");
+            serde_json::json!({
+                "extra_server_dirs": view["extra_server_dirs"].clone(),
+                "ignored_dirs": view["ignored_dirs"].clone(),
+            })
+        };
+
+        let original = read_registry().await;
+        for _ in 0..2 {
+            let response = update(axum::http::Method::POST, path)
+                .await
+                .expect("add path");
+            assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        }
+        let mut registered = original.clone();
+        registered["extra_server_dirs"] = serde_json::json!([path]);
+        assert_eq!(read_registry().await, registered);
+        assert!(!extra.join("sl.json").exists());
+
+        for _ in 0..2 {
+            let response = update(axum::http::Method::DELETE, path)
+                .await
+                .expect("remove path");
+            assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        }
+        assert_eq!(read_registry().await, original);
+        assert!(extra.is_dir());
+
+        let missing = directory.path().join("missing");
+        let response = update(axum::http::Method::POST, missing.to_str().unwrap())
+            .await
+            .expect("reject missing path");
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
     async fn instance_id_route_is_no_longer_shadowed_by_registry_paths() {
         // 回归防线：`/instances/ignored-dirs` 与 `/instances/reassign-id` 不得
         // 再注册为静态路由，否则同 id 的实例会被遮蔽。以 GET 探测——若存在
@@ -285,5 +428,285 @@ mod tests {
                 "id {id} must reach the dynamic route, not a static segment"
             );
         }
+    }
+
+    // ------------------------------------------------------------ 自动任务
+
+    const SERVER: &str = "srv";
+
+    fn automation_draft(server_id: &str) -> serde_json::Value {
+        use sealantern_contract::automation::{
+            AutomationAction, AutomationSettings, AutomationTaskDraft, AutomationTrigger,
+        };
+        serde_json::to_value(AutomationTaskDraft {
+            server_id: server_id.into(),
+            name: "每日公告".into(),
+            icon: None,
+            icon_color: None,
+            enabled: true,
+            trigger: AutomationTrigger::Schedule { cron_expression: "0 0 4 * * *".into() },
+            actions: vec![AutomationAction::Wait { id: "a1".into(), seconds: 1 }],
+            settings: AutomationSettings::default(),
+        })
+        .expect("serialize draft")
+    }
+
+    /// 带一台服务器（`srv`）的路由。
+    async fn automation_router() -> (Router, TempDir) {
+        use sealantern_application::port::InstanceService;
+        use sealantern_core::instance::{InstanceId, InstanceSpec, LocalLaunch, StartupMode};
+
+        let directory = tempdir().expect("create temporary directory");
+        let settings = std::sync::Arc::new(
+            sealantern_application::service::CoreSettingsService::with_settings_file(
+                directory.path().join("settings.json"),
+            )
+            .await
+            .expect("create settings service"),
+        );
+        let services = AppServices::from_inner(settings, HostCapabilities::default());
+        let server_dir = directory.path().join("instances").join(SERVER);
+        std::fs::create_dir_all(&server_dir).expect("create server directory");
+        let spec = InstanceSpec {
+            id: InstanceId::new(SERVER).expect("instance id"),
+            name: "测试服".into(),
+            aliases: Vec::new(),
+            core_type: "paper".into(),
+            core_version: "1.20.4".into(),
+            game_version: "1.20.4".into(),
+            required_java: None,
+            directory: server_dir.clone(),
+            port: 25565,
+            max_memory_mib: 1024,
+            min_memory_mib: 512,
+            created_at_unix_secs: 0,
+            last_started_at_unix_secs: None,
+            server_metadata: None,
+            launch: LocalLaunch {
+                startup_mode: StartupMode::Jar,
+                startup_target: Some(server_dir.join("server.jar")),
+                custom_command: None,
+                custom_executable: None,
+                custom_arguments: Vec::new(),
+                java_executable: None,
+                jvm_arguments: Vec::new(),
+            },
+        };
+        InstanceService::create(services.instance().as_ref(), spec)
+            .await
+            .expect("create instance");
+        (build_router(services, FrontendAssets::empty()), directory)
+    }
+
+    /// 发一个请求，返回状态码和 JSON 响应（没有响应体时为 `Null`）。
+    async fn call(
+        router: &Router,
+        method: &str,
+        uri: &str,
+        body: Option<serde_json::Value>,
+    ) -> (StatusCode, serde_json::Value) {
+        let request = Request::builder().method(method).uri(uri);
+        let request = match body {
+            Some(body) => request
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string())),
+            None => request.body(Body::empty()),
+        }
+        .expect("build request");
+        let response = router.clone().oneshot(request).await.expect("call route");
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+            .await
+            .expect("read response");
+        let value = if bytes.is_empty() {
+            serde_json::Value::Null
+        } else {
+            serde_json::from_slice(&bytes).expect("parse response")
+        };
+        (status, value)
+    }
+
+    #[tokio::test]
+    async fn automation_routes_report_missing_servers_and_tasks() {
+        let (router, _directory) = automation_router().await;
+        let range = "from=2026-01-01T00:00:00Z&to=2026-01-02T00:00:00Z";
+        let missing_server = [
+            ("GET", "/api/instances/missing/automation-tasks".to_owned(), None),
+            ("POST", "/api/automation-tasks".to_owned(), Some(automation_draft("missing"))),
+            ("GET", format!("/api/instances/missing/automation-runs?{range}"), None),
+            ("GET", "/api/instances/missing/automation-runs/r1".to_owned(), None),
+            (
+                "GET",
+                "/api/instances/missing/automation-tasks/t1/runs?limit=10".to_owned(),
+                None,
+            ),
+            (
+                "GET",
+                "/api/instances/missing/automation-tasks/t1/skipped?limit=10".to_owned(),
+                None,
+            ),
+            ("GET", format!("/api/instances/missing/automation-skipped?{range}"), None),
+            ("GET", format!("/api/instances/missing/automation-planned?{range}"), None),
+            ("GET", "/api/instances/missing/automation-log-format".to_owned(), None),
+            (
+                "POST",
+                "/api/instances/missing/automation-pattern-test".to_owned(),
+                Some(serde_json::json!({ "part": "body", "pattern": "hi", "lines": [] })),
+            ),
+        ];
+        for (method, uri, body) in missing_server {
+            let (status, value) = call(&router, method, &uri, body).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{method} {uri}");
+            assert_eq!(value["code"], "server_not_found", "{method} {uri}");
+        }
+
+        let missing_task = [
+            ("GET", "/api/instances/srv/automation-tasks/missing", None),
+            (
+                "PUT",
+                "/api/instances/srv/automation-tasks/missing",
+                Some(automation_draft(SERVER)),
+            ),
+            ("DELETE", "/api/instances/srv/automation-tasks/missing", None),
+            (
+                "PUT",
+                "/api/instances/srv/automation-tasks/missing/enabled",
+                Some(serde_json::json!({ "enabled": true })),
+            ),
+            ("POST", "/api/instances/srv/automation-tasks/missing/run", None),
+            ("POST", "/api/instances/srv/automation-tasks/missing/runs/r1/cancel", None),
+            ("GET", "/api/instances/srv/automation-tasks/missing/active-runs", None),
+            (
+                "POST",
+                "/api/instances/srv/automation-tasks/missing/dequeue",
+                Some(serde_json::json!({ "run_ids": null })),
+            ),
+            ("POST", "/api/instances/srv/automation-tasks/missing/skipped-seen", None),
+        ];
+        for (method, uri, body) in missing_task {
+            let (status, value) = call(&router, method, uri, body).await;
+            if method == "GET" && uri == "/api/instances/srv/automation-tasks/missing" {
+                // 取单个任务：没有时返回 null，不是错误
+                assert_eq!((status, value), (StatusCode::OK, serde_json::Value::Null));
+                continue;
+            }
+            assert_eq!(status, StatusCode::NOT_FOUND, "{method} {uri}");
+            assert_eq!(value["code"], "task_not_found", "{method} {uri}");
+        }
+    }
+
+    #[tokio::test]
+    async fn automation_routes_return_snake_case_contracts() {
+        let (router, _directory) = automation_router().await;
+
+        let (status, task) =
+            call(&router, "POST", "/api/automation-tasks", Some(automation_draft(SERVER))).await;
+        assert_eq!(status, StatusCode::CREATED);
+        let id = task["id"].as_str().expect("task id").to_owned();
+        assert_eq!(task["server_id"], SERVER);
+        assert_eq!(task["run_count"], 0);
+        assert!(task.get("next_run_at").is_some());
+
+        let (status, list) =
+            call(&router, "GET", "/api/instances/srv/automation-tasks", None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(list.as_array().map(Vec::len), Some(1));
+
+        let (status, fetched) =
+            call(&router, "GET", &format!("/api/instances/srv/automation-tasks/{id}"), None).await;
+        assert_eq!((status, &fetched["id"]), (StatusCode::OK, &task["id"]));
+
+        let mut renamed = automation_draft(SERVER);
+        renamed["name"] = "改名".into();
+        let (status, updated) = call(
+            &router,
+            "PUT",
+            &format!("/api/instances/srv/automation-tasks/{id}"),
+            Some(renamed),
+        )
+        .await;
+        assert_eq!((status, &updated["name"]), (StatusCode::OK, &"改名".into()));
+
+        let (status, disabled) = call(
+            &router,
+            "PUT",
+            &format!("/api/instances/srv/automation-tasks/{id}/enabled"),
+            Some(serde_json::json!({ "enabled": false })),
+        )
+        .await;
+        assert_eq!((status, &disabled["enabled"]), (StatusCode::OK, &false.into()));
+        call(
+            &router,
+            "PUT",
+            &format!("/api/instances/srv/automation-tasks/{id}/enabled"),
+            Some(serde_json::json!({ "enabled": true })),
+        )
+        .await;
+
+        // 每天 4:00 的任务，未来两天里有两次计划
+        let now = chrono::Utc::now();
+        let range = format!(
+            "from={}&to={}",
+            now.format("%Y-%m-%dT%H:%M:%SZ"),
+            (now + chrono::Duration::days(2)).format("%Y-%m-%dT%H:%M:%SZ")
+        );
+        let (status, planned) =
+            call(&router, "GET", &format!("/api/instances/srv/automation-planned?{range}"), None)
+                .await;
+        assert_eq!(status, StatusCode::OK);
+        let planned = planned.as_array().expect("planned list").clone();
+        assert_eq!(planned.len(), 1);
+        assert_eq!(planned[0]["task_id"], task["id"]);
+        assert_eq!(planned[0]["task_name"], "改名");
+        assert_eq!(planned[0]["times"][0]["count"], 2);
+        assert!(planned[0]["times"][0]["start"].is_string());
+
+        for uri in [
+            format!("/api/instances/srv/automation-runs?{range}"),
+            format!("/api/instances/srv/automation-skipped?{range}"),
+            format!("/api/instances/srv/automation-tasks/{id}/active-runs"),
+        ] {
+            let (status, value) = call(&router, "GET", &uri, None).await;
+            assert_eq!(status, StatusCode::OK, "{uri}");
+            assert_eq!(value, serde_json::json!([]), "{uri}");
+        }
+        for uri in [
+            format!("/api/instances/srv/automation-tasks/{id}/runs?limit=10"),
+            format!("/api/instances/srv/automation-tasks/{id}/skipped?limit=10"),
+        ] {
+            let (status, value) = call(&router, "GET", &uri, None).await;
+            assert_eq!(status, StatusCode::OK, "{uri}");
+            assert_eq!(value["has_more"], false, "{uri}");
+        }
+        let (status, run) =
+            call(&router, "GET", "/api/instances/srv/automation-runs/missing", None).await;
+        assert_eq!((status, run), (StatusCode::OK, serde_json::Value::Null));
+
+        let (status, format) =
+            call(&router, "GET", "/api/instances/srv/automation-log-format", None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(format.get("status").is_some());
+        let (status, tested) = call(
+            &router,
+            "POST",
+            "/api/instances/srv/automation-pattern-test",
+            Some(serde_json::json!({ "part": "body", "pattern": "joined", "lines": ["Steve joined the game"] })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(tested.get("lines").is_some());
+
+        for (method, path, body) in [
+            ("POST", "run", None),
+            ("POST", "skipped-seen", None),
+            ("POST", "dequeue", Some(serde_json::json!({ "run_ids": null }))),
+        ] {
+            let uri = format!("/api/instances/srv/automation-tasks/{id}/{path}");
+            let (status, _) = call(&router, method, &uri, body).await;
+            assert!(status.is_success(), "{method} {path}: {status}");
+        }
+        let uri = format!("/api/instances/srv/automation-tasks/{id}/runs/r1/cancel");
+        let (status, _) = call(&router, "POST", &uri, None).await;
+        assert!(status.is_success(), "cancel: {status}");
     }
 }

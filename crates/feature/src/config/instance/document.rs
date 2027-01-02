@@ -10,8 +10,6 @@
 
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, Utc};
-use sealantern_contract::cron::{CronTask, CronTaskAction};
 use sealantern_core::instance::{
     Instance, InstanceId, InstanceSpec, LocalLaunch, ServerMetadataSnapshot, StartupMode,
 };
@@ -68,10 +66,6 @@ pub struct InstanceDocument {
     #[serde(default)]
     pub startup: StartupSpec,
 
-    /// 实例拥有的定时任务（状态与定义同存一处）。
-    #[serde(default)]
-    pub cron: Vec<InstanceCronEntry>,
-
     /// 最近一次运行时采集的服务器元数据快照。
     #[serde(default)]
     pub server_metadata: Option<ServerMetadataSnapshot>,
@@ -103,7 +97,6 @@ impl InstanceDocument {
             mc_version: Some(instance.game_version.clone()),
             required_java: instance.required_java,
             startup: StartupSpec::try_from_instance(instance)?,
-            cron: Vec::new(),
             server_metadata: instance.server_metadata.clone(),
             created_at_unix_secs: Some(instance.created_at_unix_secs),
             last_started_at_unix_secs: instance.last_started_at_unix_secs,
@@ -315,61 +308,6 @@ impl StartupSpec {
             .normalize_and_validate()
             .map_err(|error| DocumentError::invalid(error.to_string()))?;
         Ok(())
-    }
-}
-
-/// 实例拥有的定时任务（等价于 `CronTask`，归属由所在文档隐含）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct InstanceCronEntry {
-    /// 任务标识。
-    pub id: String,
-    /// 任务显示名。
-    pub name: String,
-    /// cron 表达式。
-    pub cron_expression: String,
-    /// 要执行的动作。
-    pub action: CronTaskAction,
-    /// 是否启用。
-    pub enabled: bool,
-    /// 最近一次执行时间。
-    #[serde(default)]
-    pub last_run_at: Option<DateTime<Utc>>,
-    /// 下一次预计执行时间。
-    #[serde(default)]
-    pub next_run_at: Option<DateTime<Utc>>,
-    /// 最近一次执行失败原因。
-    #[serde(default)]
-    pub last_error: Option<String>,
-}
-
-impl InstanceCronEntry {
-    /// 转换为契约层 `CronTask`；`server_id` 由所属实例补充。
-    pub fn to_cron_task(&self, server_id: &str) -> CronTask {
-        CronTask {
-            id: self.id.clone(),
-            name: self.name.clone(),
-            server_id: server_id.to_string(),
-            cron_expression: self.cron_expression.clone(),
-            action: self.action.clone(),
-            enabled: self.enabled,
-            last_run_at: self.last_run_at,
-            next_run_at: self.next_run_at,
-            last_error: self.last_error.clone(),
-        }
-    }
-
-    /// 由契约层 `CronTask` 提取（丢弃 `server_id`）。
-    pub fn from_cron_task(task: &CronTask) -> Self {
-        Self {
-            id: task.id.clone(),
-            name: task.name.clone(),
-            cron_expression: task.cron_expression.clone(),
-            action: task.action.clone(),
-            enabled: task.enabled,
-            last_run_at: task.last_run_at,
-            next_run_at: task.next_run_at,
-            last_error: task.last_error.clone(),
-        }
     }
 }
 
@@ -649,7 +587,6 @@ mod tests {
                 ..StartupSpec::default()
             }
             .with_port(25565),
-            cron: Vec::new(),
             server_metadata: None,
             created_at_unix_secs: Some(1_700_000_000),
             last_started_at_unix_secs: None,
@@ -943,24 +880,14 @@ mod tests {
     }
 
     #[test]
-    fn cron_entry_converts_to_and_from_the_contract_task() {
-        let entry = InstanceCronEntry {
-            id: "task-1".to_string(),
-            name: "Nightly restart".to_string(),
-            cron_expression: "0 0 4 * * *".to_string(),
-            action: CronTaskAction::Restart,
-            enabled: true,
-            last_run_at: None,
-            next_run_at: None,
-            last_error: Some("previous failure".to_string()),
-        };
-
-        let task = entry.to_cron_task("instance-a");
-        assert_eq!(task.server_id, "instance-a");
-        assert_eq!(task.action, CronTaskAction::Restart);
-
-        let restored = InstanceCronEntry::from_cron_task(&task);
-        assert_eq!(restored.id, entry.id);
-        assert_eq!(restored.last_error, entry.last_error);
+    fn documents_with_old_task_fields_still_load() {
+        // v1.3.1 写出的 sl.json 带一个空的 `cron`，开发版写过 `automation`（自动任务现在存在
+        // `.sealantern/automation/` 下），都直接忽略。
+        let mut value = serde_json::to_value(base_document()).expect("serialize");
+        value["cron"] = serde_json::json!([]);
+        value["automation"] = serde_json::json!([]);
+        value["automation_log_prefix"] = serde_json::json!("^x");
+        let document: InstanceDocument = serde_json::from_value(value).expect("deserialize");
+        assert_eq!(document, base_document());
     }
 }

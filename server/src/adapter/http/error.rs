@@ -10,9 +10,10 @@ use axum::response::{IntoResponse, Response};
 use serde::Serialize;
 
 use sealantern_contract::{
-    ConsoleServiceError, CronTaskServiceError, DownloadServiceError, InstanceServiceError,
-    PlayerPositionServiceError, ProvisioningServiceError, ServerServiceError, SettingsServiceError,
-    SystemServiceError, UpdateCheckServiceError, WorldMapServiceError,
+    AutomationServiceError, ConsoleServiceError, DownloadServiceError, InstanceServiceError,
+    LegacyMigrationServiceError, PlayerPositionServiceError, ProvisioningServiceError,
+    ServerServiceError, SettingsServiceError, SystemServiceError, UpdateCheckServiceError,
+    WorldMapServiceError,
 };
 
 /// 展平的 HTTP 错误响应体。
@@ -52,40 +53,31 @@ impl HttpError {
         }
     }
 
-    /// 由定时任务契约错误构建 HTTP 错误。
-    pub fn from_cron_error(error: CronTaskServiceError) -> Self {
-        match error {
-            CronTaskServiceError::TaskNotFound => Self {
-                status: StatusCode::NOT_FOUND,
-                code: "cron_task_not_found",
-                message: error.to_string(),
-            },
-            CronTaskServiceError::InvalidInput => Self {
-                status: StatusCode::BAD_REQUEST,
-                code: "invalid_cron_task",
-                message: error.to_string(),
-            },
-            CronTaskServiceError::StorageFailed => Self {
-                status: StatusCode::INTERNAL_SERVER_ERROR,
-                code: "cron_task_storage_failed",
-                message: error.to_string(),
-            },
-            CronTaskServiceError::ExecutionFailed => Self {
-                status: StatusCode::INTERNAL_SERVER_ERROR,
-                code: "cron_task_execution_failed",
-                message: error.to_string(),
-            },
-            CronTaskServiceError::OperationFailed => Self {
-                status: StatusCode::INTERNAL_SERVER_ERROR,
-                code: "cron_task_operation_failed",
-                message: error.to_string(),
-            },
-            CronTaskServiceError::Unsupported => Self {
-                status: StatusCode::NOT_IMPLEMENTED,
-                code: "operation_unsupported",
-                message: error.to_string(),
-            },
-        }
+    /// 由自动任务契约错误构建 HTTP 错误。错误代码与 Tauri 模式一致。
+    pub fn from_automation_error(error: AutomationServiceError) -> Self {
+        let (status, code) = match error {
+            AutomationServiceError::TaskNotFound => (StatusCode::NOT_FOUND, "task_not_found"),
+            AutomationServiceError::ServerNotFound => (StatusCode::NOT_FOUND, "server_not_found"),
+            AutomationServiceError::InvalidInput => (StatusCode::BAD_REQUEST, "invalid_input"),
+            AutomationServiceError::TaskRunning => (StatusCode::CONFLICT, "task_running"),
+            AutomationServiceError::QueueFull => (StatusCode::CONFLICT, "queue_full"),
+            AutomationServiceError::OncePassed => (StatusCode::CONFLICT, "once_passed"),
+            AutomationServiceError::FileChanged => (StatusCode::CONFLICT, "file_changed"),
+            AutomationServiceError::NotCancellable => (StatusCode::CONFLICT, "not_cancellable"),
+            AutomationServiceError::FileInvalid => (StatusCode::CONFLICT, "file_invalid"),
+            AutomationServiceError::TaskTooLarge => {
+                (StatusCode::UNPROCESSABLE_ENTITY, "task_too_large")
+            }
+            AutomationServiceError::ServerRestoring => (StatusCode::CONFLICT, "server_restoring"),
+            AutomationServiceError::AlreadyStarted => (StatusCode::CONFLICT, "already_started"),
+            AutomationServiceError::RecordFailed => {
+                (StatusCode::INTERNAL_SERVER_ERROR, "record_failed")
+            }
+            AutomationServiceError::StorageFailed => {
+                (StatusCode::INTERNAL_SERVER_ERROR, "storage_failed")
+            }
+        };
+        Self { status, code, message: error.to_string() }
     }
 
     /// 由接口契约错误构建 HTTP 错误。
@@ -334,6 +326,42 @@ impl HttpError {
         }
     }
 
+    /// 由旧版实例配置迁移契约错误构建 HTTP 错误。
+    pub fn from_legacy_migration_error(error: LegacyMigrationServiceError) -> Self {
+        match error {
+            LegacyMigrationServiceError::InvalidLegacyData => Self {
+                status: StatusCode::UNPROCESSABLE_ENTITY,
+                code: "legacy_data_invalid",
+                message: error.to_string(),
+            },
+            LegacyMigrationServiceError::NothingToMigrate => Self {
+                status: StatusCode::CONFLICT,
+                code: "nothing_to_migrate",
+                message: error.to_string(),
+            },
+            LegacyMigrationServiceError::StorageFailed => Self {
+                status: StatusCode::INTERNAL_SERVER_ERROR,
+                code: "legacy_storage_failed",
+                message: error.to_string(),
+            },
+            LegacyMigrationServiceError::MigrationFailed => Self {
+                status: StatusCode::INTERNAL_SERVER_ERROR,
+                code: "legacy_migration_failed",
+                message: error.to_string(),
+            },
+            LegacyMigrationServiceError::OperationFailed => Self {
+                status: StatusCode::INTERNAL_SERVER_ERROR,
+                code: "legacy_migration_operation_failed",
+                message: error.to_string(),
+            },
+            LegacyMigrationServiceError::Unsupported => Self {
+                status: StatusCode::NOT_IMPLEMENTED,
+                code: "operation_unsupported",
+                message: error.to_string(),
+            },
+        }
+    }
+
     /// 由服务端检查与供给计划契约错误构建 HTTP 错误。
     pub fn from_provisioning_error(error: ProvisioningServiceError) -> Self {
         match error {
@@ -457,9 +485,15 @@ impl From<InstanceServiceError> for HttpError {
     }
 }
 
-impl From<CronTaskServiceError> for HttpError {
-    fn from(error: CronTaskServiceError) -> Self {
-        Self::from_cron_error(error)
+impl From<AutomationServiceError> for HttpError {
+    fn from(error: AutomationServiceError) -> Self {
+        Self::from_automation_error(error)
+    }
+}
+
+impl From<LegacyMigrationServiceError> for HttpError {
+    fn from(error: LegacyMigrationServiceError) -> Self {
+        Self::from_legacy_migration_error(error)
     }
 }
 
