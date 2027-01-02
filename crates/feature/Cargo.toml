@@ -20,7 +20,8 @@ serde_yaml = "0.9"
 zip = { version = "2.0", default-features = false, features = ["deflate"] }
 async-trait = "0.1"
 chrono = { version = "0.4", features = ["serde"] }
-cron = "0.12"
+cron = "0.17"
+iana-time-zone = "0.1"
 tokio = { version = "1", features = [
     "rt",
     "rt-multi-thread",
@@ -39,6 +40,7 @@ sealantern-core = { path = "../core" }
 sealantern-infra = { path = "../infra" }
 rusqlite = { version = "0.32", features = ["bundled"] }
 regex = "1"
+rust_decimal = { version = "1", default-features = false, features = ["std"] }
 sha2 = "0.10"
 reqwest = { version = "0.12", features = ["json", "stream"] }
 bytes = "1"
@@ -49,8 +51,11 @@ png = "0.17"
 mlua = { version = "0.10", features = ["lua54", "vendored", "serialize", "send"] }
 sculk = { version = "=0.6.1", default-features = false, features = ["persist"], optional = true }
 java-manager = { path = "../vendor/java-manager" }
+granit-parser = "3.1"
+regex-syntax = "0.8"
 
 [dev-dependencies]
+chrono-tz = "0.10"
 flate2 = "1"
 proptest = "1"
 tempfile = "3"

@@ -218,7 +218,7 @@ async function handleCloseOption(option: string) {
     settings.value.close_action = option === "minimize" ? "minimize" : "close";
     closeAction.value = settings.value.close_action;
     try {
-      const result = await settingsApi.saveWithDiff(settings.value);
+      const result = await settingsApi.updatePartial({ close_action: settings.value.close_action });
       dispatchSettingsUpdate(result.changed_groups, result.settings);
     } catch (e) {
       console.error("Failed to save settings:", e);
@@ -314,7 +314,7 @@ function saveThemeDebounced() {
   if (themeSaveTimer) clearTimeout(themeSaveTimer);
   themeSaveTimer = setTimeout(async () => {
     if (settings.value) {
-      const result = await settingsApi.saveWithDiff(settings.value);
+      const result = await settingsApi.updatePartial({ theme: settings.value.theme });
       dispatchSettingsUpdate(result.changed_groups, result.settings);
     }
     themeSaveTimer = null;

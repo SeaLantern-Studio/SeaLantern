@@ -6,26 +6,27 @@
  * - 没活儿的时候：绿点脉冲 + "SeaLantern"，跟原来状态指示器一个样
  * - 来活儿了：变形进度球，SVG 主题色环形进度条裹着胶囊，左小胶囊放图标和百分比，右边放文件名
  *
- * 点一下展开详情面板，从胶囊底下 absolute 浮出来，不受顶栏高度限制
- * 显隐由 downloadStore 操刀，完成 30s 自动撅掉，查看后关面板 8s 撅掉
+ * 有多个任务时，任务球显示最新的在下载的那个；没有进行中的任务时显示最近结束的结果。
+ * 有失败的任务没看过、别的还在下时，右上角加红点。点一下展开任务列表面板。
  */
-import { ref, reactive, computed, watch, nextTick, onMounted, onUnmounted } from "vue";
+import {
+  ref,
+  reactive,
+  computed,
+  watch,
+  nextTick,
+  onMounted,
+  onUnmounted,
+  type Component,
+} from "vue";
 import { useRouter } from "vue-router";
-import { Download, Check, AlertCircle, FolderOpen, ExternalLink, Copy } from "lucide-vue-next";
-import { useDownloadStore } from "@stores/downloadStore";
+import { Download, Check, AlertCircle, Clock, Ban, ExternalLink } from "lucide-vue-next";
+import { useDownloadStore, taskStateOf, type TaskState } from "@stores/downloadStore";
+import DownloadTaskRow from "@components/layout/DownloadTaskRow.vue";
 import { useToast } from "cmzya-modern-ui";
 import { systemApi } from "@api/system";
 import { i18n } from "@language";
 import { handleError } from "@utils/errorHandler";
-
-/** 字节数转人话，内联写是因为 serverUtils 有模块加载副作用，import 一下能把整个应用撅白屏 */
-function formatBytes(bytes: number): string {
-  if (bytes === 0) return "0 B";
-  const k = 1024;
-  const sizes = ["B", "KB", "MB", "GB", "TB", "PB"];
-  const i = Math.min(Math.floor(Math.log(bytes) / Math.log(k)), sizes.length - 1);
-  return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + " " + sizes[i];
-}
 
 const store = useDownloadStore();
 const toast = useToast();
@@ -37,17 +38,33 @@ const rootRef = ref<HTMLElement>();
 const nameWrapRef = ref<HTMLElement>();
 const needsMarquee = ref(false);
 
-// 有任务且该显示就是 true
-const hasTask = computed(() => store.shouldShowPill);
+/** 任务球显示的任务：进行中的优先，否则是还没收起的结束结果 */
+const shown = computed(() => store.focusTask ?? store.resultTask);
+const hasTask = computed(() => !!shown.value);
+/** 空闲时列表里还有任务，也能点开面板 */
+const idleClickable = computed(() => !hasTask.value && store.tasks.length > 0);
+
+/** 任务的状态，再加上“下载中但大小未知” */
+type PillState = TaskState | "unknown";
+const pillState = computed<PillState>(() => {
+  const t = shown.value;
+  if (!t) return "downloading";
+  const state = taskStateOf(t);
+  return state === "downloading" && t.total_size === 0 ? "unknown" : state;
+});
+
+const showRedDot = computed(() => !!store.focusTask && store.hasUnseenFailure);
 
 // 闲着的时候显示的品牌名
 const appName = computed(() => i18n.t("common.app_name"));
 
-// 胶囊的 class 绑定
+// 胶囊的 class 绑定（没有任务时 pillState 是 downloading，下面几项都为假）
 const capsuleClass = computed(() => ({
   "has-task": hasTask.value,
-  completed: store.isCompleted,
-  error: store.isError,
+  completed: pillState.value === "completed",
+  error: pillState.value === "failed",
+  waiting: pillState.value === "waiting",
+  cancelled: pillState.value === "cancelled",
   expanded: store.panelOpen,
 }));
 
@@ -79,17 +96,21 @@ function animateProgress(target: number) {
   progressRaf = requestAnimationFrame(step);
 }
 
-// 胶囊高 32px，full 圆角就是 (32-2)/2 = 15
-const ringRadius = computed(() =>
-  ringSize.h === 0 ? 0 : Math.max(0, (ringSize.h - STROKE_W) / 2),
-);
+/** 目标进度：完成是 100，等待中是 0 */
+const targetProgress = computed(() => {
+  const t = shown.value;
+  if (!t) return 0;
+  if (pillState.value === "completed") return 100;
+  if (pillState.value === "waiting") return 0;
+  return t.progress;
+});
 
-// 圆角矩形周长 = 2(w-2r) + 2(h-2r) + 2πr
+// SVG 圆角矩形的周长，dasharray 用
+const ringRadius = computed(() => Math.max(0, (ringSize.h - STROKE_W) / 2));
 const perimeter = computed(() => {
   const w = Math.max(0, ringSize.w - STROKE_W);
   const h = Math.max(0, ringSize.h - STROKE_W);
-  const r = ringRadius.value;
-  if (w === 0 || h === 0 || r === 0) return 0;
+  const r = Math.min(ringRadius.value, w / 2, h / 2);
   return 2 * (w - 2 * r) + 2 * (h - 2 * r) + 2 * Math.PI * r;
 });
 
@@ -101,68 +122,52 @@ const dashOffset = computed(() => {
   return p * (1 - prog / 100);
 });
 
-// 完成/出错时改成实心描边，不然 dash 浮点缝隙看着膈应
-const isSolidRing = computed(() => store.isCompleted || store.isError);
-
-const ringColor = computed(() => {
-  if (store.isError) return "var(--sl-error)";
-  if (store.isCompleted) return "var(--sl-success)";
-  return "var(--sl-primary)";
-});
-
-// 状态图标：下载中是下载图标，完成是 ✓，出错是 ⚠
-const statusIcon = computed(() => {
-  if (store.isError) return AlertCircle;
-  if (store.isCompleted) return Check;
-  return Download;
-});
+/**
+ * 每种状态的样子：左边小胶囊的图标、进度环颜色、环是不是实心
+ * （结束后改成实心描边，不然 dash 浮点缝隙看着膈应）、显不显示百分比。
+ */
+const PILL_LOOKS: Record<
+  PillState,
+  { icon: Component; color: string; solid: boolean; percent: boolean }
+> = {
+  waiting: { icon: Clock, color: "var(--sl-primary)", solid: false, percent: false },
+  downloading: { icon: Download, color: "var(--sl-primary)", solid: false, percent: true },
+  unknown: { icon: Download, color: "var(--sl-primary)", solid: false, percent: false },
+  completed: { icon: Check, color: "var(--sl-success)", solid: true, percent: true },
+  failed: { icon: AlertCircle, color: "var(--sl-error)", solid: true, percent: false },
+  cancelled: { icon: Ban, color: "var(--sl-text-tertiary)", solid: true, percent: false },
+};
+const look = computed(() => PILL_LOOKS[pillState.value]);
 
 // 胶囊右边显示的文本
 const displayName = computed(() => {
-  if (store.isCompleted) return i18n.t("taskPill.completed");
-  if (store.isError) return i18n.t("taskPill.failed");
-  return store.filename || i18n.t("download-file.downloading");
+  return shown.value?.filename || i18n.t("download-file.downloading");
 });
 
-/** 速度文本，带 /s 后缀，没速度就显示 -- */
-const speedText = computed(() => (store.speed > 0 ? `${formatBytes(store.speed)}/s` : "--"));
+const hasFinished = computed(() => store.tasks.some((t) => t.is_finished));
 
-/** 大小文本，已下载 / 总大小 */
-const sizeText = computed(() => {
-  const t = store.currentTask;
-  if (!t) return "--";
-  return `${formatBytes(t.downloaded)} / ${formatBytes(t.total_size)}`;
-});
-
-/** 点一下开/关面板，完成了就标记已查看，把自动消失计时撅掉 */
+/** 点一下开/关面板 */
 function togglePanel() {
-  if (store.panelOpen) {
-    store.setPanelOpen(false);
-    return;
-  }
-  // 得先开面板再标记已查看，反着来的话中间状态 viewed=true 但 panelOpen=false，
-  // shouldShowPill 会瞬间变 false，球和面板一闪就撅了
-  store.setPanelOpen(true);
-  if (store.isFinished) store.markViewed();
+  store.setPanelOpen(!store.panelOpen);
 }
 
-/** 打开保存路径所在的文件夹，取 savePath 的目录部分 */
-async function openFolder() {
+/** 清除任务；出错时弹提示（任务已经不在的 store 当清除成功） */
+async function clearTasks(id?: string) {
   try {
-    const dir = store.savePath.replace(/[\\/][^\\/]+$/, "");
-    if (dir) await systemApi.openFolder(dir);
+    if (id) await store.clearEntry(id);
+    else await store.clearFinished();
   } catch (e) {
     toast.error(handleError(e));
   }
 }
 
-/** 复制保存路径到剪贴板 */
-async function copySavePath() {
+/** 打开保存路径所在的文件夹 */
+async function openFolder(path: string) {
   try {
-    await navigator.clipboard.writeText(store.savePath);
-    toast.success(i18n.t("taskPill.copied"));
-  } catch {
-    /* 剪贴板不可用就不管了 */
+    const dir = path.replace(/[\\/][^\\/]+$/, "");
+    if (dir) await systemApi.openFolder(dir);
+  } catch (e) {
+    toast.error(handleError(e));
   }
 }
 
@@ -170,11 +175,6 @@ async function copySavePath() {
 function gotoDownloadPage() {
   store.setPanelOpen(false);
   router.push("/download");
-}
-
-/** 撅掉当前下载任务 */
-async function cancelDownload() {
-  await store.cancelTask();
 }
 
 /** 点面板外面时收起，document 级 mousedown 监听 */
@@ -238,53 +238,30 @@ onUnmounted(() => {
 });
 
 // 进度变了，缓动到目标值
-watch(
-  () => store.progress,
-  (v) => animateProgress(v),
-);
+watch(targetProgress, (v) => animateProgress(v));
 
-// 完成时直接跳到 100，不等缓动
+// 换了显示的任务，或者结束了，直接跳到目标值，不缓动
 watch(
-  () => store.isCompleted,
-  (v) => {
-    if (v) {
-      if (progressRaf !== null) cancelAnimationFrame(progressRaf);
-      displayProgress.value = 100;
-    }
-  },
-);
-
-// 任务态切了，重新绑 observer + 检测 marquee
-watch(
-  () => store.shouldShowPill,
+  () => `${shown.value?.id}:${pillState.value}`,
   () => {
+    if (progressRaf !== null) cancelAnimationFrame(progressRaf);
+    displayProgress.value = targetProgress.value;
     nextTick(() => {
       bindObserver();
+      measureCapsule();
       checkMarquee();
     });
   },
 );
 
-// 百分比位数变了主动重测 SVG 尺寸
+// 文件名、百分比位数变了，重测
 watch(
-  () => Math.round(store.progress),
-  () => nextTick(measureCapsule),
-);
-
-// 文件名变了，重测 + 检测 marquee
-watch(
-  () => store.filename,
+  () => `${displayName.value}:${Math.round(targetProgress.value)}:${look.value.percent}`,
   () =>
     nextTick(() => {
       measureCapsule();
       checkMarquee();
     }),
-);
-
-// 状态切换，重测
-watch(
-  () => `${store.isDownloading}:${store.isCompleted}:${store.isError}`,
-  () => nextTick(measureCapsule),
 );
 
 // 面板开/关，只重测 marquee
@@ -301,6 +278,7 @@ watch(
     <svg
       v-if="hasTask"
       class="progress-ring"
+      :class="{ indeterminate: pillState === 'unknown' }"
       :width="ringSize.w"
       :height="ringSize.h"
       aria-hidden="true"
@@ -313,81 +291,78 @@ watch(
         :rx="ringRadius"
         :ry="ringRadius"
         fill="none"
-        :stroke="ringColor"
+        :stroke="look.color"
         :stroke-width="STROKE_W"
-        :stroke-dasharray="isSolidRing ? undefined : perimeter"
-        :stroke-dashoffset="isSolidRing ? 0 : dashOffset"
+        :stroke-dasharray="
+          look.solid
+            ? undefined
+            : pillState === 'unknown'
+              ? `${perimeter * 0.25} ${perimeter * 0.75}`
+              : perimeter
+        "
+        :stroke-dashoffset="look.solid ? 0 : pillState === 'unknown' ? undefined : dashOffset"
+        :style="{ '--ring-perimeter': `${perimeter}px` }"
         stroke-linecap="round"
       />
     </svg>
 
-    <!-- 没活儿：绿点脉冲 + SeaLantern -->
-    <div v-if="!hasTask" class="capsule-idle">
+    <!-- 有任务没看过就失败了、别的还在下：红点 -->
+    <span v-if="showRedDot" class="failure-dot" aria-hidden="true"></span>
+
+    <!-- 没活儿：绿点脉冲 + SeaLantern；列表里还有任务时可以点开面板 -->
+    <component
+      :is="idleClickable ? 'button' : 'div'"
+      v-if="!hasTask"
+      class="capsule-idle"
+      :class="{ clickable: idleClickable }"
+      @click="idleClickable && togglePanel()"
+    >
       <span class="status-dot"></span>
       <span class="status-text">{{ appName }}</span>
-    </div>
+    </component>
 
     <!-- 来活儿了：左小胶囊放图标和百分比，右边放文件名 -->
     <button v-else class="capsule-task" :aria-expanded="store.panelOpen" @click="togglePanel">
       <div class="task-badge">
-        <component
-          v-if="statusIcon"
-          :is="statusIcon"
-          :size="12"
-          class="badge-icon"
-          :stroke-width="2.2"
-        />
-        <span class="badge-percent">{{ Math.round(displayProgress) }}%</span>
+        <component :is="look.icon" :size="12" class="badge-icon" :stroke-width="2.2" />
+        <span v-if="look.percent" class="badge-percent">{{ Math.round(displayProgress) }}%</span>
+        <span v-else-if="pillState === 'cancelled'" class="badge-percent">
+          {{ i18n.t("taskPill.cancelledStatus") }}
+        </span>
+        <span v-else-if="pillState === 'failed'" class="badge-percent">
+          {{ i18n.t("taskPill.failedShort") }}
+        </span>
       </div>
       <div ref="nameWrapRef" class="task-name-wrap">
         <span class="task-name" :class="{ marquee: needsMarquee }">{{ displayName }}</span>
       </div>
     </button>
 
-    <!-- 详情面板，从胶囊底下 absolute 浮出来 -->
+    <!-- 任务列表面板，从胶囊底下 absolute 浮出来 -->
     <Transition name="pill-expand">
-      <div v-if="hasTask && store.panelOpen" class="pill-panel">
-        <div class="panel-filename" :title="store.filename">
-          {{ store.filename || displayName }}
+      <div v-if="store.panelOpen && store.tasks.length > 0" class="pill-panel">
+        <div class="panel-head">
+          <span class="panel-title">{{ i18n.t("taskPill.title") }}</span>
+          <button v-if="hasFinished" class="panel-link" @click="clearTasks()">
+            {{ i18n.t("taskPill.clearFinished") }}
+          </button>
         </div>
 
-        <div class="panel-stats">
-          <div class="stat-row">
-            <span class="stat-label">{{ i18n.t("taskPill.progress") }}</span>
-            <span class="stat-value stat-big">{{ displayProgress.toFixed(1) }}%</span>
-          </div>
-          <div v-if="!store.isError" class="stat-row">
-            <span class="stat-label">{{ i18n.t("taskPill.size") }}</span>
-            <span class="stat-value">{{ sizeText }}</span>
-          </div>
-          <div v-if="store.isDownloading" class="stat-row">
-            <span class="stat-label">{{ i18n.t("taskPill.speed") }}</span>
-            <span class="stat-value">{{ speedText }}</span>
-          </div>
-          <div v-if="store.taskError" class="stat-row error-row">
-            <span class="stat-label">{{ i18n.t("taskPill.error") }}</span>
-            <span class="stat-value">{{ store.taskError }}</span>
-          </div>
-          <div class="stat-row">
-            <span class="stat-label">{{ i18n.t("taskPill.savePath") }}</span>
-            <span class="stat-value path-value" :title="store.savePath" @click="copySavePath">
-              <span class="path-text">{{ store.savePath || "-" }}</span>
-              <Copy :size="12" class="copy-icon" />
-            </span>
-          </div>
+        <div class="panel-list">
+          <DownloadTaskRow
+            v-for="task in store.tasks"
+            :key="task.id"
+            :task="task"
+            @cancel="store.cancelEntry(task.id)"
+            @clear="clearTasks(task.id)"
+            @open-folder="openFolder(task.save_path)"
+          />
         </div>
 
         <div class="panel-actions">
-          <button class="pill-btn" @click="openFolder">
-            <FolderOpen :size="14" class="btn-icon" />
-            <span>{{ i18n.t("taskPill.openFolder") }}</span>
-          </button>
           <button class="pill-btn" @click="gotoDownloadPage">
             <ExternalLink :size="14" class="btn-icon" />
             <span>{{ i18n.t("taskPill.gotoDownload") }}</span>
-          </button>
-          <button v-if="store.isDownloading" class="pill-btn pill-btn-warn" @click="cancelDownload">
-            <span>{{ i18n.t("taskPill.cancel") }}</span>
           </button>
         </div>
       </div>
@@ -438,6 +413,34 @@ watch(
   transition: stroke var(--sl-transition-fast);
 }
 
+/* 文件大小未知：一小段描边绕着胶囊跑 */
+.progress-ring.indeterminate rect {
+  animation: ring-run 1.6s linear infinite;
+}
+
+@keyframes ring-run {
+  from {
+    stroke-dashoffset: 0;
+  }
+  to {
+    stroke-dashoffset: calc(-1 * var(--ring-perimeter, 0px));
+  }
+}
+
+/* 有失败没看过：右上角红点 */
+.failure-dot {
+  position: absolute;
+  top: -2px;
+  right: 2px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--sl-error);
+  border: 2px solid var(--sl-surface);
+  z-index: 3;
+  pointer-events: none;
+}
+
 /* ===================== 没活儿：绿点 + SeaLantern ===================== */
 .capsule-idle {
   display: flex;
@@ -445,6 +448,18 @@ watch(
   gap: var(--sl-space-xs);
   padding: 0 12px;
   height: 100%;
+}
+
+button.capsule-idle {
+  background: transparent;
+  border: none;
+  font-family: inherit;
+  color: inherit;
+  border-radius: var(--sl-radius-full);
+}
+
+.capsule-idle.clickable {
+  cursor: pointer;
 }
 
 .status-dot {
@@ -530,6 +545,22 @@ watch(
   color: var(--sl-error);
 }
 
+.task-capsule.waiting .task-badge {
+  background: var(--sl-bg-secondary);
+  color: var(--sl-text-tertiary);
+  padding: 0 6px;
+}
+
+/* 已取消：和面板里已取消的行同一套灰（圆底 11% 着色，图标在三级和次要文字色之间） */
+.task-capsule.cancelled .task-badge {
+  background: color-mix(in srgb, var(--sl-text-tertiary) 11%, transparent);
+  color: color-mix(in srgb, var(--sl-text-secondary) 33%, var(--sl-text-tertiary));
+}
+
+.task-capsule.cancelled .task-name {
+  color: var(--sl-text-secondary);
+}
+
 /* 右边文件名，溢出了就 marquee 滚 */
 .task-name-wrap {
   overflow: hidden;
@@ -567,9 +598,10 @@ watch(
   top: 100%;
   right: 0;
   margin-top: 6px;
-  min-width: 320px;
-  max-width: 400px;
-  padding: var(--sl-space-md) var(--sl-space-lg) var(--sl-space-lg);
+  width: 380px;
+  padding: var(--sl-space-md) var(--sl-space-md) var(--sl-space-md);
+  /* 胶囊有任务时是 pointer，面板里不能点的地方不继承它 */
+  cursor: default;
   box-sizing: border-box;
   background: var(--sl-surface);
   border-radius: var(--sl-radius-lg);
@@ -594,95 +626,45 @@ watch(
   box-shadow: 0 8px 28px rgba(0, 0, 0, 0.5);
 }
 
-.panel-filename {
-  font-size: var(--sl-font-size-base);
-  font-weight: 600;
-  color: var(--sl-text-primary);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  margin-bottom: var(--sl-space-md);
-  padding-bottom: var(--sl-space-sm);
-  border-bottom: 1px solid var(--sl-border-light);
-  line-height: 1.5;
-}
-
-.panel-stats {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  margin-bottom: var(--sl-space-lg);
-}
-
-.stat-row {
+.panel-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--sl-space-lg);
-  font-size: var(--sl-font-size-sm);
-  line-height: 1.6;
-  min-height: 22px;
+  padding: 0 8px 8px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--sl-border-light);
 }
 
-.stat-label {
-  color: var(--sl-text-tertiary);
-  flex-shrink: 0;
-  font-weight: 400;
-}
-
-.stat-value {
+.panel-title {
+  font-size: var(--sl-font-size-base);
+  font-weight: 600;
   color: var(--sl-text-primary);
-  text-align: right;
-  font-variant-numeric: tabular-nums;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-weight: 500;
+  line-height: 1.5;
 }
 
-.stat-big {
-  font-size: var(--sl-font-size-xl);
-  font-weight: 700;
-  color: var(--sl-primary);
-  line-height: 1.2;
-}
-
-.error-row .stat-value {
-  color: var(--sl-error);
-}
-
-.path-value {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
+.panel-link {
+  border: none;
+  background: transparent;
+  padding: 2px 4px;
+  font-family: inherit;
+  font-size: var(--sl-font-size-xs);
+  color: var(--sl-text-secondary);
   cursor: pointer;
-  max-width: 100%;
+  border-radius: var(--sl-radius-sm);
 }
 
-.path-value:hover {
+.panel-link:hover {
   color: var(--sl-primary);
 }
 
-.path-text {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  direction: rtl;
-  text-align: right;
-}
-
-.copy-icon {
-  flex-shrink: 0;
-  color: var(--sl-text-tertiary);
-  opacity: 0.6;
-  transition:
-    opacity var(--sl-transition-fast),
-    color var(--sl-transition-fast);
-}
-
-.path-value:hover .copy-icon {
-  opacity: 1;
-  color: var(--sl-primary);
+/* 约 5 行高，多了滚动 */
+.panel-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 300px;
+  overflow-y: auto;
+  margin-bottom: var(--sl-space-sm);
 }
 
 .panel-actions {
@@ -723,12 +705,6 @@ watch(
   background: var(--sl-primary-bg);
   color: var(--sl-primary);
   border-color: var(--sl-primary-border);
-}
-
-.pill-btn-warn:hover {
-  background: var(--sl-error-bg);
-  color: var(--sl-error);
-  border-color: var(--sl-error-border);
 }
 
 /* 面板开/关过渡 */

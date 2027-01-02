@@ -1,0 +1,7 @@
+[package]
+name = "sealantern-i18n"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+rust-i18n = "4"

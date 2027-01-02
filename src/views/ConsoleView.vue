@@ -775,7 +775,7 @@ const statsSummaryItems = computed(() => [
     label: i18n.t("home.memory"),
     value:
       serverProcessInfo.value && currentServer.value
-        ? `${formatBytes(serverProcessInfo.value.memory.used)} / ${currentServer.value.max_memory} MB`
+        ? `${formatBytes(serverProcessInfo.value.memory.used)} / ${formatBytes(currentServer.value.max_memory * 1024 * 1024)}`
         : "--",
     detail: "",
     tone: "success",

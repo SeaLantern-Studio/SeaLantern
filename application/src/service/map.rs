@@ -35,6 +35,7 @@ use sealantern_feature::config::ServerPropertiesManager;
 use sealantern_feature::world_map::{
     REGION_PIXELS, RenderInfo, TexturePalette, WorldMapError, render_region_png_with,
 };
+use sealantern_infra::fs::StagedFile;
 use sealantern_infra::platform::get_app_data_dir;
 
 use crate::port::{InstanceService, WorldMapService};
@@ -202,7 +203,7 @@ impl CoreWorldMapService {
     /// 删的是可再生的派生数据，最多让下一次打开地图重渲染一遍。正在渲染的
     /// region 可能撞上删除（临时文件写不进去），那种情况渲染会失败并记日志，
     /// 下次请求重来即可 —— 比拿着旧配色的缓存给用户看要好。
-    fn clear_cache(&self) {
+    pub fn clear_cache(&self) {
         match std::fs::remove_dir_all(&self.cache_root) {
             Ok(()) => tracing::debug!(
                 target: "sealantern.application.world_map",
@@ -793,18 +794,12 @@ fn render_atomically(
         })?;
     }
 
-    let rendered = match render_region_png_with(region_dir, x, z, tmp, palette) {
-        Ok(rendered) => rendered,
-        Err(error) => {
-            // 渲染中途失败会留下半截文件，清掉，避免下次被当成完整缓存
-            let _ = std::fs::remove_file(tmp);
-            return Err(error);
-        }
-    };
-    if let Err(source) = std::fs::rename(tmp, out) {
-        let _ = std::fs::remove_file(tmp);
-        return Err(WorldMapError::Output { path: out.display().to_string(), source });
-    }
+    // 渲染失败时 `staged` 被释放，半截文件随之删除，不会被当成完整缓存
+    let staged = StagedFile::new(out, tmp);
+    let rendered = render_region_png_with(region_dir, x, z, staged.temp_path(), palette)?;
+    staged
+        .commit_blocking()
+        .map_err(|source| WorldMapError::Output { path: out.display().to_string(), source })?;
     Ok(rendered)
 }
 
@@ -833,14 +828,9 @@ fn render_error(
 
 /// 原子写入：先写 `.part`，再 `rename` 到目标路径。
 async fn write_atomically(target: &Path, tmp: &Path, bytes: Vec<u8>) -> std::io::Result<()> {
-    tokio::fs::write(tmp, bytes).await?;
-    match tokio::fs::rename(tmp, target).await {
-        Ok(()) => Ok(()),
-        Err(error) => {
-            let _ = tokio::fs::remove_file(tmp).await;
-            Err(error)
-        }
-    }
+    let staged = StagedFile::new(target, tmp);
+    tokio::fs::write(staged.temp_path(), bytes).await?;
+    staged.commit().await
 }
 
 /// 扫描 region 目录，列出所有 `r.<x>.<z>.mca`。

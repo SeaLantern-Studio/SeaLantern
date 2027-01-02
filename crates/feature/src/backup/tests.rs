@@ -193,6 +193,68 @@ mod backup_tests {
         ));
     }
 
+    /// 恢复的第一步就发现缺包、损坏、缺了备份时选的内容，不碰服务器目录、不查服务器状态。
+    #[test]
+    fn test_prepare_restore_finds_broken_backups_without_touching_the_server() {
+        let temp_dir = tempdir().unwrap();
+        let server_id = "test-server-prepare";
+        let server_dir = create_test_server_dir(temp_dir.path(), server_id);
+        let manager = create_manager(temp_dir.path());
+        let backup = manager
+            .create_backup(
+                create_request(server_id, vec![BackupContentType::World], BackupFormat::Zip),
+                &server_dir,
+                |_| true,
+            )
+            .unwrap();
+        let archive_path = temp_dir
+            .path()
+            .join("backups")
+            .join(server_id)
+            .join(format!("{}.zip", backup.id));
+        let good = fs::read(&archive_path).unwrap();
+
+        fs::remove_file(&archive_path).unwrap();
+        assert!(
+            manager
+                .prepare_restore(&backup.id, server_id, &server_dir)
+                .is_err()
+        );
+        fs::write(&archive_path, b"not a zip").unwrap();
+        assert!(
+            manager
+                .prepare_restore(&backup.id, server_id, &server_dir)
+                .is_err()
+        );
+
+        // 解得开、但里面没有备份时选的 world
+        let empty = temp_dir.path().join("empty.zip");
+        {
+            let file = fs::File::create(&empty).unwrap();
+            let mut writer = zip::ZipWriter::new(file);
+            writer
+                .start_file("other/file.txt", zip::write::SimpleFileOptions::default())
+                .unwrap();
+            std::io::Write::write_all(&mut writer, b"x").unwrap();
+            writer.finish().unwrap();
+        }
+        fs::copy(&empty, &archive_path).unwrap();
+        assert!(matches!(
+            manager.prepare_restore(&backup.id, server_id, &server_dir),
+            Err(BackupError::CorruptedBackup(_))
+        ));
+
+        fs::write(&archive_path, &good).unwrap();
+        let prepared = manager
+            .prepare_restore(&backup.id, server_id, &server_dir)
+            .unwrap();
+        // 第二步时服务器在运行：不恢复
+        assert!(matches!(
+            manager.apply_restore(prepared, |_| false),
+            Err(BackupError::ServerRunning(_))
+        ));
+    }
+
     #[test]
     fn test_create_and_list_backup() {
         let temp_dir = tempdir().unwrap();

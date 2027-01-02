@@ -1,0 +1,160 @@
+name: 分发稳定版
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 已公开的稳定版标签
+        required: true
+        type: string
+      target:
+        description: 要重试的分发渠道
+        type: choice
+        options: [all, aur, cnb]
+        default: all
+
+permissions:
+  contents: read
+
+concurrency:
+  group: distribute-${{ github.event.release.tag_name || inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: 核对发布来源与产物
+    if: ${{ !github.event.release.prerelease }}
+    runs-on: ubuntu-22.04
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+      version: ${{ steps.release.outputs.version }}
+      sha: ${{ steps.release.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/heads/main
+          fetch-depth: 0
+          persist-credentials: false
+
+      - id: release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+          TARGET: ${{ inputs.target }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$TAG" =~ ^(sea-lantern-)?v([0-9]+\.[0-9]+\.[0-9]+(\+[0-9A-Za-z.-]+)?)$ ]]; then
+            [[ "$GITHUB_EVENT_NAME" == release ]] && exit 0
+            echo "::error::仅支持稳定版标签"
+            exit 1
+          fi
+          version="${BASH_REMATCH[2]}"
+          sha="$(git rev-parse --verify "refs/tags/${TAG}^{commit}")"
+          git merge-base --is-ancestor "$sha" HEAD || { echo "::error::标签不在 main 上"; exit 1; }
+
+          release="$(gh release view "$TAG" --json assets,tagName,isDraft,isPrerelease)"
+          # 旧版缺少 Arch 等新产物，允许手动单独补同步到 CNB。
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$TARGET" == cnb ]]; then
+            jq -e --arg tag "$TAG" '.tagName == $tag and .isDraft == false and
+              .isPrerelease == false and (.assets | length > 0)' <<<"$release"
+          else
+            git show "$sha:package.json" | jq -e --arg v "$version" '.version == $v'
+            node scripts/ci/release.mjs verify-assets "$TAG" <<<"$release"
+          fi
+          printf 'tag=%s\nversion=%s\nsha=%s\n' "$TAG" "$version" "$sha" >> "$GITHUB_OUTPUT"
+
+  cnb:
+    needs: verify
+    if: ${{ needs.verify.outputs.tag && inputs.target != 'aur' }}
+    uses: ./.github/workflows/sync-to-cnb.yml
+    with:
+      tag: ${{ needs.verify.outputs.tag }}
+    secrets:
+      SOURCE_GITHUB_TOKEN: ${{ secrets.SOURCE_GITHUB_TOKEN }}
+      CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
+
+  aur-recipe:
+    name: 生成 AUR 配方
+    needs: verify
+    if: ${{ needs.verify.outputs.tag && inputs.target != 'cnb' }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    container: archlinux:latest
+    steps:
+      - name: 安装依赖
+        shell: bash
+        run: |
+          pacman-key --init
+          pacman-key --populate archlinux
+          pacman -Syu --noconfirm base-devel git sudo
+          useradd -m builder
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.verify.outputs.sha }}
+          persist-credentials: false
+
+      - name: 生成 PKGBUILD 和 .SRCINFO
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+          TAG: ${{ needs.verify.outputs.tag }}
+        run: |
+          bash scripts/ci/arch-package.sh render "$VERSION" "$TAG" aur-staging
+          chown -R builder:builder aur-staging
+          sudo -u builder bash -c 'cd aur-staging && makepkg --printsrcinfo > .SRCINFO'
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: aur-recipe
+          path: aur-staging/
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 3
+
+  aur:
+    name: 推送到 AUR
+    needs: [verify, aur-recipe]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      # 持有 SSH 密钥的任务只复制配方，不运行发布版本中的代码。
+      - uses: actions/download-artifact@v4
+        with:
+          name: aur-recipe
+          path: aur-staging
+
+      - name: 更新 AUR 仓库
+        shell: bash
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+          AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$AUR_SSH_PRIVATE_KEY" > ~/.ssh/aur
+          chmod 600 ~/.ssh/aur
+          ssh-keyscan -H aur.archlinux.org >> ~/.ssh/known_hosts
+          export GIT_SSH_COMMAND="ssh -i $HOME/.ssh/aur -o IdentitiesOnly=yes"
+          git clone ssh://aur@aur.archlinux.org/sealantern.git aur
+
+          # 补发旧 Release 时不能让 AUR 用户降级。
+          if [[ -f aur/.SRCINFO ]]; then
+            current="$(awk '$1 == "pkgver" { print $3; exit }' aur/.SRCINFO)"
+            if dpkg --compare-versions "${VERSION//-/.}" lt "$current"; then
+              echo "AUR 已有更新版本 $current，跳过 $VERSION"
+              exit 0
+            fi
+          fi
+          cp aur-staging/{PKGBUILD,.SRCINFO,sealantern.desktop,sealantern.install} aur/
+          git -C aur add PKGBUILD .SRCINFO sealantern.desktop sealantern.install
+          if git -C aur diff --cached --quiet; then
+            echo "AUR 包信息没有变化"
+            exit 0
+          fi
+          git -C aur config user.name "github-actions[bot]"
+          git -C aur config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git -C aur commit -m "chore(release): 发布 sealantern v${VERSION}"
+          git -C aur push

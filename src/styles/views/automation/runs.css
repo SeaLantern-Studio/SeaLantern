@@ -1,0 +1,616 @@
+/* 自动任务的日程视图、执行记录抽屉和执行详情 */
+
+/* ------------------------------------------------------------------ 日程视图 */
+
+.auto-timeline {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sl-space-sm);
+}
+
+.auto-timeline-empty {
+  margin: 0;
+  padding: var(--sl-space-lg);
+  font-size: var(--sl-font-size-sm);
+  color: var(--sl-text-tertiary);
+  text-align: center;
+  list-style: none;
+}
+
+/* isolation 让卡片自成一层：WebKitGTK 下收起再展开、鼠标移开标题后，
+   重绘标题时圆角外的阴影区域会被画成方角（Chrome 不会） */
+.auto-day {
+  overflow: hidden;
+  isolation: isolate;
+}
+
+.auto-day-header {
+  display: flex;
+  align-items: center;
+  gap: var(--sl-space-sm);
+  width: 100%;
+  padding: var(--sl-space-sm) var(--sl-space-md);
+  border: none;
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.auto-day-header:hover {
+  background: color-mix(in srgb, var(--sl-bg-secondary) 60%, transparent);
+}
+
+.auto-day-chevron {
+  color: var(--sl-text-tertiary);
+  transition: transform 0.15s ease;
+}
+
+.auto-day-chevron.is-open,
+.auto-row-chevron.is-open {
+  transform: rotate(90deg);
+}
+
+.auto-day-name {
+  font-size: var(--sl-font-size-sm);
+  font-weight: 600;
+  color: var(--sl-text-primary);
+}
+
+.auto-day-date {
+  margin-left: var(--sl-space-xs);
+  font-size: var(--sl-font-size-sm);
+  color: var(--sl-text-tertiary);
+}
+
+.auto-day-alert {
+  color: var(--sl-error);
+}
+
+.auto-rows,
+.auto-subrows,
+.auto-run-drawer-steps {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.auto-rows {
+  padding: 0 var(--sl-space-xs) var(--sl-space-xs);
+  border-top: 1px solid var(--sl-border-light);
+}
+
+.auto-row {
+  display: grid;
+  grid-template-columns: 112px 18px minmax(120px, 0.9fr) minmax(0, 1.4fr) 16px;
+  align-items: center;
+  gap: var(--sl-space-sm);
+  width: 100%;
+  padding: 7px var(--sl-space-sm);
+  border: none;
+  border-radius: var(--sl-radius-sm);
+  background: transparent;
+  font: inherit;
+  font-size: var(--sl-font-size-sm);
+  color: var(--sl-text-primary);
+  text-align: left;
+  cursor: pointer;
+}
+
+.auto-row:hover,
+.auto-subrow:hover {
+  background: var(--sl-bg-secondary);
+}
+
+/* 详情抽屉里正在看的那一次 */
+.auto-row.is-selected,
+.auto-subrow.is-selected {
+  background: var(--sl-primary-bg);
+}
+
+.auto-row-time {
+  font-variant-numeric: tabular-nums;
+  color: var(--sl-text-secondary);
+  white-space: nowrap;
+}
+
+.auto-row-status {
+  flex-shrink: 0;
+  color: var(--sl-success);
+}
+
+.is-succeeded_with_skips > .auto-row-status,
+.is-succeeded_with_skips .auto-row-status,
+.is-skipped > .auto-row-status,
+.auto-row.is-skipped .auto-row-status {
+  color: var(--sl-warning);
+}
+
+.is-failed > .auto-row-status,
+.is-failed .auto-row-status,
+.is-interrupted .auto-row-status {
+  color: var(--sl-error);
+}
+
+.is-missed .auto-row-status,
+.is-cancelled .auto-row-status,
+.is-queued .auto-row-status {
+  color: var(--sl-text-tertiary);
+}
+
+.is-running .auto-row-status {
+  color: var(--sl-primary);
+}
+
+.auto-row.is-planned {
+  color: var(--sl-text-secondary);
+}
+
+.auto-row.is-planned .auto-row-status {
+  color: var(--sl-text-tertiary);
+}
+
+.auto-row-name {
+  display: flex;
+  align-items: center;
+  gap: var(--sl-space-xs);
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.auto-row-count {
+  margin-left: 4px;
+  font-size: var(--sl-font-size-xs);
+  font-variant-numeric: tabular-nums;
+  color: var(--sl-text-tertiary);
+}
+
+.auto-row-detail {
+  overflow: hidden;
+  font-size: var(--sl-font-size-xs);
+  color: var(--sl-text-tertiary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.is-failed > .auto-row-detail,
+.auto-row.is-failed .auto-row-detail {
+  color: var(--sl-error);
+}
+
+.auto-row-chevron {
+  color: var(--sl-text-tertiary);
+  transition: transform 0.15s ease;
+}
+
+.auto-tag {
+  flex-shrink: 0;
+  padding: 0 6px;
+  border-radius: var(--sl-radius-sm);
+  background: var(--sl-bg-secondary);
+  font-size: var(--sl-font-size-xs);
+  color: var(--sl-text-tertiary);
+}
+
+.auto-now-line {
+  display: flex;
+  align-items: center;
+  gap: var(--sl-space-sm);
+  margin: 2px var(--sl-space-sm);
+  font-size: var(--sl-font-size-xs);
+  font-weight: 500;
+  color: var(--sl-primary);
+}
+
+.auto-now-line::before,
+.auto-now-line::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: color-mix(in srgb, var(--sl-primary) 50%, transparent);
+}
+
+.auto-subrows {
+  margin: 0 0 var(--sl-space-xs) calc(112px + var(--sl-space-sm) * 2);
+  padding: var(--sl-space-xs) 0;
+  border-left: 2px solid var(--sl-border-light);
+}
+
+.auto-subrow {
+  display: grid;
+  grid-template-columns: 56px 16px minmax(0, 1fr);
+  align-items: center;
+  gap: var(--sl-space-sm);
+  width: 100%;
+  padding: 3px var(--sl-space-sm);
+  border: none;
+  border-radius: var(--sl-radius-sm);
+  background: transparent;
+  font: inherit;
+  font-size: var(--sl-font-size-xs);
+  color: var(--sl-text-primary);
+  text-align: left;
+  cursor: pointer;
+}
+
+/* ---------------------------------------------------- 执行记录详情抽屉 */
+
+.auto-run-drawer-title {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 2px;
+}
+
+/* ------------------------------------------------------------------ 任务执行记录抽屉 */
+
+.auto-runs-title {
+  display: flex;
+  align-items: center;
+  gap: var(--sl-space-sm);
+  min-width: 0;
+}
+
+.auto-runs-title .auto-run-drawer-title {
+  gap: 2px;
+  min-width: 0;
+  padding-top: 0;
+}
+
+.auto-runs {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sl-space-md);
+}
+
+.auto-runs-day-title {
+  display: flex;
+  align-items: baseline;
+  gap: var(--sl-space-sm);
+  margin: 0 0 4px;
+  padding: 0 var(--sl-space-sm);
+}
+
+.auto-runs-list {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.auto-runs-item {
+  display: grid;
+  grid-template-columns: 44px 18px minmax(0, 1fr);
+  align-items: center;
+  gap: var(--sl-space-sm);
+  width: 100%;
+  padding: 7px var(--sl-space-sm);
+  border: none;
+  border-radius: var(--sl-radius-sm);
+  background: transparent;
+  font: inherit;
+  font-size: var(--sl-font-size-sm);
+  color: var(--sl-text-primary);
+  text-align: left;
+  cursor: pointer;
+}
+
+.auto-runs-item:hover {
+  background: var(--sl-bg-secondary);
+}
+
+.auto-runs-time {
+  font-variant-numeric: tabular-nums;
+  color: var(--sl-text-secondary);
+}
+
+.auto-runs-detail {
+  display: flex;
+  align-items: center;
+  gap: var(--sl-space-sm);
+  min-width: 0;
+  color: var(--sl-text-secondary);
+}
+
+.auto-runs-detail-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.auto-runs-item.is-failed .auto-runs-detail,
+.auto-runs-item.is-interrupted .auto-runs-detail {
+  color: var(--sl-error);
+}
+
+.auto-fit.cmz-tab-bar.auto-runs-tabs {
+  margin-bottom: var(--sl-space-md);
+}
+
+.auto-runs-item.is-skipped .auto-row-status {
+  color: var(--sl-warning);
+}
+
+/* 执行队列：每行右侧带取消或移出按钮 */
+.auto-runs-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.auto-runs-row .auto-runs-item {
+  flex: 1;
+  min-width: 0;
+}
+
+.auto-runs-row-action {
+  flex-shrink: 0;
+  color: var(--sl-text-tertiary);
+}
+
+/* 不能取消时说明在悬停提示里：禁用的按钮收不到鼠标，让悬停落到外层的提示上 */
+.auto-runs-row-action:disabled {
+  pointer-events: none;
+}
+
+.auto-runs-step {
+  flex-shrink: 0;
+  font-size: var(--sl-font-size-xs);
+  color: var(--sl-text-tertiary);
+  white-space: nowrap;
+}
+
+/* 标题行左右各缩进了 sl-space-sm，按钮往右抵消掉，和下面每行的叉号右边对齐 */
+.auto-runs-queue-clear {
+  align-self: center;
+  margin: -4px calc(-1 * var(--sl-space-sm)) -4px auto;
+}
+
+/* 文字按钮平时就是红字，和只在悬停时变红的图标按钮区分开：一眼能看出是批量清除 */
+.cmz-button.cmz-button--ghost.auto-runs-queue-clear:not(:disabled) {
+  color: var(--sl-error);
+}
+
+.auto-runs-more {
+  align-self: center;
+}
+
+.auto-runs-empty {
+  margin: var(--sl-space-xl) 0;
+  font-size: var(--sl-font-size-sm);
+  color: var(--sl-text-tertiary);
+  text-align: center;
+}
+
+.auto-run-drawer-name {
+  font-size: var(--sl-font-size-lg);
+  font-weight: 600;
+  color: var(--sl-text-primary);
+  overflow-wrap: anywhere;
+}
+
+.auto-run-drawer-tags {
+  display: flex;
+  align-items: center;
+  gap: var(--sl-space-xs);
+}
+
+/* 标题里的结果标签整段文字带颜色 */
+.auto-run-drawer-tags .auto-chip.is-success {
+  color: var(--sl-success);
+}
+
+.auto-run-drawer-tags .auto-chip.is-warning {
+  color: var(--sl-warning);
+}
+
+.auto-run-drawer-tags .auto-chip.is-error {
+  color: var(--sl-error);
+  cursor: default;
+}
+
+.auto-run-drawer {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sl-space-lg);
+}
+
+.auto-run-drawer-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sl-space-sm);
+}
+
+.auto-run-drawer-heading {
+  margin: 0;
+  font-size: var(--sl-font-size-sm);
+  font-weight: 600;
+  color: var(--sl-text-primary);
+}
+
+.auto-run-drawer-fields {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 6px var(--sl-space-lg);
+  margin: 0;
+  font-size: var(--sl-font-size-sm);
+}
+
+.auto-run-drawer-fields dt {
+  color: var(--sl-text-tertiary);
+}
+
+.auto-run-drawer-fields dd {
+  margin: 0;
+  color: var(--sl-text-primary);
+  overflow-wrap: anywhere;
+}
+
+.auto-mono-text {
+  font-family: var(--sl-font-mono);
+}
+
+/* 错过的时间：一段一行 */
+.auto-run-drawer-missed {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--sl-font-size-sm);
+  font-variant-numeric: tabular-nums;
+  color: var(--sl-text-primary);
+}
+
+.auto-run-drawer-error {
+  margin: 0;
+  padding: var(--sl-space-sm) var(--sl-space-md);
+  border-radius: var(--sl-radius-md);
+  background: color-mix(in srgb, var(--sl-error) 8%, transparent);
+  font-size: var(--sl-font-size-sm);
+  color: var(--sl-error);
+  overflow-wrap: anywhere;
+}
+
+/* 没执行的原因不是错误，用警告色 */
+.auto-run-drawer-error.is-warning {
+  background: color-mix(in srgb, var(--sl-warning) 10%, transparent);
+  color: var(--sl-text-primary);
+}
+
+.auto-run-drawer-steps {
+  display: flex;
+  flex-direction: column;
+}
+
+.auto-run-drawer-step {
+  display: flex;
+  gap: var(--sl-space-sm);
+  padding: 6px 0;
+  border-bottom: 1px solid var(--sl-border-light);
+}
+
+.auto-run-drawer-step:last-child {
+  border-bottom: none;
+}
+
+.auto-run-drawer-step-icon {
+  flex-shrink: 0;
+  margin-top: 2px;
+  color: var(--sl-success);
+}
+
+.auto-run-drawer-step.is-skipped .auto-run-drawer-step-icon {
+  color: var(--sl-warning);
+}
+
+.auto-run-drawer-step.is-failed .auto-run-drawer-step-icon {
+  color: var(--sl-error);
+}
+
+.auto-run-drawer-step.is-running .auto-run-drawer-step-icon {
+  color: var(--sl-primary);
+}
+
+/* 计划中：还没执行 */
+.auto-run-drawer-step.is-planned .auto-run-drawer-step-icon {
+  color: var(--sl-text-tertiary);
+}
+
+.auto-run-drawer-step-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.auto-run-drawer-step-line {
+  display: flex;
+  align-items: baseline;
+  gap: var(--sl-space-sm);
+  font-size: var(--sl-font-size-sm);
+}
+
+.auto-run-drawer-step-number {
+  flex-shrink: 0;
+  font-size: var(--sl-font-size-xs);
+  font-variant-numeric: tabular-nums;
+  color: var(--sl-text-tertiary);
+}
+
+.auto-run-drawer-step-label {
+  flex: 1;
+  min-width: 0;
+  color: var(--sl-text-primary);
+  overflow-wrap: anywhere;
+}
+
+.auto-run-drawer-step-time {
+  flex-shrink: 0;
+  font-size: var(--sl-font-size-xs);
+  font-variant-numeric: tabular-nums;
+  color: var(--sl-text-tertiary);
+}
+
+/* 循环下面按轮折叠 */
+.auto-run-rounds {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 4px;
+}
+
+.auto-run-round > summary {
+  cursor: pointer;
+  font-size: var(--sl-font-size-xs);
+  color: var(--sl-text-secondary);
+}
+
+.auto-run-round > .auto-run-drawer-steps {
+  margin-left: 4px;
+  padding-left: var(--sl-space-sm);
+  border-left: 1px solid var(--sl-border-light);
+}
+
+.auto-run-drawer-step-message {
+  margin: 2px 0 0;
+  font-size: var(--sl-font-size-xs);
+  color: var(--sl-text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.auto-run-drawer-step.is-failed .auto-run-drawer-step-message {
+  color: var(--sl-error);
+}
+
+.auto-run-recording {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+/* 控制台组件的字号由它自己的变量决定，这里调小一档，和抽屉里其他文字协调 */
+.auto-run-console {
+  --cmz-font-size-base: var(--sl-font-size-xs);
+}
+
+@container (max-width: 640px) {
+  .auto-row {
+    grid-template-columns: 96px 18px minmax(0, 1fr) 16px;
+  }
+
+  .auto-row .auto-row-detail {
+    display: none;
+  }
+
+  .auto-subrows {
+    margin-left: var(--sl-space-md);
+  }
+}
+
+/* ---- 日志格式弹窗 ---- */
+
+.auto-runs-failure {
+  margin: 0 0 8px;
+}

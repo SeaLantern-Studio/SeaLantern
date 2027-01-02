@@ -6,14 +6,14 @@
 
 #![forbid(unsafe_code)]
 
+/// 服务器自动任务相关模型。
+pub mod automation;
 /// 备份管理相关模型。
 pub mod backup;
 /// 服务器核心下载目录相关模型。
 pub mod catalog;
 /// 服务器控制台日志相关模型。
 pub mod console;
-/// 服务器定时任务相关模型。
-pub mod cron;
 /// 维度（主世界 / 下界 / 末地）模型。
 pub mod dimension;
 /// 下载任务管理相关模型。
@@ -24,6 +24,8 @@ pub mod error;
 pub mod instance;
 /// Java 检测结果和安装信息模型。
 pub mod java;
+/// 旧版实例配置迁移相关模型。
+pub mod legacy_migration;
 /// 世界地图渲染相关模型。
 pub mod map;
 /// 在线隧道相关模型。
@@ -58,18 +60,20 @@ pub use catalog::DownloadLink;
 pub use console::ConsoleLogLine;
 /// 维度模型。
 pub use dimension::Dimension;
+/// 自动任务错误枚举。
+pub use error::AutomationServiceError;
 /// 备份管理错误枚举。
 pub use error::BackupServiceError;
 /// 服务器控制台日志错误枚举。
 pub use error::ConsoleServiceError;
-/// 服务器定时任务错误枚举。
-pub use error::CronTaskServiceError;
 /// 下载任务管理错误枚举。
 pub use error::DownloadServiceError;
 /// 服务器实例管理错误枚举。
 pub use error::InstanceServiceError;
 /// Java 检测与校验错误枚举。
 pub use error::JavaServiceError;
+/// 旧版实例配置迁移错误枚举。
+pub use error::LegacyMigrationServiceError;
 /// 在线隧道服务错误枚举。
 pub use error::OnlineTunnelServiceError;
 /// 玩家列表查询错误枚举。
@@ -107,6 +111,12 @@ pub use instance::{
 };
 /// Java 检测结果和安装信息模型。
 pub use java::{JavaDetectionReport, JavaDiscoveryError, JavaInfo};
+/// 旧版实例配置迁移模型。
+pub use legacy_migration::{
+    LegacyMigrationEntry, LegacyMigrationEntryState, LegacyMigrationReport,
+    LegacyMigrationSkipReason, LegacyMigrationStatus, MigratedLegacyInstance,
+    SkippedLegacyInstance,
+};
 /// 世界地图渲染模型。
 pub use map::{WorldMapImage, WorldMapInfo, WorldMapRegion, WorldMapRegionList, WorldMapRequest};
 /// 在线隧道模型。

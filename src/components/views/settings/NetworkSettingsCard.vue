@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { ref, computed, watch } from "vue";
 import { systemApi, type IPv6TestResult } from "@api/system";
-import { settingsApi, type ProxySettings } from "@api/settings";
+import { settingsApi, type DownloadConnectionLimits, type ProxySettings } from "@api/settings";
+import DownloadConnectionsSettings from "@components/views/settings/DownloadConnectionsSettings.vue";
 import { dispatchSettingsUpdate } from "@stores/settingsStore";
 import { i18n } from "@language";
 import { handleError } from "@utils/errorHandler";
@@ -12,6 +13,7 @@ type ProxyMode = "adaptive" | "preserve" | "manual" | "disabled";
 
 const props = defineProps<{
   proxy: ProxySettings;
+  connections: DownloadConnectionLimits;
 }>();
 
 const toast = useToast();
@@ -167,6 +169,9 @@ async function applyProxy() {
           {{ applying ? i18n.t("settings.proxy_applying") : i18n.t("settings.proxy_apply") }}
         </cmz-button>
       </div>
+
+      <!-- 下载连接数：单任务 ≤ 单服务器 ≤ 总连接数 -->
+      <DownloadConnectionsSettings :connections="connections" />
     </div>
   </cmz-card>
 </template>

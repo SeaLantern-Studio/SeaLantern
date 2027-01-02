@@ -107,7 +107,10 @@ pub(crate) fn normalize_dir(path: &Path) -> PathBuf {
 /// 目录比较键：词法规范化 + 统一分隔符，Windows 下再折叠大小写。
 /// 用于目录去重与 `ignored_dirs`/`extra_server_dirs` 匹配——比较必须在
 /// 两侧使用同一函数，否则同一目录的不同写法会被当成不同条目。
-pub(crate) fn dir_key(path: &Path) -> String {
+///
+/// 导出给应用层：判定「目录是否被忽略」必须与名单写入时使用同一套键，
+/// 否则 `C:\Srv\A` 与 `c:\srv\a` 会在 Windows 上判成两个目录。
+pub fn dir_key(path: &Path) -> String {
     let normalized = normalize_dir(path).to_string_lossy().replace('\\', "/");
     if cfg!(windows) {
         normalized.to_lowercase()
@@ -312,11 +315,10 @@ fn is_not_found(error: &sealantern_infra::fs::FsError) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use sealantern_contract::cron::CronTaskAction;
     use sealantern_core::instance::StartupMode;
 
     use super::*;
-    use crate::config::instance::{CoreSpec, InstanceCronEntry, MemorySpec, StartupSpec};
+    use crate::config::instance::{CoreSpec, MemorySpec, StartupSpec};
     use sealantern_core::instance::InstanceId;
 
     fn fixture_document(id: &str) -> InstanceDocument {
@@ -337,7 +339,6 @@ mod tests {
                 port: 25565,
                 ..StartupSpec::default()
             },
-            cron: Vec::new(),
             server_metadata: None,
             created_at_unix_secs: Some(1_700_000_000),
             last_started_at_unix_secs: None,
@@ -552,30 +553,6 @@ mod tests {
 
         assert!(report.instances.is_empty());
         assert!(matches!(report.problems.as_slice(), [DiscoveryProblem::UnreadableDir { .. }]));
-    }
-
-    #[tokio::test]
-    async fn cron_entries_inside_a_document_round_trip() {
-        let root = tempfile::tempdir().expect("temporary directory should be created");
-        let dir = layout_with(root.path()).instances_dir().join("crony");
-        let mut document = fixture_document("crony");
-        document.cron.push(InstanceCronEntry {
-            id: "t1".to_string(),
-            name: "Restart".to_string(),
-            cron_expression: "0 0 4 * * *".to_string(),
-            action: CronTaskAction::Restart,
-            enabled: true,
-            last_run_at: None,
-            next_run_at: None,
-            last_error: None,
-        });
-        write_document(&dir, &document).await;
-
-        let report = discover(&layout_with(root.path()), &InstanceRegistrySection::default()).await;
-
-        assert_eq!(report.instances.len(), 1);
-        assert_eq!(report.instances[0].document.cron.len(), 1);
-        assert_eq!(report.instances[0].document.cron[0].id, "t1");
     }
 
     #[test]

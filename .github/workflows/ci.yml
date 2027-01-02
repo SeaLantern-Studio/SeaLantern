@@ -1,0 +1,115 @@
+name: 代码质量检查
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+# 发版按 SHA 校验 main 的检查结果，不能被后续提交取消。
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  changes:
+    name: 检测改动范围
+    runs-on: ubuntu-22.04
+    outputs:
+      backend: ${{ steps.filter.outputs.backend }}
+      frontend: ${{ steps.filter.outputs.frontend }}
+      docs: ${{ steps.filter.outputs.docs }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            backend:
+              - 'application/**'
+              - 'crates/**'
+              - 'server/**'
+              - 'src-tauri/**'
+              - '.cargo/**'
+              - 'Cargo.toml'
+              - 'Cargo.lock'
+              - 'rustfmt.toml'
+              - 'rust-toolchain.toml'
+              - 'scripts/ci/**'
+              - '.github/release-matrix.json'
+              - '.github/actions/**'
+              - '.github/workflows/**'
+            frontend:
+              - 'src/**'
+              - 'scripts/**'
+              - '.github/release-matrix.json'
+              - 'tests/**'
+              - 'package.json'
+              - 'pnpm-lock.yaml'
+              - 'vite.config.ts'
+              - 'knip.json'
+              - 'tsconfig*.json'
+              - 'index.html'
+              - '.oxlintrc.json'
+              - '.oxfmtrc.json'
+              - '.github/actions/**'
+              - '.github/workflows/**'
+            docs:
+              - 'docs/**'
+              - 'scripts/check-docs-tmp.mjs'
+              - 'package.json'
+              - 'pnpm-lock.yaml'
+              - '.github/workflows/ci.yml'
+
+  # main 要求这两项检查通过。路径检测失败时必须显式失败，避免跳过后被视为通过。
+  backend:
+    name: 后端检查 (Rust)
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.backend != 'false') }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - if: needs.changes.result != 'success'
+        run: exit 1
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/install-tauri-dependencies
+      - uses: ./.github/actions/setup-rust
+        with:
+          components: rustfmt, clippy
+          cache: "true"
+          retry: "true"
+      - name: 检查并测试 Rust 工作区
+        run: bash scripts/ci/check.sh backend
+
+  frontend:
+    name: 前端检查 (Node)
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.frontend != 'false') }}
+    runs-on: ubuntu-22.04
+    steps:
+      - if: needs.changes.result != 'success'
+        run: exit 1
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: 检查并测试前端
+        run: bash scripts/ci/check.sh frontend
+      - name: Knip 死代码检查（仅报告）
+        # TODO(#1016): 冗余项清理完毕后改为强制检查
+        continue-on-error: true
+        run: pnpm knip
+
+  docs:
+    name: 文档临时文件检查
+    needs: changes
+    if: needs.changes.outputs.docs == 'true'
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm docs:check

@@ -3,6 +3,7 @@
 use std::fmt;
 
 use sealantern_contract::error::SettingsServiceError;
+use sealantern_contract::settings::DOWNLOAD_CONNECTIONS_FIELD;
 use sealantern_feature::config::SettingsError as FeatureSettingsError;
 use sealantern_infra::net::{NetError, NetworkCommitError};
 use sealantern_infra::platform::SystemProxyReadError;
@@ -99,6 +100,9 @@ impl From<FeatureSettingsError> for SettingsError {
 impl From<SettingsError> for SettingsServiceError {
     fn from(error: SettingsError) -> Self {
         match error {
+            SettingsError::InvalidInput {
+                source: FeatureSettingsError::InvalidInput { field, .. },
+            } if field == DOWNLOAD_CONNECTIONS_FIELD => Self::InvalidDownloadConnections,
             SettingsError::InvalidInput { .. } => Self::InvalidInput,
             SettingsError::StorageFailed { .. } => Self::StorageFailed,
             SettingsError::OperationFailed { .. } => Self::OperationFailed,
@@ -123,6 +127,16 @@ mod tests {
             "must be greater than zero",
         ));
         assert_eq!(SettingsServiceError::from(invalid), SettingsServiceError::InvalidInput);
+
+        // 下载连接数设置不合法时单独说明原因，前端据此提示。
+        let connections = SettingsError::from(FeatureSettingsError::invalid_input(
+            DOWNLOAD_CONNECTIONS_FIELD,
+            "per-task connections must not exceed per-server connections",
+        ));
+        assert_eq!(
+            SettingsServiceError::from(connections),
+            SettingsServiceError::InvalidDownloadConnections
+        );
 
         let storage = SettingsError::from(FeatureSettingsError::Storage {
             source: FsError::AlreadyLocked(PathBuf::from("settings.json")),

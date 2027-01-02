@@ -21,10 +21,9 @@ use serde::Deserialize;
 use tokio::sync::OwnedRwLockWriteGuard;
 
 use super::SettingsError;
-use crate::models::SettingsValidationError;
 use crate::models::{
-    AppSettings, CURRENT_CONFIG_VERSION, InstanceRegistrySection, JavaInfo, PartialAppSettings,
-    UpdateResult,
+    AppPreferences, AppSettings, CURRENT_CONFIG_VERSION, InstanceRegistrySection, JavaInfo,
+    PartialAppPreferences, UpdateResult,
 };
 use crate::observability;
 
@@ -221,6 +220,54 @@ impl SettingsManager {
         self.inner.get()
     }
 
+    /// 在配置文件锁内重新载入最新状态，不写盘。
+    ///
+    /// 多个宿主进程可共享同一个 settings.json；读取前刷新可避免本进程把旧内存
+    /// 快照当成当前文件状态。文件暂时不可读（被删除、替换成目录、锁冲突等）时
+    /// 保留内存快照并继续，读取路径不应因刷新失败而不可用；真正写入时由
+    /// `transact` 重新做版本门禁与错误上报。
+    pub async fn refresh(&mut self) -> Result<(), SettingsError> {
+        // 文件暂时不存在（外部删除/移动）时保留内存状态，不能把默认值当成
+        // 用户配置发布出去；下一次写入会重新创建文件。
+        if !tokio::fs::try_exists(&self.path).await.unwrap_or(false) {
+            return Ok(());
+        }
+        let updated = ConfigFile::try_update_persisted_if_changed(
+            &self.path,
+            AppSettings::default(),
+            false,
+            |settings| {
+                if settings.config_version != CURRENT_CONFIG_VERSION {
+                    return Err(SettingsError::invalid_input(
+                        "config_version",
+                        format!(
+                            "settings file version {} does not match current version {}",
+                            settings.config_version, CURRENT_CONFIG_VERSION
+                        ),
+                    ));
+                }
+                settings.validate()?;
+                Ok::<bool, SettingsError>(false)
+            },
+        )
+        .await;
+        let updated = match updated {
+            Ok(settings) => settings,
+            Err(UpdatePersistedError::Storage(error)) => {
+                tracing::warn!(
+                    target: "sealantern.feature.settings",
+                    path = %self.path.display(),
+                    error = %error,
+                    "settings refresh skipped; keeping in-memory snapshot"
+                );
+                return Ok(());
+            }
+            Err(UpdatePersistedError::Update(error)) => return Err(error),
+        };
+        self.inner.set(updated);
+        Ok(())
+    }
+
     /// 由当前设置文件推导应用目录布局。
     ///
     /// 主配置目录取设置文件所在目录；主资源目录取
@@ -236,6 +283,20 @@ impl SettingsManager {
         AppLayout::new(config_dir, self.inner.get().registry.main_resource_dir.clone())
     }
 
+    /// 从同一份已提交的内存快照获取布局与注册表，供实例发现使用。
+    pub fn layout_and_registry(&self) -> (AppLayout, InstanceRegistrySection) {
+        let settings = self.inner.get();
+        let config_dir = self
+            .path
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_default();
+        (
+            AppLayout::new(config_dir, settings.registry.main_resource_dir.clone()),
+            settings.registry.clone(),
+        )
+    }
+
     /// 在单个文件锁内更新实例注册表分区并持久化。
     ///
     /// 与偏好字段共用同一份文件与锁，但只触碰 `registry`：调用方改偏好
@@ -247,29 +308,109 @@ impl SettingsManager {
     /// 供调用方同步内存快照。
     pub async fn update_registry(
         &mut self,
-        update: impl FnOnce(&mut InstanceRegistrySection) -> bool,
+        update: impl FnOnce(&mut InstanceRegistrySection) -> bool + Send,
     ) -> Result<InstanceRegistrySection, SettingsError> {
-        let updated: Result<_, UpdatePersistedError<SettingsValidationError>> =
-            ConfigFile::try_update_persisted_if_changed(
+        self.update_registry_with_layout(|_, registry| Ok(update(registry)))
+            .await
+            .map(|(_, registry)| registry)
+    }
+
+    /// 在文件事务内以磁盘最新注册表推导布局并修改名单。
+    ///
+    /// 闭包只做内存操作；目录扫描等 I/O 必须在调用本方法前完成。
+    pub async fn update_registry_with_layout<T: Send>(
+        &mut self,
+        update: impl FnOnce(&AppLayout, &mut InstanceRegistrySection) -> Result<T, SettingsError> + Send,
+    ) -> Result<(T, InstanceRegistrySection), SettingsError> {
+        let config_dir = self
+            .path
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_default();
+        let mut result = None;
+        let mut changed = false;
+        let updated = self
+            .transact(|settings| {
+                let layout =
+                    AppLayout::new(config_dir.clone(), settings.registry.main_resource_dir.clone());
+                let before = settings.registry.clone();
+                let value = update(&layout, &mut settings.registry)?;
+                settings.registry.validate()?;
+                changed = before != settings.registry;
+                result = Some(value);
+                Ok(changed)
+            })
+            .await?;
+        let value = result.ok_or_else(|| {
+            SettingsError::invalid_input("registry", "registry update produced no result")
+        })?;
+        if changed {
+            observability::config_settings_updated(
                 &self.path,
-                AppSettings::default(),
-                false,
-                |settings| {
-                    if !update(&mut settings.registry) {
-                        return Ok(false);
-                    }
-                    settings.registry.validate().map(|()| true)
-                },
-            )
-            .await;
+                &[crate::models::SettingsGroup::Registry],
+            );
+        }
+        Ok((value, updated.registry))
+    }
+
+    /// 锁内重读并更新完整持久化对象。
+    ///
+    /// 回调仅负责修改锁内最新值并返回是否需要写盘；版本门禁由本方法统一执行。
+    async fn transact(
+        &mut self,
+        update: impl FnOnce(&mut AppSettings) -> Result<bool, SettingsError>,
+    ) -> Result<AppSettings, SettingsError> {
+        let updated = ConfigFile::try_update_persisted_if_changed(
+            &self.path,
+            AppSettings::default(),
+            false,
+            |settings| {
+                if settings.config_version != CURRENT_CONFIG_VERSION {
+                    return Err(SettingsError::invalid_input(
+                        "config_version",
+                        format!(
+                            "settings file version {} does not match current version {}",
+                            settings.config_version, CURRENT_CONFIG_VERSION
+                        ),
+                    ));
+                }
+                update(settings)
+            },
+        )
+        .await;
+
         let updated = match updated {
             Ok(settings) => settings,
             Err(UpdatePersistedError::Storage(error)) => return Err(error.into()),
-            Err(UpdatePersistedError::Update(error)) => return Err(error.into()),
+            Err(UpdatePersistedError::Update(error)) => return Err(error),
         };
-        let registry = updated.registry.clone();
-        self.inner.set(updated);
-        Ok(registry)
+        self.inner.set(updated.clone());
+        Ok(updated)
+    }
+
+    /// 记录用户已关闭旧版实例配置迁移提示。
+    ///
+    /// 与偏好/注册表写入共用文件事务：锁内重读磁盘、校验版本，只修改这一个
+    /// 布尔字段，不会覆盖其他进程对偏好或注册表的并发修改。幂等：已为
+    /// `true` 时不写盘。
+    pub async fn update_legacy_migration_dismissed(
+        &mut self,
+        dismissed: bool,
+    ) -> Result<bool, SettingsError> {
+        if !dismissed {
+            return Ok(false);
+        }
+        let mut changed = false;
+        self.transact(|settings| {
+            if settings.legacy_migration_dismissed {
+                return Ok(false);
+            }
+            settings.legacy_migration_dismissed = true;
+            changed = true;
+            Ok(true)
+        })
+        .await?;
+        Ok(changed)
     }
 
     /// 更新持久化的 Java 检测结果。
@@ -280,9 +421,9 @@ impl SettingsManager {
         &mut self,
         installations: Vec<JavaInfo>,
     ) -> Result<UpdateResult, SettingsError> {
-        let partial = PartialAppSettings {
+        let partial = PartialAppPreferences {
             cached_java_list: Some(installations),
-            ..PartialAppSettings::default()
+            ..PartialAppPreferences::default()
         };
         self.update_partial(partial).await
     }
@@ -290,24 +431,36 @@ impl SettingsManager {
     /// 全量替换设置并持久化
     /// 持久化失败时回滚内存状态
     pub async fn update(&mut self, new: AppSettings) -> Result<UpdateResult, SettingsError> {
-        new.validate()?;
-        let old = self.inner.get().clone();
-        let changed_groups = old.changed_groups(&new);
-        self.inner.set(new);
-        match self.inner.save(false).await {
-            Ok(()) => {
-                observability::config_settings_updated(&self.path, &changed_groups);
-                Ok(UpdateResult {
-                    settings: self.inner.get().clone(),
-                    changed_groups,
-                })
-            }
-            Err(e) => {
-                self.inner.set(old);
-                observability::config_settings_persist_failed(&self.path, "update", &e);
-                Err(e.into())
-            }
+        self.replace_preferences(new.preferences()).await
+    }
+
+    /// 替换基础偏好；持久化文件中的 registry 与版本号保持不变。
+    pub async fn replace_preferences(
+        &mut self,
+        preferences: AppPreferences,
+    ) -> Result<UpdateResult, SettingsError> {
+        preferences.validate()?;
+        let mut changed_groups = Vec::new();
+        let updated = self
+            .transact(|current| {
+                let previous_preferences = current.preferences();
+                if previous_preferences == preferences {
+                    changed_groups.clear();
+                    return Ok(false);
+                }
+                preferences.apply_to(current);
+                current.validate_preferences()?;
+                changed_groups = previous_preferences.changed_groups(&preferences);
+                Ok(true)
+            })
+            .await?;
+        if !changed_groups.is_empty() {
+            observability::config_settings_updated(&self.path, &changed_groups);
         }
+        Ok(UpdateResult {
+            settings: updated.preferences(),
+            changed_groups,
+        })
     }
 
     /// 部分更新（只传需要改的字段）。
@@ -317,55 +470,82 @@ impl SettingsManager {
     /// 保持调用前状态。
     pub async fn update_partial(
         &mut self,
-        partial: PartialAppSettings,
+        partial: PartialAppPreferences,
     ) -> Result<UpdateResult, SettingsError> {
         let mut changed_groups = Vec::new();
-        let updated: Result<_, UpdatePersistedError<SettingsValidationError>> =
-            ConfigFile::try_update_persisted_if_changed(
-                &self.path,
-                AppSettings::default(),
-                false,
-                |settings| {
-                    let previous = settings.clone();
-                    partial.merge_into(settings);
-                    settings.validate()?;
-                    changed_groups = previous.changed_groups(settings);
-                    Ok::<bool, SettingsValidationError>(!changed_groups.is_empty())
-                },
-            )
+        let updated = self
+            .transact(|settings| {
+                let previous = settings.preferences();
+                let mut next = previous.clone();
+                partial.merge_into(&mut next);
+                next.validate()?;
+                changed_groups = previous.changed_groups(&next);
+                let changed = previous != next;
+                if changed {
+                    next.apply_to(settings);
+                }
+                Ok(changed)
+            })
             .await;
 
         match updated {
             Ok(settings) => {
-                self.inner.set(settings.clone());
                 if !changed_groups.is_empty() {
                     observability::config_settings_partial_updated(&self.path, &changed_groups);
                 }
-                Ok(UpdateResult { settings, changed_groups })
+                Ok(UpdateResult {
+                    settings: settings.preferences(),
+                    changed_groups,
+                })
             }
-            Err(UpdatePersistedError::Storage(error)) => {
-                observability::config_settings_persist_failed(&self.path, "update_partial", &error);
-                Err(error.into())
+            Err(error) => {
+                if let SettingsError::Storage { source } = &error {
+                    observability::config_settings_persist_failed(
+                        &self.path,
+                        "update_partial",
+                        source,
+                    );
+                }
+                Err(error)
             }
-            Err(UpdatePersistedError::Update(error)) => Err(error.into()),
         }
     }
 
     /// 重置为默认设置
     /// 持久化失败时回滚内存状态，与 `update`/`update_partial` 语义一致
     pub async fn reset(&mut self) -> Result<AppSettings, SettingsError> {
-        let old = self.inner.get().clone();
-        let default = AppSettings::default();
-        self.inner.set(default.clone());
-        match self.inner.save(false).await {
-            Ok(()) => {
+        self.reset_preferences().await?;
+        Ok(self.inner.get().clone())
+    }
+
+    /// 重置基础偏好，实例注册表保持不变，并返回准确变更分组。
+    pub async fn reset_preferences(&mut self) -> Result<UpdateResult, SettingsError> {
+        let defaults = AppPreferences::default();
+        let mut changed_groups = Vec::new();
+        let updated = self
+            .transact(|settings| {
+                let previous = settings.preferences();
+                let changed = previous != defaults;
+                defaults.apply_to(settings);
+                settings.validate_preferences()?;
+                changed_groups = previous.changed_groups(&defaults);
+                Ok(changed)
+            })
+            .await;
+        match updated {
+            Ok(settings) => {
                 observability::config_settings_reset(&self.path);
-                Ok(default)
+                self.inner.set(settings.clone());
+                Ok(UpdateResult {
+                    settings: settings.preferences(),
+                    changed_groups,
+                })
             }
-            Err(e) => {
-                self.inner.set(old);
-                observability::config_settings_persist_failed(&self.path, "reset", &e);
-                Err(e.into())
+            Err(error) => {
+                if let SettingsError::Storage { source } = &error {
+                    observability::config_settings_persist_failed(&self.path, "reset", source);
+                }
+                Err(error)
             }
         }
     }
@@ -384,13 +564,40 @@ impl SettingsManager {
         Ok(json)
     }
 
-    /// 从 JSON 字符串导入设置
-    pub async fn import_json(&mut self, json: &str) -> Result<UpdateResult, SettingsError> {
-        let imported: AppSettings = serde_json::from_str(json)
+    /// 导出可迁移的基础偏好，不包含本机路径、信任和忽略名单。
+    pub fn export_preferences_json(&self) -> Result<String, SettingsError> {
+        let json = serde_json::to_string_pretty(&self.inner.get().preferences())
+            .map_err(|e| sealantern_infra::fs::FsError::Serialization {
+                format: "json",
+                operation: "serialize settings preferences",
+                path: self.path.clone(),
+                message: e.to_string(),
+            })
+            .map_err(SettingsError::from)?;
+        observability::config_settings_exported(&self.path);
+        Ok(json)
+    }
+
+    /// 以补丁语义导入偏好。旧 JSON 中的 registry 字段会被忽略。
+    pub async fn import_preferences_json(
+        &mut self,
+        json: &str,
+    ) -> Result<UpdateResult, SettingsError> {
+        let partial: PartialAppPreferences = serde_json::from_str(json)
             .map_err(|error| SettingsError::invalid_input("json", error.to_string()))?;
-        let result = self.update(imported).await?;
+        if partial.is_empty() {
+            return Err(SettingsError::invalid_input("json", "no preferences to import"));
+        }
+        let result = self.update_partial(partial).await?;
         observability::config_settings_imported(&self.path, &result.changed_groups);
         Ok(result)
+    }
+
+    /// 从 JSON 字符串导入设置。
+    ///
+    /// 历史入口按补丁语义处理：旧版完整导出中的 `registry` 会被忽略。
+    pub async fn import_json(&mut self, json: &str) -> Result<UpdateResult, SettingsError> {
+        self.import_preferences_json(json).await
     }
 }
 
@@ -604,7 +811,9 @@ mod tests {
         LEGACY_SETTINGS_FILE_NAME, SETTINGS_FILE_NAME, SettingsManager, default_settings_layout,
         is_legacy_format, rename_legacy_settings_file,
     };
-    use crate::config::{AppSettings, JavaInfo, PartialAppSettings};
+    use crate::config::{
+        AppPreferences, AppSettings, JavaInfo, PartialAppPreferences, PartialAppSettings,
+    };
     use crate::models::CURRENT_CONFIG_VERSION;
     use sealantern_infra::fs::{FileLock, FsError};
     use sealantern_infra::net::proxy::{ProxyMode, ProxySettings};
@@ -756,17 +965,17 @@ mod tests {
             .expect("second settings manager should load");
 
         first
-            .update_partial(PartialAppSettings {
+            .update_partial(PartialAppPreferences {
                 theme: Some("dark".to_string()),
-                ..PartialAppSettings::default()
+                ..PartialAppPreferences::default()
             })
             .await
             .expect("first partial update should persist");
 
         let second_result = second
-            .update_partial(PartialAppSettings {
+            .update_partial(PartialAppPreferences {
                 default_port: Some(25566),
-                ..PartialAppSettings::default()
+                ..PartialAppPreferences::default()
             })
             .await
             .expect("second partial update should merge with persisted state");
@@ -795,16 +1004,16 @@ mod tests {
             .expect("second settings manager should load");
 
         first
-            .update_partial(PartialAppSettings {
+            .update_partial(PartialAppPreferences {
                 theme: Some("dark".to_string()),
-                ..PartialAppSettings::default()
+                ..PartialAppPreferences::default()
             })
             .await
             .expect("first theme update should persist");
         second
-            .update_partial(PartialAppSettings {
+            .update_partial(PartialAppPreferences {
                 theme: Some("light".to_string()),
-                ..PartialAppSettings::default()
+                ..PartialAppPreferences::default()
             })
             .await
             .expect("second theme update should persist");
@@ -828,9 +1037,9 @@ mod tests {
         let file_lock = FileLock::try_acquire(&path).expect("test should acquire settings lock");
 
         let result = manager
-            .update_partial(PartialAppSettings {
+            .update_partial(PartialAppPreferences {
                 theme: Some("dark".to_string()),
-                ..PartialAppSettings::default()
+                ..PartialAppPreferences::default()
             })
             .await;
 
@@ -888,9 +1097,9 @@ mod tests {
             .expect("settings fixture should be readable");
 
         let result = manager
-            .update_partial(PartialAppSettings {
+            .update_partial(PartialAppPreferences {
                 default_port: Some(0),
-                ..PartialAppSettings::default()
+                ..PartialAppPreferences::default()
             })
             .await;
 
@@ -1108,9 +1317,9 @@ mod tests {
             .expect("settings should load");
 
         manager
-            .update_partial(PartialAppSettings {
+            .update_partial(PartialAppPreferences {
                 theme: Some("dark".to_string()),
-                ..PartialAppSettings::default()
+                ..PartialAppPreferences::default()
             })
             .await
             .expect("partial update should succeed");
@@ -1154,9 +1363,9 @@ mod tests {
             .expect("registry update should succeed");
 
         manager
-            .update_partial(PartialAppSettings {
+            .update_partial(PartialAppPreferences {
                 theme: Some("light".to_string()),
-                ..PartialAppSettings::default()
+                ..PartialAppPreferences::default()
             })
             .await
             .expect("partial update should succeed");
@@ -1167,6 +1376,92 @@ mod tests {
             .await
             .expect("settings should reload");
         assert_eq!(reloaded.get().registry.trusted_instances, vec!["keep-me".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn stale_full_update_cannot_overwrite_registry() {
+        let root = tempfile::tempdir().expect("temporary config directory should be created");
+        let path = root.path().join("settings.json");
+        let mut registry_writer = SettingsManager::load(&path)
+            .await
+            .expect("load first manager");
+        let mut stale_preferences_writer = SettingsManager::load(&path)
+            .await
+            .expect("load stale manager");
+
+        registry_writer
+            .update_registry(|registry| {
+                registry.trusted_instances.push("keep-me".to_string());
+                true
+            })
+            .await
+            .expect("registry write should succeed");
+
+        let mut stale_snapshot = stale_preferences_writer.get().clone();
+        stale_snapshot.theme = "dark".to_string();
+        stale_snapshot.registry.trusted_instances.clear();
+        stale_preferences_writer
+            .update(stale_snapshot)
+            .await
+            .expect("legacy full-update API should only replace preferences");
+
+        let reloaded = SettingsManager::load(&path).await.expect("reload settings");
+        assert_eq!(reloaded.get().theme, "dark", "preference change must persist");
+        assert_eq!(
+            reloaded.get().registry.trusted_instances,
+            vec!["keep-me".to_string()],
+            "stale full settings snapshots must not replace the registry"
+        );
+    }
+
+    #[tokio::test]
+    async fn reset_preferences_preserves_the_registry() {
+        let root = tempfile::tempdir().expect("temporary config directory should be created");
+        let path = root.path().join("settings.json");
+        let mut manager = SettingsManager::load(&path).await.expect("load settings");
+        manager
+            .update_registry(|registry| {
+                registry.trusted_instances.push("keep-me".to_string());
+                true
+            })
+            .await
+            .expect("registry update should succeed");
+        manager
+            .update_partial(PartialAppPreferences {
+                theme: Some("dark".to_string()),
+                ..PartialAppPreferences::default()
+            })
+            .await
+            .expect("change theme");
+
+        let reset = manager
+            .reset_preferences()
+            .await
+            .expect("reset preferences");
+        assert_eq!(reset.settings.theme, AppPreferences::default().theme);
+        assert_eq!(manager.get().registry.trusted_instances, vec!["keep-me".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn importing_preferences_ignores_registry_and_rejects_empty_input() {
+        let root = tempfile::tempdir().expect("temporary config directory should be created");
+        let path = root.path().join("settings.json");
+        let mut manager = SettingsManager::load(&path).await.expect("load settings");
+        manager
+            .update_registry(|registry| {
+                registry.trusted_instances.push("keep-me".to_string());
+                true
+            })
+            .await
+            .expect("registry update should succeed");
+
+        let imported = manager
+            .import_preferences_json(r#"{"theme":"dark","registry":{"trusted_instances":[]}}"#)
+            .await
+            .expect("legacy settings export should import preference fields only");
+        assert_eq!(imported.settings.theme, "dark");
+        assert_eq!(manager.get().registry.trusted_instances, vec!["keep-me".to_string()]);
+        assert!(manager.import_preferences_json("{}").await.is_err());
     }
 
     #[tokio::test]

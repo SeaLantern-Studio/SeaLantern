@@ -11,10 +11,10 @@ use std::path::PathBuf;
 #[cfg(target_os = "windows")]
 const MAX_SEARCH_DEPTH: usize = 6;
 
-#[cfg(any(target_os = "windows", target_os = "linux"))]
+#[cfg(target_os = "windows")]
 const JAVA_KEYWORDS: &[&str] = &["java", "jdk", "jre", "jvm", "openjdk", "graalvm"];
 
-#[cfg(any(target_os = "windows", target_os = "linux"))]
+#[cfg(target_os = "windows")]
 const EXCLUDE_FOLDERS: &[&str] = &[
     "node_modules",
     ".git",
@@ -481,7 +481,7 @@ fn should_explore_deeper(path: &Path) -> bool {
     is_version_like(&name)
 }
 
-#[cfg(any(target_os = "windows", target_os = "linux"))]
+#[cfg(target_os = "windows")]
 fn is_version_like(name: &str) -> bool {
     if name.is_empty() || name.len() > 20 {
         return false;
@@ -570,10 +570,6 @@ fn scan_where_command() -> Vec<PathBuf> {
 
 #[cfg(target_os = "linux")]
 fn scan_linux() -> Vec<PathBuf> {
-    use walkdir::WalkDir;
-
-    let mut results = Vec::new();
-
     let mut search_dirs: Vec<PathBuf> =
         vec!["/usr/lib/jvm".into(), "/usr/java".into(), "/opt".into(), "/usr/local".into()];
 
@@ -584,12 +580,22 @@ fn scan_linux() -> Vec<PathBuf> {
         }
     }
 
+    scan_linux_dirs(&search_dirs)
+}
+
+/// 在给定根目录下查找符合 Java 安装布局的 `java` 可执行文件。
+#[cfg(target_os = "linux")]
+fn scan_linux_dirs(search_dirs: &[PathBuf]) -> Vec<PathBuf> {
+    use walkdir::WalkDir;
+
+    let mut results = Vec::new();
+
     for dir in search_dirs {
         if !dir.exists() {
             continue;
         }
 
-        for entry in WalkDir::new(&dir)
+        for entry in WalkDir::new(dir)
             .follow_links(true)
             .into_iter()
             .filter_map(|e| e.ok())
@@ -599,28 +605,7 @@ fn scan_linux() -> Vec<PathBuf> {
             if entry_path.file_name() != Some(std::ffi::OsStr::new("java")) {
                 continue;
             }
-            if !entry_path.is_file() {
-                continue;
-            }
-
-            if let Some(parent) = entry_path.parent()
-                && !should_explore_linux(parent)
-            {
-                continue;
-            }
-
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                if let Ok(metadata) = entry_path.metadata() {
-                    let permissions = metadata.permissions();
-                    if permissions.mode() & 0o111 != 0 {
-                        results.push(entry_path.to_path_buf());
-                    }
-                }
-            }
-            #[cfg(not(unix))]
-            {
+            if is_linux_java_home_executable(entry_path) {
                 results.push(entry_path.to_path_buf());
             }
         }
@@ -629,26 +614,105 @@ fn scan_linux() -> Vec<PathBuf> {
     results
 }
 
+/// 按目录结构而非目录名判断 `path` 是否为 Java 安装中的启动器。
+///
+/// 要求 `<JAVA_HOME>/bin/java` 是可执行文件，且 `<JAVA_HOME>/release` 存在。
+/// JDK 9+ 与 jlink 生成的运行时（含 Minecraft runtime）都带 `release`，
+/// 自动发现阶段的 `JavaInfo::from_discovered_path` 也依赖它读取元数据，
+/// 因此 JDK 目录可以任意命名（例如 `/opt/zulu21`）。`/usr/local/bin/java`
+/// 这类不在 Java 安装内的包装脚本或符号链接会被跳过，它们由 PATH
+/// 快速搜索覆盖。
 #[cfg(target_os = "linux")]
-fn should_explore_linux(path: &Path) -> bool {
-    let name = match path.file_name() {
-        Some(n) => n.to_string_lossy(),
-        None => return true,
+fn is_linux_java_home_executable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+
+    let Some(bin) = path.parent() else {
+        return false;
     };
-
-    let lower = name.to_lowercase();
-
-    for ex in EXCLUDE_FOLDERS {
-        if lower.contains(ex) {
-            return false;
-        }
+    if bin.file_name() != Some(std::ffi::OsStr::new("bin")) {
+        return false;
+    }
+    let Some(java_home) = bin.parent() else {
+        return false;
+    };
+    if !java_home.join("release").is_file() {
+        return false;
     }
 
-    for kw in JAVA_KEYWORDS {
-        if lower.contains(kw) {
-            return true;
-        }
+    path.metadata()
+        .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod linux_tests {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::{Path, PathBuf};
+
+    use super::{SearchReport, collect_candidate, scan_linux_dirs};
+
+    const RELEASE: &str = "IMPLEMENTOR=\"Test JDK\"\nJAVA_VERSION=\"21.0.1\"\nOS_ARCH=\"amd64\"\n";
+
+    fn write_java(java_home: &Path, mode: u32) -> PathBuf {
+        let bin = java_home.join("bin");
+        fs::create_dir_all(&bin).expect("bin directory should be created");
+        let java = bin.join("java");
+        fs::write(&java, []).expect("java placeholder should be written");
+        fs::set_permissions(&java, fs::Permissions::from_mode(mode))
+            .expect("java permissions should be set");
+        java
     }
 
-    is_version_like(&name)
+    fn write_jdk(java_home: &Path) -> PathBuf {
+        let java = write_java(java_home, 0o755);
+        fs::write(java_home.join("release"), RELEASE).expect("release should be written");
+        java
+    }
+
+    #[test]
+    fn finds_jdks_regardless_of_directory_name() {
+        let root = tempfile::tempdir().expect("temporary root should be created");
+        let distro_style = write_jdk(&root.path().join("zulu21.54.201-ca-jdk21.0.13.1-linux_x64"));
+        let custom_name = write_jdk(&root.path().join("server-runtime"));
+        let nested = write_jdk(&root.path().join("vendor").join("runtimes").join("current"));
+
+        let mut found = scan_linux_dirs(&[root.path().to_path_buf()]);
+        found.sort();
+        let mut expected = vec![distro_style, custom_name, nested];
+        expected.sort();
+
+        assert_eq!(found, expected);
+    }
+
+    #[test]
+    fn found_jdk_passes_discovery_validation() {
+        let root = tempfile::tempdir().expect("temporary root should be created");
+        write_jdk(&root.path().join("myjava"));
+
+        let mut report = SearchReport::default();
+        for path in scan_linux_dirs(&[root.path().to_path_buf()]) {
+            collect_candidate(&mut report, path);
+        }
+
+        assert_eq!(report.installations.len(), 1, "errors: {:?}", report.errors);
+        assert_eq!(report.installations[0].version, "21.0.1");
+    }
+
+    #[test]
+    fn skips_executables_outside_a_java_home_layout() {
+        let root = tempfile::tempdir().expect("temporary root should be created");
+        // 没有 release 的 bin/java，例如 /usr/local/bin/java 包装脚本。
+        write_java(&root.path().join("local"), 0o755);
+        // 不在 bin 目录下的 java。
+        let loose = root.path().join("tools");
+        fs::create_dir_all(&loose).expect("tools directory should be created");
+        fs::write(loose.join("java"), []).expect("loose java should be written");
+        fs::write(loose.join("release"), RELEASE).expect("release should be written");
+        // 布局正确但不可执行。
+        let not_executable = root.path().join("broken-jdk");
+        write_java(&not_executable, 0o644);
+        fs::write(not_executable.join("release"), RELEASE).expect("release should be written");
+
+        assert!(scan_linux_dirs(&[root.path().to_path_buf()]).is_empty());
+    }
 }

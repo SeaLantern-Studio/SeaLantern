@@ -15,7 +15,6 @@ export type UpdateStatus =
 export const useUpdateStore = defineStore("update", () => {
   const status = ref<UpdateStatus>("idle");
   const updateInfo = ref<UpdateInfo | null>(null);
-  const downloadProgress = ref(0);
   const downloadedFilePath = ref<string | null>(null);
   const errorMessage = ref<string | null>(null);
   const hasCheckedOnStartup = ref(false);
@@ -39,7 +38,6 @@ export const useUpdateStore = defineStore("update", () => {
   function reset() {
     status.value = "idle";
     updateInfo.value = null;
-    downloadProgress.value = 0;
     downloadedFilePath.value = null;
     errorMessage.value = null;
     isUpdateModalVisible.value = false;
@@ -60,7 +58,6 @@ export const useUpdateStore = defineStore("update", () => {
       if (info && info.has_update) {
         updateInfo.value = info;
         status.value = "available";
-        downloadProgress.value = 0;
         downloadedFilePath.value = null;
 
         // 如果不是 AUR 更新，才显示下载模态框
@@ -80,7 +77,6 @@ export const useUpdateStore = defineStore("update", () => {
           }, 3000);
         }
         updateInfo.value = null;
-        downloadProgress.value = 0;
         downloadedFilePath.value = null;
         isUpdateModalVisible.value = false;
         hasStartedUpdateFlow.value = false;
@@ -108,17 +104,21 @@ export const useUpdateStore = defineStore("update", () => {
     return checkForUpdate(true);
   }
 
-  function setDownloading(progress: number) {
+  function setDownloading() {
     status.value = "downloading";
-    downloadProgress.value = progress;
     hasStartedUpdateFlow.value = true;
   }
 
   function setDownloaded(filePath: string) {
     status.value = "downloaded";
     downloadedFilePath.value = filePath;
-    downloadProgress.value = 100;
     hasStartedUpdateFlow.value = true;
+  }
+
+  /** 用户取消了下载：回到“有更新”，不显示错误 */
+  function setDownloadCancelled() {
+    errorMessage.value = null;
+    status.value = "available";
   }
 
   function setInstalling() {
@@ -160,7 +160,6 @@ export const useUpdateStore = defineStore("update", () => {
   return {
     status,
     updateInfo,
-    downloadProgress,
     downloadedFilePath,
     errorMessage,
     hasCheckedOnStartup,
@@ -179,6 +178,7 @@ export const useUpdateStore = defineStore("update", () => {
     setDownloaded,
     setInstalling,
     setDownloadError,
+    setDownloadCancelled,
     setInstallError,
     showUpdateModal,
     hideUpdateModal,

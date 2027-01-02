@@ -6,6 +6,8 @@
 
 use std::fmt;
 
+use sealantern_contract::download::DownloadConflict;
+
 use crate::observability;
 
 /// 市场操作过程中可能发生的所有错误。
@@ -34,6 +36,8 @@ pub enum MarketError {
     },
     /// 资源文件下载失败。
     Download(String),
+    /// 下载的目标路径冲突（冲突参数要求返回给调用方）。
+    Conflict(DownloadConflict),
     /// 市场模块配置错误。
     Config(String),
 }
@@ -52,6 +56,12 @@ impl fmt::Display for MarketError {
             }
             MarketError::Download(msg) => {
                 write!(f, "download error: {msg}")
+            }
+            MarketError::Conflict(DownloadConflict::InUse) => {
+                write!(f, "download conflict: another download is using this path")
+            }
+            MarketError::Conflict(DownloadConflict::FileExists) => {
+                write!(f, "download conflict: a file with this name already exists")
             }
             MarketError::Config(msg) => {
                 write!(f, "config error: {msg}")

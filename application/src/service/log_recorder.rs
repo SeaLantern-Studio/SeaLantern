@@ -13,7 +13,8 @@
 use sealantern_contract::console::ConsoleLogLine;
 use sealantern_core::process::TerminalOutput;
 use sealantern_core::process::read_output_lines;
-use sealantern_feature::server::log::{LogSource, LogWriter, open_log_database};
+use sealantern_feature::server::log::{LogSource, LogWriter};
+use sealantern_feature::server::open_instance_database;
 use serde::Serialize;
 use std::collections::HashMap;
 use std::path::Path;
@@ -31,6 +32,10 @@ pub struct LogEvent {
     pub instance_id: String,
     /// 日志行（含行号游标）。
     pub line: ConsoleLogLine,
+    /// 是哪一次启动的进程输出的（见 [`crate::service::ServerLifecycleEvent::run`]）；
+    /// 服务器没在运行时写的说明行为 0。
+    #[serde(skip)]
+    pub run: u64,
 }
 
 static LOG_EVENT_BROADCAST: OnceLock<tokio::sync::broadcast::Sender<LogEvent>> = OnceLock::new();
@@ -116,6 +121,8 @@ pub fn forward_to_capture_senders(server_id: &str, line: ConsoleLogLine) {
 /// 读取任务在进程退出（EOF）后自行结束。
 pub struct LogRecorder {
     instance_id: String,
+    /// 这次启动的编号，这个管线发出的每一行都带上（[`LogEvent::run`]）。
+    run: u64,
     writer: Option<LogWriter>,
     readers: Vec<tokio::task::JoinHandle<()>>,
 }
@@ -128,15 +135,18 @@ impl LogRecorder {
     ///
     /// `drop_empty_line` 为 `true` 时丢弃空白行（进程输出的空行通常无信息量）；
     /// 为 `false` 时原样保留（部分服务器可能输出有意义的空行）。
+    /// `starting_note` 是开头写的一行说明（「服务器启动中...」，按软件语言）。
     pub async fn start(
         instance_id: impl Into<String>,
+        run: u64,
         directory: &Path,
         stdout: Option<TerminalOutput>,
         stderr: Option<TerminalOutput>,
         drop_empty_line: bool,
+        starting_note: String,
     ) -> Self {
         let instance_id = instance_id.into();
-        let database = match open_log_database(directory).await {
+        let database = match open_instance_database(directory).await {
             Ok(database) => Some(database),
             Err(error) => {
                 tracing::error!(
@@ -179,6 +189,7 @@ impl LogRecorder {
                             publish_log_event(LogEvent {
                                 instance_id: instance_id.clone(),
                                 line: console_line.clone(),
+                                run,
                             });
                             // 同一条 server 源行额外转发给命令捕获通道（见专用响应通道方案）。
                             forward_to_capture_senders(&instance_id, console_line);
@@ -191,53 +202,18 @@ impl LogRecorder {
         // 启动说明日志（Sea Lantern 来源）：落库后同样广播实时事件，
         // 与进程输出行的"持久化 + 推送"行为保持一致。
         if let Some(writer) = &writer {
-            let instance_id = instance_id.clone();
-            let timestamp = current_timestamp_secs();
-            let line = "服务器启动中...".to_owned();
-            writer.submit(
-                LogSource::SeaLantern,
-                line.clone(),
-                Some(Box::new(move |sequence| {
-                    publish_log_event(LogEvent {
-                        instance_id,
-                        line: ConsoleLogLine {
-                            sequence,
-                            timestamp,
-                            source: "sealantern".to_owned(),
-                            line,
-                        },
-                    });
-                })),
-            );
+            submit_system_line(writer, instance_id.clone(), run, starting_note);
         }
 
-        Self { instance_id, writer, readers }
+        Self { instance_id, run, writer, readers }
     }
 
     /// 追加一条 Sea Lantern 来源日志（如停止 / 错误说明），
     /// 落库后同步广播实时事件。
     pub fn append_system_log(&self, line: impl Into<String>) {
-        let Some(writer) = &self.writer else {
-            return;
-        };
-        let instance_id = self.instance_id.clone();
-        let timestamp = current_timestamp_secs();
-        let line = line.into();
-        writer.submit(
-            LogSource::SeaLantern,
-            line.clone(),
-            Some(Box::new(move |sequence| {
-                publish_log_event(LogEvent {
-                    instance_id,
-                    line: ConsoleLogLine {
-                        sequence,
-                        timestamp,
-                        source: "sealantern".to_owned(),
-                        line,
-                    },
-                });
-            })),
-        );
+        if let Some(writer) = &self.writer {
+            submit_system_line(writer, self.instance_id.clone(), self.run, line.into());
+        }
     }
 
     /// 收敛管线：flush 剩余日志批次并结束写入任务。
@@ -249,6 +225,47 @@ impl LogRecorder {
         }
         self.readers.clear();
     }
+}
+
+/// 服务器没在运行（没有日志管线）时写一条 Sea Lantern 来源日志：直接写进实例日志库，
+/// 同样广播实时事件，控制台里照样能看到。
+pub async fn append_detached_system_log(instance_id: &str, directory: &Path, line: String) {
+    let database = match open_instance_database(directory).await {
+        Ok(database) => database,
+        Err(error) => {
+            tracing::warn!(
+                target: "sealantern.application.log_recorder",
+                instance_id,
+                error = %error,
+                "failed to open server log database for a system line"
+            );
+            return;
+        }
+    };
+    let writer = LogWriter::start(database);
+    submit_system_line(&writer, instance_id.to_owned(), 0, line);
+    writer.shutdown().await;
+}
+
+/// 写一条 Sea Lantern 来源日志，落库后广播实时事件。
+fn submit_system_line(writer: &LogWriter, instance_id: String, run: u64, line: String) {
+    let timestamp = current_timestamp_secs();
+    writer.submit(
+        LogSource::SeaLantern,
+        line.clone(),
+        Some(Box::new(move |sequence| {
+            publish_log_event(LogEvent {
+                instance_id,
+                run,
+                line: ConsoleLogLine {
+                    sequence,
+                    timestamp,
+                    source: "sealantern".to_owned(),
+                    line,
+                },
+            });
+        })),
+    );
 }
 
 /// 当前 Unix 时间戳（秒）。
@@ -264,7 +281,8 @@ mod tests {
     use std::process::{Command, Stdio};
 
     use sealantern_core::process::{Daemon, Terminal, TerminalStream};
-    use sealantern_feature::server::log::{open_log_database, read_logs};
+    use sealantern_feature::server::log::read_logs;
+    use sealantern_feature::server::open_instance_database;
 
     use super::*;
 
@@ -293,14 +311,23 @@ mod tests {
         let stdout = terminal.take_output(TerminalStream::Stdout);
 
         let mut receiver = subscribe_log_events();
-        let recorder = LogRecorder::start("server-a", directory.path(), stdout, None, true).await;
+        let recorder = LogRecorder::start(
+            "server-a",
+            1,
+            directory.path(),
+            stdout,
+            None,
+            true,
+            "服务器启动中...".to_owned(),
+        )
+        .await;
         // 给读取任务调度窗口，确保进程输出被读取后再收敛。
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         let _ = daemon.wait().expect("子进程应正常退出");
         recorder.shutdown().await;
 
         // 日志库应持久化进程输出（含启动说明日志）。
-        let database = open_log_database(directory.path())
+        let database = open_instance_database(directory.path())
             .await
             .expect("日志库应存在");
         let lines = read_logs(&database, 0, None).await.expect("读取应成功");

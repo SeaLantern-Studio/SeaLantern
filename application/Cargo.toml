@@ -17,6 +17,7 @@ sealantern-core = { path = "../crates/core" }
 sealantern-contract = { path = "../crates/contract" }
 sealantern-feature = { path = "../crates/feature", features = ["online-tunnel"] }
 sealantern-infra = { path = "../crates/infra" }
+sealantern-i18n = { path = "../crates/i18n" }
 uuid = { version = "1", features = ["v4"] }
 chrono = "0.4"
 

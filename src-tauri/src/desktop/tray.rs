@@ -15,24 +15,28 @@ const LIGHT_WEIGHT_MENU_ID: &str = "tray-light-weight";
 const QUIT_MENU_ID: &str = "tray-quit";
 
 struct TrayMenuState {
-    _show: MenuItem<Wry>,
-    _light_weight: CheckMenuItem<Wry>,
-    _quit: MenuItem<Wry>,
+    show: MenuItem<Wry>,
+    light_weight: CheckMenuItem<Wry>,
+    quit: MenuItem<Wry>,
 }
 
-pub fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
-    let show = MenuItem::with_id(app, SHOW_MENU_ID, "显示主窗口", true, None::<&str>)?;
-    let light_weight =
-        CheckMenuItem::with_id(app, LIGHT_WEIGHT_MENU_ID, "轻量模式", true, false, None::<&str>)?;
-    let quit = MenuItem::with_id(app, QUIT_MENU_ID, "退出", true, None::<&str>)?;
+/// 菜单文字按软件语言（`crates/i18n`）。
+pub fn setup(app: &mut App, language: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let text = |key: &str| sealantern_i18n::t(language, key, &[]);
+    let show = MenuItem::with_id(app, SHOW_MENU_ID, text("tray.show"), true, None::<&str>)?;
+    let light_weight = CheckMenuItem::with_id(
+        app,
+        LIGHT_WEIGHT_MENU_ID,
+        text("tray.light_weight"),
+        true,
+        false,
+        None::<&str>,
+    )?;
+    let quit = MenuItem::with_id(app, QUIT_MENU_ID, text("tray.quit"), true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&show, &light_weight, &quit])?;
     app.state::<MainWindowState>()
         .set_tray_item(light_weight.clone());
-    app.manage(TrayMenuState {
-        _show: show,
-        _light_weight: light_weight,
-        _quit: quit,
-    });
+    app.manage(TrayMenuState { show, light_weight, quit });
 
     let icon = app
         .default_window_icon()
@@ -67,6 +71,22 @@ pub fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         })
         .build(app)?;
     Ok(())
+}
+
+/// 改了语言（保存、导入、重置设置）后，托盘菜单原地换文字。
+pub fn set_language(app: &AppHandle, language: &str) {
+    let Some(state) = app.try_state::<TrayMenuState>() else {
+        return;
+    };
+    let text = |key: &str| sealantern_i18n::t(language, key, &[]);
+    let results = [
+        state.show.set_text(text("tray.show")),
+        state.light_weight.set_text(text("tray.light_weight")),
+        state.quit.set_text(text("tray.quit")),
+    ];
+    for error in results.into_iter().filter_map(Result::err) {
+        tracing::warn!(%error, "failed to update tray menu text");
+    }
 }
 
 pub fn show_main_window(app: &AppHandle) {

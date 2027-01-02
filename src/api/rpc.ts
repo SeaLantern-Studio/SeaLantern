@@ -65,13 +65,6 @@ const tauriCommandMap: Record<string, string> = {
   "server.console.send": "send_server_command",
   // 系统资源
   "system.snapshot": "get_system_snapshot",
-  // 定时任务
-  "cron.list": "list_cron_tasks",
-  "cron.create": "create_cron_task",
-  "cron.update": "update_cron_task",
-  "cron.delete": "delete_cron_task",
-  "cron.setEnabled": "set_cron_task_enabled",
-  "cron.run": "run_cron_task",
   // 设置，Axum 仅 overview 其余 Tauri 独有
   "settings.overview": "settings_overview",
   "settings.get": "get_settings",
@@ -180,26 +173,6 @@ const axumRouteMap: Record<string, AxumRoute> = {
   "system.directoryUsage": {
     method: "GET",
     path: (a) => `/system/directory/${encodeURIComponent(String(a.path))}`,
-  },
-  "cron.list": { method: "GET", path: () => "/cron-tasks" },
-  "cron.create": { method: "POST", path: () => "/cron-tasks", body: (a) => a.draft },
-  "cron.update": {
-    method: "PUT",
-    path: (a) => `/cron-tasks/${encodeURIComponent(String(a.id))}`,
-    body: (a) => a.draft,
-  },
-  "cron.delete": {
-    method: "DELETE",
-    path: (a) => `/cron-tasks/${encodeURIComponent(String(a.id))}`,
-  },
-  "cron.setEnabled": {
-    method: "PUT",
-    path: (a) => `/cron-tasks/${encodeURIComponent(String(a.id))}/enabled`,
-    body: (a) => ({ enabled: a.enabled }),
-  },
-  "cron.run": {
-    method: "POST",
-    path: (a) => `/cron-tasks/${encodeURIComponent(String(a.id))}/run`,
   },
   "settings.overview": { method: "GET", path: () => "/settings" },
   "update.check": { method: "GET", path: () => "/update" },

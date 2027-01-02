@@ -418,6 +418,23 @@ pub fn chunk_failed(url: &str, start: u64, end: u64, error: &dyn Display) {
     );
 }
 
+/// Event: 分块连接失败，将重试或并回其他连接。
+pub const EVENT_CHUNK_RETRY: &str = "chunk_retry";
+
+/// 记录分块连接失败但任务仍会继续的事件（重试、并回其他连接或降低并发）。
+pub fn chunk_retry(url: &str, start: u64, end: u64, error: &dyn Display, attempt: u32) {
+    tracing::warn!(
+        target: DOWNLOAD_TARGET,
+        event_name = EVENT_CHUNK_RETRY,
+        url,
+        range_start = start,
+        range_end = end,
+        attempt,
+        error = %error,
+        "chunk connection failed, will retry"
+    );
+}
+
 /// Event: 下载任务已创建。
 pub const EVENT_TASK_CREATED: &str = "task_created";
 /// Event: 下载任务已取消。

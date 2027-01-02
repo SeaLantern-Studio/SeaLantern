@@ -16,12 +16,14 @@ pub struct DownloadLink {
     pub file_name: String,
     /// 下载地址。
     pub url: String,
+    /// 文件的 sha256（小写十六进制）；不知道时为 `None`。
+    pub sha256: Option<String>,
 }
 
 impl DownloadLink {
-    /// 构造单个下载链接。
+    /// 构造单个下载链接（不带 sha256）。
     pub fn new(version: String, file_name: String, url: String) -> Self {
-        Self { version, file_name, url }
+        Self { version, file_name, url, sha256: None }
     }
 }
 
@@ -41,5 +43,6 @@ mod tests {
 
         assert_eq!(value["file_name"], "server.jar");
         assert!(value.get("fileName").is_none());
+        assert!(value["sha256"].is_null());
     }
 }

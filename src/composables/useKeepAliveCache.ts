@@ -11,6 +11,7 @@ const KEEP_ALIVE_VIEWS = [
   "ResourceMarketView",
   "SettingsView",
   "TunnelView",
+  "AutomationView",
 ] as const;
 
 // 全局单例：当前 keep-alive 实际缓存的组件 name 列表。
