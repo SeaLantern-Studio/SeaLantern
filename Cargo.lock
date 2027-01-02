@@ -6154,6 +6154,7 @@ version = "1.3.2"
 dependencies = [
  "async-trait",
  "chrono",
+ "png 0.17.16",
  "sealantern-contract",
  "sealantern-core",
  "sealantern-feature",
